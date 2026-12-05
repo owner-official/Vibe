@@ -12,7 +12,11 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -83,6 +87,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -449,19 +454,25 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(
                                             modifier = Modifier
-                                                .size(36.dp)
+                                                .size(38.dp)
+                                                .shadow(
+                                                    elevation = 8.dp,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    ambientColor = Color(0xFFF6C453).copy(alpha = 0.45f),
+                                                    spotColor = Color(0xFFD9941E).copy(alpha = 0.55f)
+                                                )
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(
                                                     Brush.linearGradient(
                                                         colors = listOf(
-                                                            Color(0xFFF6C453),
-                                                            Color(0xFFD9941E)
+                                                            Color(0xFFFFD875),
+                                                            Color(0xFFE39E23)
                                                         )
                                                     )
                                                 )
                                                 .border(
-                                                    width = 0.85.dp,
-                                                    color = Color(0xFFFFE59E).copy(alpha = 0.72f),
+                                                    width = 0.9.dp,
+                                                    color = Color(0xFFFFF0C2).copy(alpha = 0.80f),
                                                     shape = RoundedCornerShape(12.dp)
                                                 )
                                                 .testTag("top_left_crown_logo"),
@@ -471,44 +482,92 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 painter = painterResource(id = R.drawable.ic_owner_crown),
                                                 contentDescription = "Owner's Vibe Crown Logo",
                                                 tint = Color(0xFF1A1204),
-                                                modifier = Modifier.size(21.dp)
+                                                modifier = Modifier.size(22.dp)
                                             )
                                         }
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            text = stringResource(R.string.app_name),
-                                            style = MaterialTheme.typography.headlineSmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = (-0.3).sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onBackground
-                                        )
+                                        Spacer(Modifier.width(11.dp))
+                                        Column {
+                                            Text(
+                                                text = stringResource(R.string.app_name),
+                                                style = MaterialTheme.typography.headlineSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    letterSpacing = (-0.35).sp
+                                                ),
+                                                color = MaterialTheme.colorScheme.onBackground,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = "INDIA & ASIA · HI-RES AUDIO",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 9.5.sp,
+                                                    letterSpacing = 1.1.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 },
                                 actions = {
-                                    IconButton(
-                                        onClick = { pushScreen(AppScreen.Search) },
+                                    Box(
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("top_search_button")
+                                            .testTag("top_search_button"),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = stringResource(R.string.action_search),
-                                            tint = MaterialTheme.colorScheme.onBackground
-                                        )
+                                        Surface(
+                                            onClick = { pushScreen(AppScreen.Search) },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                            contentColor = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .border(
+                                                    0.75.dp,
+                                                    Color.White.copy(alpha = if (isDarkTheme) 0.14f else 0.0f),
+                                                    CircleShape
+                                                )
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Search,
+                                                    contentDescription = stringResource(R.string.action_search),
+                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                    IconButton(
-                                        onClick = { pushScreen(AppScreen.Settings) },
+                                    Box(
                                         modifier = Modifier
+                                            .padding(end = 6.dp)
                                             .size(48.dp)
-                                            .testTag("top_settings_button")
+                                            .testTag("top_settings_button"),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Settings,
-                                            contentDescription = stringResource(R.string.action_settings),
-                                            tint = MaterialTheme.colorScheme.onBackground
-                                        )
+                                        Surface(
+                                            onClick = { pushScreen(AppScreen.Settings) },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                            contentColor = MaterialTheme.colorScheme.onBackground,
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .border(
+                                                    0.75.dp,
+                                                    Color.White.copy(alpha = if (isDarkTheme) 0.14f else 0.0f),
+                                                    CircleShape
+                                                )
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Settings,
+                                                    contentDescription = stringResource(R.string.action_settings),
+                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             )
@@ -559,6 +618,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                     pushScreen(AppScreen.PlaylistDetail)
                                                 },
                                                 onOpenSettings = { pushScreen(AppScreen.Settings) },
+                                                onOpenSearch = { pushScreen(AppScreen.Search) },
                                                 onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
                                                 onLoadMoreTrending = viewModel::loadMoreHomeTracks,
                                                 bottomContentPadding = listBottomPadding
@@ -568,6 +628,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 state = trendsState,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 likedTrackIds = likedTrackIds,
+                                                downloadedTrackIds = downloadedTrackIds,
                                                 onSelectGenre = { genre -> viewModel.loadTrendsFeed(genre = genre) },
                                                 onSelectTime = { time -> viewModel.loadTrendsFeed(time = time) },
                                                 onRetry = { viewModel.loadTrendsFeed() },
@@ -1014,12 +1075,27 @@ private fun FloatingNavigationIsland(
                 MainTab.entries.forEach { tab ->
                     val selected = activeTab == tab
                     val label = stringResource(tab.labelRes)
-                    val pillBg = if (selected) {
-                        if (isDarkTheme) Color.White.copy(alpha = 0.14f)
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    val targetPillBg = if (selected) {
+                        if (isDarkTheme) lerp(Color.White.copy(alpha = 0.14f), coverPalette.accent.copy(alpha = 0.28f), 0.45f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
                     } else {
                         Color.Transparent
                     }
+                    val pillBg by animateColorAsState(
+                        targetValue = targetPillBg,
+                        animationSpec = tween(220),
+                        label = "nav_pill_bg"
+                    )
+                    val iconTint by animateColorAsState(
+                        targetValue = if (selected) selectedColor else unselectedColor,
+                        animationSpec = tween(200),
+                        label = "nav_icon_tint"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (selected) 1.08f else 0.96f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                        label = "nav_icon_scale"
+                    )
 
                     Column(
                         modifier = Modifier
@@ -1039,16 +1115,18 @@ private fun FloatingNavigationIsland(
                         Icon(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = label,
-                            tint = if (selected) selectedColor else unselectedColor,
-                            modifier = Modifier.size(21.dp)
+                            tint = iconTint,
+                            modifier = Modifier
+                                .size(21.dp)
+                                .scale(iconScale)
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
-                            color = if (selected) selectedColor else unselectedColor,
+                            color = iconTint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

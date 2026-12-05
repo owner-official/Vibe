@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,17 +30,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,18 +56,22 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -111,7 +124,18 @@ fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
-    val quickTags = listOf("Bollywood", "Pop Hits", "Lo-Fi", "Hip-Hop", "Punjabi", "Chill", "Workout", "Acoustic", "Indie", "Electronic")
+    val regionMoodTiles = remember {
+        listOf(
+            Triple("Bollywood Hits", "Hindi top songs", Color(0xFFFF4D6D)),
+            Triple("Punjabi Vibes", "Punjabi hits", Color(0xFFF59E0B)),
+            Triple("Tamil & Telugu", "South India hits", Color(0xFF10B981)),
+            Triple("K-Pop & Asian", "K-Pop J-Pop hits", Color(0xFFA855F7)),
+            Triple("Hindi Lo-Fi", "Bollywood lofi chill", Color(0xFF38BDF8)),
+            Triple("Desi Hip-Hop", "Indian rap hits", Color(0xFFEF4444)),
+            Triple("Pop Hits", "Top pop hits", Color(0xFFEC4899)),
+            Triple("Chill & Indie", "Indian indie acoustic", Color(0xFF14B8A6))
+        )
+    }
 
     // Smooth auto-focus when opening fresh search so user can type immediately
     LaunchedEffect(Unit) {
@@ -504,38 +528,114 @@ fun SearchScreen(
 
                 item(key = "quick_tags") {
                     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(
-                            text = "Explore moods & genres",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            quickTags.forEach { tag ->
-                                Surface(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboard?.hide()
-                                        onSearch(tag)
-                                    },
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.border(
-                                        0.7.dp,
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                        CircleShape
-                                    )
+                            Text(
+                                text = "Explore India, Asia & moods",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                modifier = Modifier.border(
+                                    0.7.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                                    CircleShape
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = tag,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
+                                    Icon(
+                                        imageVector = Icons.Rounded.Public,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "IN · ASIA",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            regionMoodTiles.chunked(2).forEach { rowTiles ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowTiles.forEach { (title, searchQuery, accent) ->
+                                        val tileShape = RoundedCornerShape(18.dp)
+                                        Surface(
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                keyboard?.hide()
+                                                onSearch(searchQuery)
+                                            },
+                                            shape = tileShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(64.dp)
+                                                .border(
+                                                    width = 0.8.dp,
+                                                    brush = Brush.horizontalGradient(
+                                                        colors = listOf(
+                                                            accent.copy(alpha = 0.45f),
+                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                                        )
+                                                    ),
+                                                    shape = tileShape
+                                                )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .drawBehind {
+                                                        drawRect(
+                                                            brush = Brush.radialGradient(
+                                                                colors = listOf(accent.copy(alpha = 0.24f), Color.Transparent),
+                                                                center = Offset(size.width * 0.14f, size.height * 0.5f),
+                                                                radius = size.width * 0.72f
+                                                            )
+                                                        )
+                                                    }
+                                                    .padding(horizontal = 14.dp),
+                                                contentAlignment = Alignment.CenterStart
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(4.dp)
+                                                            .height(26.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent)
+                                                    )
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Text(
+                                                        text = title,
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -605,9 +705,7 @@ fun SearchScreen(
                 }
             }
         } else if (state.isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-            }
+            SearchSkeletonLoading(bottomContentPadding = bottomContentPadding)
         } else if (state.errorMessage != null) {
             ErrorBannerCard(message = state.errorMessage, onRetry = { onSearch(state.query) })
         } else {
@@ -623,7 +721,7 @@ fun SearchScreen(
                             item {
                                 SonoraEmptyState(
                                     title = "No results found",
-                                    subtitle = "Try another song title, artist name, or mood."
+                                    subtitle = "Try another song title, artist name, movie, or mood."
                                 )
                             }
                         } else {
@@ -633,7 +731,9 @@ fun SearchScreen(
                                     TopResultCard(
                                         track = topTrack,
                                         isPersonalized = state.personalizedTrackIds.contains(topTrack.id),
-                                        onPlay = { onPlayTrackList(tracks, 0, "Search · ${state.query}", false) }
+                                        isDownloaded = downloadedTrackIds.contains(topTrack.id),
+                                        onPlay = { onPlayTrackList(tracks, 0, "Search · ${state.query}", false) },
+                                        onMoreClick = { onTrackMoreClick(topTrack) }
                                     )
                                 }
                             }
@@ -959,41 +1059,129 @@ internal fun LoadMoreSongsButton(
 }
 
 @Composable
+private fun SearchSkeletonLoading(bottomContentPadding: PaddingValues) {
+    val pulse = rememberInfiniteTransition(label = "search_skeleton")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 0.62f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "skeleton_alpha"
+    )
+    val shimmerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = bottomContentPadding
+    ) {
+        item(key = "sk_top") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(102.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(shimmerColor)
+            )
+        }
+        items(7, key = { "sk_row_$it" }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(shimmerColor)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.68f)
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(shimmerColor)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(11.dp)
+                            .clip(CircleShape)
+                            .background(shimmerColor)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TopResultCard(
     track: Track,
     isPersonalized: Boolean,
-    onPlay: () -> Unit
+    isDownloaded: Boolean = false,
+    onPlay: () -> Unit,
+    onMoreClick: () -> Unit
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(22.dp)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val artShape = RoundedCornerShape(15.dp)
+
     Surface(
         onClick = onPlay,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
+            .shadow(
+                elevation = 10.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.36f),
+                spotColor = Color.Black.copy(alpha = 0.48f)
+            )
             .border(
-                width = if (isPersonalized) 1.dp else 0.75.dp,
-                color = if (isPersonalized) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                } else {
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                },
+                width = if (isPersonalized) 1.1.dp else 0.8.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = if (isPersonalized) 0.62f else 0.38f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+                    )
+                ),
                 shape = shape
             )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(primaryColor.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(size.width * 0.16f, size.height * 0.5f),
+                            radius = size.width * 0.65f
+                        )
+                    )
+                }
+                .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = track.title,
-                modifier = Modifier.size(68.dp),
-                shape = RoundedCornerShape(14.dp)
+                modifier = Modifier
+                    .size(72.dp)
+                    .shadow(8.dp, artShape)
+                    .border(0.75.dp, Color.White.copy(alpha = 0.18f), artShape),
+                shape = artShape
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -1008,16 +1196,25 @@ private fun TopResultCard(
                         Spacer(Modifier.width(4.dp))
                     }
                     Text(
-                        text = if (isPersonalized) "FOR YOU · BEST MATCH" else "BEST MATCH",
+                        text = if (isPersonalized) "FOR YOU · TOP RESULT" else "TOP RESULT",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = FontWeight.Bold,
                             letterSpacing = 1.1.sp
                         ),
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (isDownloaded) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = "Downloaded offline",
+                            tint = Color(0xFF2ED573),
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(3.dp))
                 Text(
                     text = track.title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -1025,6 +1222,7 @@ private fun TopResultCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = buildString {
                         append(track.artistName)
@@ -1036,13 +1234,15 @@ private fun TopResultCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(6.dp))
             Surface(
                 onClick = onPlay,
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier
+                    .size(44.dp)
+                    .shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
@@ -1052,6 +1252,17 @@ private fun TopResultCard(
                         modifier = Modifier.size(26.dp)
                     )
                 }
+            }
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier.size(42.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = stringResource(R.string.cd_more_options),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }

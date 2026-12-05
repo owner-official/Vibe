@@ -263,17 +263,18 @@ data class PlaybackState(
 object MusicGenres {
     val all = listOf(
         "All",
-        "Electronic",
-        "Hip-Hop/Rap",
+        "Bollywood",
+        "Punjabi",
+        "Hindi Indie",
+        "Tamil/Telugu",
+        "K-Pop",
         "Pop",
-        "Rock",
+        "Hip-Hop/Rap",
         "Lo-Fi",
+        "Electronic",
         "R&B/Soul",
-        "House",
-        "Ambient",
-        "Jazz",
-        "Indie",
-        "Trap"
+        "Rock",
+        "Chill"
     )
 }
 

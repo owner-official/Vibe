@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -184,19 +185,28 @@ fun TrackListRow(
     rank: Int? = null,
     onRemoveClick: (() -> Unit)? = null
 ) {
-    val rowShape = RoundedCornerShape(16.dp)
+    val rowShape = RoundedCornerShape(18.dp)
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f),
                         Color.Transparent
                     )
                 )
             )
-            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.38f), rowShape)
+            .border(
+                width = 0.9.dp,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                    )
+                ),
+                shape = rowShape
+            )
     } else {
         Modifier
     }
@@ -204,7 +214,7 @@ fun TrackListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 2.dp)
+            .padding(vertical = 2.5.dp)
             .clip(rowShape)
             .then(rowBgModifier)
             .clickable(onClick = onClick)
@@ -214,16 +224,18 @@ fun TrackListRow(
     ) {
         if (rank != null) {
             val rankColor = when (rank) {
-                1 -> MaterialTheme.colorScheme.tertiary
-                2 -> MaterialTheme.colorScheme.secondary
-                3 -> MaterialTheme.colorScheme.primary
+                1 -> Color(0xFFF6C453)
+                2 -> Color(0xFFCBD5E1)
+                3 -> Color(0xFFE08E5A)
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
             if (rank <= 3) {
                 Surface(
-                    color = rankColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.size(28.dp)
+                    color = rankColor.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(9.dp),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .border(0.75.dp, rankColor.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -237,15 +249,25 @@ fun TrackListRow(
                 Text(
                     text = rank.toString(),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = rankColor,
+                    color = rankColor.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.width(28.dp)
                 )
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
         }
 
-        Box(modifier = Modifier.size(56.dp)) {
+        val artShape = RoundedCornerShape(13.dp)
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .shadow(
+                    elevation = if (isCurrentTrack) 10.dp else 6.dp,
+                    shape = artShape,
+                    ambientColor = Color.Black.copy(alpha = 0.42f),
+                    spotColor = Color.Black.copy(alpha = 0.52f)
+                )
+        ) {
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = stringResource(R.string.cd_album_art),
@@ -253,16 +275,16 @@ fun TrackListRow(
                     .fillMaxSize()
                     .border(
                         width = if (isCurrentTrack) 1.5.dp else 0.6.dp,
-                        color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        shape = RoundedCornerShape(12.dp)
+                        color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
+                        shape = artShape
                     ),
-                shape = RoundedCornerShape(12.dp)
+                shape = artShape
             )
             if (isCurrentTrack) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(artShape)
                         .background(Color.Black.copy(alpha = 0.56f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -275,8 +297,8 @@ fun TrackListRow(
             }
             if (track.durationSeconds > 0 && !isCurrentTrack) {
                 Surface(
-                    color = Color.Black.copy(alpha = 0.76f),
-                    shape = RoundedCornerShape(5.dp),
+                    color = Color.Black.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(3.dp)
@@ -389,35 +411,62 @@ fun CompactTrackCard(
     onMoreClick: () -> Unit,
     cardWidth: Dp = 156.dp
 ) {
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
         shape = cardShape,
         color = if (isCurrentTrack) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
         },
         modifier = Modifier
             .width(cardWidth)
+            .shadow(
+                elevation = if (isCurrentTrack) 10.dp else 6.dp,
+                shape = cardShape,
+                ambientColor = Color.Black.copy(alpha = 0.32f),
+                spotColor = Color.Black.copy(alpha = 0.42f)
+            )
             .border(
-                width = if (isCurrentTrack) 1.5.dp else 0.8.dp,
-                color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                width = if (isCurrentTrack) 1.4.dp else 0.75.dp,
+                brush = if (isCurrentTrack) {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        )
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.14f),
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                        )
+                    )
+                },
                 shape = cardShape
             )
             .testTag("compact_track_${track.id}")
     ) {
-        Column(modifier = Modifier.padding(8.dp)) {
+        Column(modifier = Modifier.padding(9.dp)) {
+            val artShape = RoundedCornerShape(14.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = artShape,
+                        ambientColor = Color.Black.copy(alpha = 0.40f),
+                        spotColor = Color.Black.copy(alpha = 0.50f)
+                    )
             ) {
                 ArtworkImage(
                     url = track.artworkUrl,
                     contentDescription = track.title,
                     modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(13.dp)
+                    shape = artShape
                 )
                 Box(
                     modifier = Modifier
@@ -521,27 +570,49 @@ fun RemotePlaylistCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = RoundedCornerShape(18.dp)
+    val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
         shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
         modifier = modifier
             .width(168.dp)
-            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), cardShape)
+            .shadow(
+                elevation = 7.dp,
+                shape = cardShape,
+                ambientColor = Color.Black.copy(alpha = 0.34f),
+                spotColor = Color.Black.copy(alpha = 0.44f)
+            )
+            .border(
+                width = 0.75.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
+                ),
+                shape = cardShape
+            )
             .testTag("playlist_card_${playlist.id}")
     ) {
-        Column(modifier = Modifier.padding(8.dp)) {
+        Column(modifier = Modifier.padding(9.dp)) {
+            val artShape = RoundedCornerShape(14.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = artShape,
+                        ambientColor = Color.Black.copy(alpha = 0.42f),
+                        spotColor = Color.Black.copy(alpha = 0.50f)
+                    )
             ) {
                 ArtworkImage(
                     url = playlist.artworkUrl,
                     contentDescription = playlist.name,
                     modifier = Modifier.fillMaxSize(),
-                    shape = RoundedCornerShape(13.dp)
+                    shape = artShape
                 )
                 Box(
                     modifier = Modifier
@@ -656,6 +727,7 @@ fun ArtistAvatarItem(
 fun SectionHeader(
     title: String,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null
 ) {
@@ -666,11 +738,14 @@ fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Box(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(18.dp)
+                    .height(if (subtitle.isNullOrBlank()) 20.dp else 28.dp)
                     .clip(RoundedCornerShape(50))
                     .background(
                         Brush.verticalGradient(
@@ -682,18 +757,42 @@ fun SectionHeader(
                     )
             )
             Spacer(Modifier.width(10.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onBackground
-            )
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
         if (actionLabel != null && onActionClick != null) {
-            TextButton(onClick = onActionClick) {
+            Surface(
+                onClick = onActionClick,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                contentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.border(
+                    width = 0.7.dp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                    shape = CircleShape
+                )
+            ) {
                 Text(
                     text = actionLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
         }

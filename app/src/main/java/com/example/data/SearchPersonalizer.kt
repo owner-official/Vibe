@@ -69,8 +69,30 @@ object SearchPersonalizer {
             .replace("'", "")
             .replace("’", "")
             .replace("&", " and ")
-            .replace(Regex("[^a-z0-9]+"), " ")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .trim()
+    }
+
+    /**
+     * Space-collapsed Hinglish/Asian phonetic key so minor spelling differences like
+     * "sidhu moosewala" vs "sidhu moose wala", "ar rahman" vs "a r rahman",
+     * "arjit" vs "arijit", "keshariya" vs "kesariya", or "shreya ghosal" vs "shreya ghoshal" match accurately.
+     */
+    fun phoneticCollapse(text: String): String {
+        val norm = normalizeText(text).replace(" ", "")
+        if (norm.isBlank()) return ""
+        return norm
+            .replace("sh", "s")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("bh", "b")
+            .replace("dh", "d")
+            .replace("th", "t")
+            .replace("ph", "f")
+            .replace("ee", "i")
+            .replace("oo", "u")
+            .replace("aa", "a")
+            .replace(Regex("([a-z])\\1+"), "$1")
     }
 
     fun normalizeTrackKey(title: String, artistName: String): String {
@@ -342,9 +364,12 @@ object SearchPersonalizer {
         query: String,
         tasteProfile: SearchTasteProfile,
         nativeRankById: Map<String, Int> = emptyMap(),
-        artistQueryMatchedIds: Set<String> = emptySet()
+        artistQueryMatchedIds: Set<String> = emptySet(),
+        topResultIds: Set<String> = emptySet()
     ): RankedSearchResult {
         val qNorm = normalizeText(query)
+        val qCollapsed = qNorm.replace(" ", "")
+        val qPhonetic = phoneticCollapse(query)
         val qTokens = qNorm.split(" ").filter { it.length >= 2 }
         val userAskedVariants = unwantedVariantTerms.filter { qNorm.contains(it.replace("-", " ")) }
         val personalizedIds = HashSet<String>()
@@ -356,102 +381,149 @@ object SearchPersonalizer {
             val fullTitleNorm = normalizeText(cleanedTitle)
             val artistNorm = normalizeText(BotBypassAudioResolver.cleanArtistName(track.artistName))
             val trackPrimaryArtist = primaryArtistKey(track.artistName)
+            val genreNormForMatch = normalizeText(track.genre)
             val combinedText = "$coreTitle $artistNorm"
+            val combinedFull = "$fullTitleNorm $artistNorm"
             val combinedReverse = "$artistNorm $coreTitle"
-            val titleTokens = coreTitle.split(" ").filter { it.length >= 2 }.toSet()
+
+            // Include BOTH bracket-stripped AND full-title tokens (e.g. "From Stree 2", "From Brahmastra")
+            // plus album/movie genre metadata so movie & regional queries NEVER get penalized!
+            val titleTokens = (coreTitle.split(" ") + fullTitleNorm.split(" "))
+                .filter { it.length >= 2 }.toSet()
             val artistTokens = artistNorm.split(" ").filter { it.length >= 2 }.toSet()
-            val allTokens = titleTokens + artistTokens
+            val extraTokens = genreNormForMatch.split(" ").filter { it.length >= 2 }.toSet()
+            val allTokens = titleTokens + artistTokens + extraTokens
+
+            val coreCollapsed = coreTitle.replace(" ", "")
+            val fullCollapsed = fullTitleNorm.replace(" ", "")
+            val artistCollapsed = artistNorm.replace(" ", "")
+            val titlePhonetic = phoneticCollapse(coreTitle)
+            val artistPhonetic = phoneticCollapse(artistNorm)
+            val combinedPhonetic = phoneticCollapse(combinedFull)
 
             var relevanceScore = 0.0
 
-            // --- 1. Exact, Prefix & Phrase Relevance (DOMINANT) ---
-            val exactTitleMatch = coreTitle == qNorm || fullTitleNorm == qNorm
-            val exactCombinedMatch = combinedText == qNorm || combinedReverse == qNorm
+            // --- 1. Exact, Prefix, Space-Collapsed & Phonetic Relevance (DOMINANT) ---
+            val exactTitleMatch = coreTitle == qNorm || fullTitleNorm == qNorm ||
+                (qCollapsed.length >= 3 && (coreCollapsed == qCollapsed || fullCollapsed == qCollapsed))
+            val exactCombinedMatch = combinedText == qNorm || combinedFull == qNorm || combinedReverse == qNorm ||
+                (qCollapsed.length >= 4 && ("$coreCollapsed$artistCollapsed" == qCollapsed || "$artistCollapsed$coreCollapsed" == qCollapsed))
+            val phoneticTitleExact = qPhonetic.length >= 4 &&
+                (titlePhonetic == qPhonetic || combinedPhonetic == qPhonetic)
+
             when {
-                exactTitleMatch -> relevanceScore += 310.0
-                exactCombinedMatch -> relevanceScore += 285.0
-                coreTitle.startsWith(qNorm) && qNorm.length >= 2 -> relevanceScore += 205.0
-                fullTitleNorm.startsWith(qNorm) && qNorm.length >= 2 -> relevanceScore += 185.0
-                hasWordBoundaryMatch(coreTitle, qNorm) -> relevanceScore += 155.0
-                coreTitle.contains(qNorm) -> relevanceScore += 120.0
-                fullTitleNorm.contains(qNorm) -> relevanceScore += 95.0
+                exactTitleMatch -> relevanceScore += 320.0
+                exactCombinedMatch -> relevanceScore += 295.0
+                phoneticTitleExact -> relevanceScore += 250.0
+                coreTitle.startsWith(qNorm) && qNorm.length >= 2 -> relevanceScore += 210.0
+                fullTitleNorm.startsWith(qNorm) && qNorm.length >= 2 -> relevanceScore += 190.0
+                hasWordBoundaryMatch(coreTitle, qNorm) -> relevanceScore += 165.0
+                hasWordBoundaryMatch(fullTitleNorm, qNorm) -> relevanceScore += 150.0
+                coreTitle.contains(qNorm) -> relevanceScore += 125.0
+                fullTitleNorm.contains(qNorm) -> relevanceScore += 110.0
+                qCollapsed.length >= 4 && (fullCollapsed.contains(qCollapsed) || "$fullCollapsed$artistCollapsed".contains(qCollapsed)) ->
+                    relevanceScore += 125.0
+                qPhonetic.length >= 4 && (titlePhonetic.contains(qPhonetic) || combinedPhonetic.contains(qPhonetic)) ->
+                    relevanceScore += 105.0
             }
 
-            // Direct Artist Name Query Match (e.g., searching "Arijit Singh", "The Weeknd")
+            // Direct Artist Name Query Match (handles "Sidhu Moosewala", "AR Rahman", "Arijit Singh", etc.)
             val isDirectArtistQuery = artistNorm == qNorm ||
                 trackPrimaryArtist == qNorm ||
+                (qCollapsed.length >= 3 && artistCollapsed == qCollapsed) ||
+                (qPhonetic.length >= 4 && artistPhonetic == qPhonetic) ||
                 (qNorm.length >= 3 && (artistNorm.startsWith(qNorm) || trackPrimaryArtist.startsWith(qNorm)))
             when {
-                artistNorm == qNorm || trackPrimaryArtist == qNorm -> relevanceScore += 215.0
-                qNorm.length >= 3 && (artistNorm.startsWith(qNorm) || trackPrimaryArtist.startsWith(qNorm)) -> relevanceScore += 155.0
-                artistNorm.contains(qNorm) && qNorm.length >= 3 -> relevanceScore += 95.0
+                artistNorm == qNorm || trackPrimaryArtist == qNorm ||
+                    (qCollapsed.length >= 3 && artistCollapsed == qCollapsed) -> relevanceScore += 220.0
+                qPhonetic.length >= 4 && artistPhonetic == qPhonetic -> relevanceScore += 195.0
+                qNorm.length >= 3 && (artistNorm.startsWith(qNorm) || trackPrimaryArtist.startsWith(qNorm)) -> relevanceScore += 160.0
+                artistNorm.contains(qNorm) && qNorm.length >= 3 -> relevanceScore += 100.0
+                qPhonetic.length >= 4 && artistPhonetic.contains(qPhonetic) -> relevanceScore += 85.0
             }
 
             // Fuzzy title similarity (handles typos like "kesrya", "blidning lights", "shreya ghosal")
             if (!exactTitleMatch && qNorm.length >= 4) {
                 val titleSim = fuzzySimilarity(qNorm, coreTitle)
                 val combinedSim = fuzzySimilarity(qNorm, combinedText)
-                val bestSim = maxOf(titleSim, combinedSim)
+                val phoneticSim = if (qPhonetic.length >= 4) fuzzySimilarity(qPhonetic, titlePhonetic) else 0.0
+                val bestSim = maxOf(titleSim, combinedSim, phoneticSim)
                 if (bestSim >= 0.62) {
-                    relevanceScore += bestSim * 125.0
+                    relevanceScore += bestSim * 130.0
                 }
             }
 
-            // --- 2. Multi-Word Token Coverage (Handles "song artist" queries cleanly!) ---
+            // --- 2. Multi-Word Token Coverage (Handles "song artist", "song movie", & Hinglish cleanly!) ---
             var tokenMatchRatio = 0.0
             var titleTokenRatio = 0.0
             if (qTokens.isNotEmpty()) {
                 var matchedAll = 0.0
                 var matchedTitle = 0.0
                 for (qt in qTokens) {
+                    val qtPhon = phoneticCollapse(qt)
                     val exactInTitle = titleTokens.any { it == qt }
                     val prefixInTitle = !exactInTitle && qt.length >= 3 && titleTokens.any { it.startsWith(qt) }
                     val fuzzyInTitle = !exactInTitle && !prefixInTitle && qt.length >= 4 &&
-                        titleTokens.any { fuzzySimilarity(qt, it) >= 0.78 }
+                        titleTokens.any { fuzzySimilarity(qt, it) >= 0.76 || (qtPhon.length >= 3 && phoneticCollapse(it) == qtPhon) }
 
                     val exactInAll = allTokens.any { it == qt }
                     val prefixInAll = !exactInAll && qt.length >= 3 && allTokens.any { it.startsWith(qt) }
                     val fuzzyInAll = !exactInAll && !prefixInAll && qt.length >= 4 &&
-                        allTokens.any { fuzzySimilarity(qt, it) >= 0.78 }
+                        allTokens.any { fuzzySimilarity(qt, it) >= 0.76 || (qtPhon.length >= 3 && phoneticCollapse(it) == qtPhon) }
 
                     matchedTitle += when {
                         exactInTitle -> 1.0
                         prefixInTitle -> 0.85
-                        fuzzyInTitle -> 0.70
+                        fuzzyInTitle -> 0.72
                         else -> 0.0
                     }
                     matchedAll += when {
                         exactInAll -> 1.0
                         prefixInAll -> 0.85
-                        fuzzyInAll -> 0.70
+                        fuzzyInAll -> 0.72
                         else -> 0.0
                     }
                 }
                 tokenMatchRatio = matchedAll / qTokens.size
                 titleTokenRatio = matchedTitle / qTokens.size
 
-                relevanceScore += tokenMatchRatio * 145.0
+                relevanceScore += tokenMatchRatio * 150.0
                 relevanceScore += titleTokenRatio * 75.0
                 if (tokenMatchRatio >= 0.98) {
-                    relevanceScore += 70.0 // Full query match bonus!
-                } else if (tokenMatchRatio < 0.35 && !isDirectArtistQuery && track.id !in artistQueryMatchedIds) {
-                    relevanceScore -= 140.0 // Prevent unrelated catalog noise from floating up
+                    relevanceScore += 75.0 // Full query match bonus!
+                } else if (
+                    tokenMatchRatio < 0.35 &&
+                    !isDirectArtistQuery &&
+                    track.id !in artistQueryMatchedIds &&
+                    track.id !in topResultIds &&
+                    (nativeRankById[track.id] ?: 99) > 2
+                ) {
+                    relevanceScore -= 115.0 // Prevent unrelated catalog noise while preserving lyric/cross-script YTM top hits
                 }
             }
 
             // Favor cleaner concise titles over bloated mashup/compilation titles when query is short
             if (exactTitleMatch) {
                 relevanceScore += 20.0
-            } else if (coreTitle.length > qNorm.length + 34 && titleTokenRatio < 0.8) {
-                relevanceScore -= 25.0
+            } else if (coreTitle.length > qNorm.length + 38 && titleTokenRatio < 0.8 && track.id !in topResultIds) {
+                relevanceScore -= 22.0
             }
 
             // --- 3. Personalization Boost (ONLY on relevant query matches!) ---
+            val nativeRank = nativeRankById[track.id] ?: 30
+            val isYtmTopResult = track.id in topResultIds
+            val isHarshSpam = harshSpamTerms.any { term ->
+                val normTerm = term.replace("-", " ")
+                normTerm !in userAskedVariants && (rawLower.contains(term) || fullTitleNorm.contains(normTerm))
+            }
+
             val isRelevantMatch = exactTitleMatch ||
                 exactCombinedMatch ||
+                phoneticTitleExact ||
                 isDirectArtistQuery ||
                 tokenMatchRatio >= 0.50 ||
-                track.id in artistQueryMatchedIds
+                track.id in artistQueryMatchedIds ||
+                (!isHarshSpam && (isYtmTopResult || nativeRank <= 2))
 
             var personalBoost = 0.0
             if (isRelevantMatch && tasteProfile.hasPersonalData) {
@@ -506,17 +578,24 @@ object SearchPersonalizer {
                 }
             }
             when {
-                track.durationSeconds in 95..660 -> qualityScore += 18.0
+                track.durationSeconds in 100..660 -> qualityScore += 18.0
                 track.durationSeconds > 660 -> qualityScore -= 20.0
-                track.durationSeconds in 1..94 -> qualityScore -= 55.0
+                track.durationSeconds in 1..99 -> qualityScore -= 60.0
             }
             if (!track.artworkUrl.isNullOrBlank()) qualityScore += 8.0
 
-            // --- 5. Subtle Natural Search-Engine Tie-Breaker (NO View-Count Sorting!) ---
-            val nativeRank = nativeRankById[track.id] ?: 30
-            val tieBreaker = (24.0 - nativeRank * 1.4).coerceAtLeast(0.0)
+            // --- 5. YouTube Music Semantic Top-Result & Native Rank Trust (NO View-Count Sorting!) ---
+            val topResultTrust = if (isYtmTopResult && !isHarshSpam) 125.0 else 0.0
+            val nativeTrust = when {
+                isHarshSpam -> 0.0
+                nativeRank == 0 -> 64.0
+                nativeRank == 1 -> 52.0
+                nativeRank == 2 -> 42.0
+                nativeRank in 3..7 -> (34.0 - (nativeRank - 2) * 5.0).coerceAtLeast(8.0)
+                else -> (10.0 - (nativeRank - 7) * 0.6).coerceAtLeast(0.0)
+            }
 
-            val totalScore = relevanceScore + personalBoost + qualityScore + tieBreaker
+            val totalScore = relevanceScore + personalBoost + qualityScore + topResultTrust + nativeTrust
             Triple(track, totalScore, isRelevantMatch)
         }
 

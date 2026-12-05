@@ -38,7 +38,7 @@ object SaavnApiClient {
                 .url("$API_BASE?$COMMON_PARAMS&$queryParams")
                 .header("User-Agent", BROWSER_UA)
                 .header("Accept", "application/json, text/plain, */*")
-                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Accept-Language", "en-IN,hi-IN;q=0.9,en;q=0.8")
                 .header("Referer", "https://www.jiosaavn.com/")
                 .build()
             NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
@@ -136,13 +136,13 @@ object SaavnApiClient {
                 .mapNotNull { charts?.optJSONObject(it) }
                 .firstOrNull {
                     val title = it.optString("title").lowercase()
-                    title.contains("top 50") || title.contains("trending") || title.contains("global")
+                    title.contains("india") || title.contains("hindi") || title.contains("top 50") || title.contains("trending")
                 }?.optString("id")
                 ?: charts?.optJSONObject(0)?.optString("id")
 
             if (!topChartId.isNullOrBlank()) {
                 val chartTracks = fetchPlaylistTracks(topChartId, quality)
-                    .filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
+                    .filter { it.durationSeconds == 0 || it.durationSeconds >= 100 }
                 if (chartTracks.size >= 8) {
                     return chartTracks.take(30)
                 }
@@ -150,12 +150,12 @@ object SaavnApiClient {
         }
 
         val query = when {
-            cleanGenre != null && time == "month" -> "$cleanGenre hits"
-            cleanGenre != null && time == "allTime" -> "best $cleanGenre"
+            cleanGenre != null && time == "month" -> "$cleanGenre India hits"
+            cleanGenre != null && time == "allTime" -> "best $cleanGenre hits"
             cleanGenre != null -> "$cleanGenre songs"
-            time == "month" -> "The Weeknd Dua Lipa Arijit Singh"
-            time == "allTime" -> "Blinding Lights Starboy Kesariya"
-            else -> "Trending Top Hits"
+            time == "month" -> "Arijit Singh Pritam Diljit Dosanjh hits"
+            time == "allTime" -> "Bollywood evergreen hits Arijit Singh AR Rahman"
+            else -> "Trending India Bollywood Punjabi Top Hits"
         }
         return searchTracks(query, cleanGenre ?: "Trending", quality, requireFullLength = true)
     }

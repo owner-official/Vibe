@@ -94,4 +94,94 @@ class SearchPersonalizerTest {
 
         assertEquals("off", result.tracks.first().id)
     }
+
+    @Test
+    fun unicodeAsianScriptQueriesMatchNativeTitles() {
+        val emptyProfile = SearchPersonalizer.buildTasteProfile(
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()
+        )
+        val hindiTarget = track(id = "hi_1", title = "केसरिया (ब्रह्मास्त्र)", artist = "अरिजीत सिंह")
+        val unrelated = track(id = "en_1", title = "Kesariya Remix", artist = "Random DJ")
+
+        val hindiResult = SearchPersonalizer.rankTracks(
+            tracks = listOf(unrelated, hindiTarget),
+            query = "केसरिया",
+            tasteProfile = emptyProfile
+        )
+        assertEquals("hi_1", hindiResult.tracks.first().id)
+
+        val koreanTarget = track(id = "kr_1", title = "봄날 (Spring Day)", artist = "BTS")
+        val koreanOther = track(id = "kr_2", title = "Dynamite", artist = "BTS")
+        val koreanResult = SearchPersonalizer.rankTracks(
+            tracks = listOf(koreanOther, koreanTarget),
+            query = "봄날",
+            tasteProfile = emptyProfile
+        )
+        assertEquals("kr_1", koreanResult.tracks.first().id)
+    }
+
+    @Test
+    fun hinglishAndSpaceCollapsedPhoneticQueriesFindDesiredArtistAndSong() {
+        val emptyProfile = SearchPersonalizer.buildTasteProfile(
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()
+        )
+        val sidhu = track(id = "sidhu", title = "295", artist = "Sidhu Moose Wala")
+        val distractor = track(id = "dist", title = "295 Beats", artist = "Type Beat Maker")
+
+        val sidhuResult = SearchPersonalizer.rankTracks(
+            tracks = listOf(distractor, sidhu),
+            query = "sidhu moosewala",
+            tasteProfile = emptyProfile
+        )
+        assertEquals("sidhu", sidhuResult.tracks.first().id)
+
+        val arijit = track(id = "arijit", title = "Kesariya", artist = "Arijit Singh")
+        val other = track(id = "other", title = "Random Melody", artist = "Unknown")
+
+        val arijitResult = SearchPersonalizer.rankTracks(
+            tracks = listOf(other, arijit),
+            query = "arjit singh keshariya",
+            tasteProfile = emptyProfile
+        )
+        assertEquals("arijit", arijitResult.tracks.first().id)
+    }
+
+    @Test
+    fun movieOrSoundtrackNameInParenthesesMatchesWithoutPenalty() {
+        val emptyProfile = SearchPersonalizer.buildTasteProfile(
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()
+        )
+        val streeOst = track(
+            id = "stree2",
+            title = "Aaj Ki Raat (From \"Stree 2\")",
+            artist = "Madhubanti Bagchi, Divya Kumar, Sachin-Jigar"
+        )
+        val unrelated = track(id = "other", title = "Random Song", artist = "Artist 2")
+
+        val result = SearchPersonalizer.rankTracks(
+            tracks = listOf(unrelated, streeOst),
+            query = "stree 2",
+            tasteProfile = emptyProfile
+        )
+        assertEquals("stree2", result.tracks.first().id)
+    }
+
+    @Test
+    fun topResultSemanticTrustRanksOfficialResultFirstWhileBlockingSpam() {
+        val emptyProfile = SearchPersonalizer.buildTasteProfile(
+            emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()
+        )
+        val officialTop = track(id = "ytm_top", title = "Chaleya", artist = "Anirudh Ravichander, Arijit Singh")
+        val spamTop = track(id = "ytm_spam", title = "Chaleya (Nightcore Karaoke Ringtone)", artist = "Spam Channel")
+        val generic = track(id = "generic", title = "Jawan Theme", artist = "Anirudh Ravichander")
+
+        val result = SearchPersonalizer.rankTracks(
+            tracks = listOf(generic, spamTop, officialTop),
+            query = "jawan song",
+            tasteProfile = emptyProfile,
+            topResultIds = setOf("ytm_top", "ytm_spam")
+        )
+        assertEquals("ytm_top", result.tracks.first().id)
+    }
 }
+

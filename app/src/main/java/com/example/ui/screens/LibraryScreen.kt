@@ -45,6 +45,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -221,59 +224,74 @@ fun LibraryScreen(
             }
         } else {
             items(localPlaylists, key = { "loc_pl_${it.id}" }) { pl ->
-                Row(
+                val plShape = RoundedCornerShape(18.dp)
+                Surface(
+                    onClick = { onOpenLocalPlaylist(pl) },
+                    shape = plShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenLocalPlaylist(pl) }
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                        .testTag("local_playlist_${pl.id}"),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .border(
+                            0.75.dp,
+                            Color.White.copy(alpha = 0.08f),
+                            plShape
+                        )
+                        .testTag("local_playlist_${pl.id}")
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.size(56.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!pl.coverUrl.isNullOrBlank()) {
-                            ArtworkImage(url = pl.coverUrl, contentDescription = pl.name, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(26.dp)
-                                )
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(13.dp),
+                            modifier = Modifier
+                                .size(54.dp)
+                                .shadow(6.dp, RoundedCornerShape(13.dp))
+                        ) {
+                            if (!pl.coverUrl.isNullOrBlank()) {
+                                ArtworkImage(url = pl.coverUrl, contentDescription = pl.name, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MusicNote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = pl.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${pl.trackCount} ${if (pl.trackCount == 1) "track" else "tracks"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(
-                        onClick = { playlistToRename = pl },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Rename playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    IconButton(
-                        onClick = { onDeletePlaylist(pl.id) },
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Delete playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = pl.name,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${pl.trackCount} ${if (pl.trackCount == 1) "track" else "tracks"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { playlistToRename = pl },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Filled.Edit, contentDescription = "Rename playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(
+                            onClick = { onDeletePlaylist(pl.id) },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(Icons.Filled.Delete, contentDescription = "Delete playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
             }
@@ -311,39 +329,49 @@ private fun LibraryHubCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(22.dp)
     Card(
         onClick = onClick,
         shape = shape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-        modifier = modifier.border(
-            width = 0.9.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    accentColor.copy(alpha = 0.45f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                )
-            ),
-            shape = shape
-        )
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)),
+        modifier = modifier
+            .shadow(
+                elevation = 8.dp,
+                shape = shape,
+                ambientColor = Color.Black.copy(alpha = 0.34f),
+                spotColor = Color.Black.copy(alpha = 0.44f)
+            )
+            .border(
+                width = 0.85.dp,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.50f),
+                        Color.White.copy(alpha = 0.08f)
+                    )
+                ),
+                shape = shape
+            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.14f),
-                            Color.Transparent
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(accentColor.copy(alpha = 0.22f), Color.Transparent),
+                            center = Offset(size.width * 0.16f, size.height * 0.18f),
+                            radius = size.width * 0.85f
                         )
                     )
-                )
-                .padding(14.dp)
+                }
+                .padding(15.dp)
         ) {
             Surface(
                 color = accentColor.copy(alpha = 0.20f),
-                shape = RoundedCornerShape(13.dp),
-                modifier = Modifier.size(42.dp)
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .size(44.dp)
+                    .border(0.75.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
@@ -356,11 +384,13 @@ private fun LibraryHubCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

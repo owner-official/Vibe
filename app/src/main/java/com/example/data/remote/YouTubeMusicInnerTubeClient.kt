@@ -32,16 +32,41 @@ object YouTubeMusicInnerTubeClient {
 
     private const val WEB_REMIX_CLIENT_NAME = "WEB_REMIX"
     private const val WEB_REMIX_CLIENT_ID = "67"
-    private const val WEB_REMIX_CLIENT_VERSION = "1.20250317.01.00"
+    private const val DEFAULT_WEB_REMIX_CLIENT_VERSION = "1.20260101.01.00"
     private const val WEB_REMIX_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 
-    // YouTube Music InnerTube Search Filter Params (official protobuf base64 values)
-    private const val PARAM_SONGS = "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
-    private const val PARAM_ARTISTS = "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"
+    // Official YouTube Music InnerTube JSON Search Filter Params (raw base64 protobuf — NEVER URL-encoded!)
+    private const val PARAM_SONGS = "EgWKAQIIAWoMEAMQBBAJEAoQBRAV"
+    private const val PARAM_VIDEOS = "EgWKAQIQAWoMEAMQBBAJEAoQBRAV"
+    private const val PARAM_ARTISTS = "EgWKAQIgAWoMEAMQBBAJEAoQBRAV"
     private const val PARAM_PLAYLISTS = "EgeKAQQoAEABagoQAxAEEAkQBRAK"
 
-    private const val MIN_FULL_SONG_SECONDS = 105
+    // Used for Trending / Charts / Radio feeds so Shorts don't pollute discovery carousels
+    private const val MIN_FULL_SONG_SECONDS = 100
+    // Used ONLY for direct user search so genuine short YouTube Music songs (e.g. 1:20 phonk/interludes) still appear
+    private const val MIN_SEARCH_SONG_SECONDS = 30
+
+    // India-first + Asia-Pacific region codes for localized charts, search & suggestions
+    private val ASIA_PRIORITY_REGIONS = setOf(
+        "IN", "PK", "BD", "NP", "LK", "BT", "MV",
+        "SG", "MY", "ID", "PH", "TH", "VN", "KH", "MM",
+        "JP", "KR", "TW", "HK", "AE", "SA", "QA", "OM", "KW"
+    )
+
+    fun activeRegionCode(): String {
+        val deviceCountry = java.util.Locale.getDefault().country.uppercase(java.util.Locale.ROOT)
+        return if (deviceCountry in ASIA_PRIORITY_REGIONS) deviceCountry else "IN"
+    }
+
+    private fun activeAcceptLanguage(): String {
+        return when (activeRegionCode()) {
+            "IN" -> "en-IN,hi-IN;q=0.9,en;q=0.8"
+            "JP" -> "ja-JP,en-IN;q=0.8,en;q=0.7"
+            "KR" -> "ko-KR,en-IN;q=0.8,en;q=0.7"
+            else -> "en-IN,en;q=0.9"
+        }
+    }
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -50,15 +75,19 @@ object YouTubeMusicInnerTubeClient {
     private var cachedApiKey: String? = null
 
     @Volatile
+    private var cachedClientVersion: String = DEFAULT_WEB_REMIX_CLIENT_VERSION
+
+    @Volatile
     private var sessionBootstrappedAtMs: Long = 0L
 
     private const val SESSION_TTL_MS = 30 * 60 * 1000L
 
     private val visitorDataRegex = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
     private val apiKeyRegex = Regex(""""INNERTUBE_API_KEY"\s*:\s*"([^"]+)"""")
+    private val clientVersionRegex = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
 
     // -------------------------------------------------------------------------
-    // Dynamic Session Bootstrap (visitorData + public web INNERTUBE_API_KEY)
+    // Dynamic Session Bootstrap (visitorData + clientVersion + public web key)
     // -------------------------------------------------------------------------
     private fun ensureSession() {
         val now = System.currentTimeMillis()
@@ -66,12 +95,12 @@ object YouTubeMusicInnerTubeClient {
             return
         }
 
-        // Strategy A: Lightweight GET to music.youtube.com to obtain genuine visitorData & public web key
+        // Strategy A: Lightweight GET to music.youtube.com to obtain genuine visitorData, clientVersion & web key
         runCatching {
             val req = Request.Builder()
                 .url("https://music.youtube.com/")
                 .header("User-Agent", WEB_REMIX_UA)
-                .header("Accept-Language", "en-US,en;q=0.9")
+                .header("Accept-Language", activeAcceptLanguage())
                 .header("Cookie", "SOCS=CAI")
                 .build()
             NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
@@ -82,6 +111,9 @@ object YouTubeMusicInnerTubeClient {
                     }
                     apiKeyRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
                         cachedApiKey = it
+                    }
+                    clientVersionRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.startsWith("1.") }?.let {
+                        cachedClientVersion = it
                     }
                     if (!cachedVisitorData.isNullOrBlank()) {
                         sessionBootstrappedAtMs = now
@@ -101,9 +133,11 @@ object YouTubeMusicInnerTubeClient {
                     .post(payload.toString().toRequestBody(YTM_JSON_MEDIA))
                     .header("User-Agent", WEB_REMIX_UA)
                     .header("Origin", "https://music.youtube.com")
+                    .header("X-Origin", "https://music.youtube.com")
                     .header("Referer", "https://music.youtube.com/")
                     .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-                    .header("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
+                    .header("X-YouTube-Client-Version", cachedClientVersion)
+                    .header("X-YouTube-Bootstrap-Logged-In", "false")
                     .header("Cookie", "SOCS=CAI")
                     .build()
                 NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
@@ -121,11 +155,12 @@ object YouTubeMusicInnerTubeClient {
     }
 
     private fun buildWebRemixContext(visitorData: String?): JSONObject {
+        val region = activeRegionCode()
         val client = JSONObject().apply {
             put("clientName", WEB_REMIX_CLIENT_NAME)
-            put("clientVersion", WEB_REMIX_CLIENT_VERSION)
+            put("clientVersion", cachedClientVersion)
             put("hl", "en")
-            put("gl", "US")
+            put("gl", region)
             if (!visitorData.isNullOrBlank()) {
                 put("visitorData", visitorData)
             }
@@ -140,15 +175,24 @@ object YouTubeMusicInnerTubeClient {
             put("context", buildWebRemixContext(vd))
         }
         val keySuffix = cachedApiKey?.takeIf { it.isNotBlank() }?.let { "&key=$it" } ?: ""
+        val continuation = extraBody.optString("continuation").takeIf { it.isNotBlank() }
+        val continuationSuffix = if (continuation != null) {
+            val enc = java.net.URLEncoder.encode(continuation, "UTF-8")
+            "&ctoken=$enc&continuation=$enc&type=next"
+        } else {
+            ""
+        }
         val reqBuilder = Request.Builder()
-            .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false$keySuffix")
+            .url("https://music.youtube.com/youtubei/v1/$endpoint?prettyPrint=false$continuationSuffix$keySuffix")
             .post(payload.toString().toRequestBody(YTM_JSON_MEDIA))
             .header("User-Agent", WEB_REMIX_UA)
             .header("Origin", "https://music.youtube.com")
+            .header("X-Origin", "https://music.youtube.com")
             .header("Referer", "https://music.youtube.com/")
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Accept-Language", activeAcceptLanguage())
             .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-            .header("X-YouTube-Client-Version", WEB_REMIX_CLIENT_VERSION)
+            .header("X-YouTube-Client-Version", cachedClientVersion)
+            .header("X-YouTube-Bootstrap-Logged-In", "false")
             .header("Cookie", "SOCS=CAI")
         if (!vd.isNullOrBlank()) {
             reqBuilder.header("X-Goog-Visitor-Id", vd)
@@ -193,20 +237,20 @@ object YouTubeMusicInnerTubeClient {
         }
 
         val query = when {
-            cleanGenre != null && time == "month" -> "top $cleanGenre songs"
-            cleanGenre != null && time == "allTime" -> "best $cleanGenre hits"
-            cleanGenre != null -> "$cleanGenre hits songs"
-            time == "month" -> "top global songs hits"
-            time == "allTime" -> "greatest hit songs all time"
-            else -> "top global hit songs"
+            cleanGenre != null && time == "month" -> "top $cleanGenre India Asia hit songs"
+            cleanGenre != null && time == "allTime" -> "best $cleanGenre all time hits"
+            cleanGenre != null -> "latest $cleanGenre hit songs"
+            time == "month" -> "top Bollywood Hindi Punjabi Asia hit songs"
+            time == "allTime" -> "greatest Bollywood Indian Asian hit songs"
+            else -> "top India trending songs Bollywood Punjabi hits"
         }
         val songs = searchTracks(query, cleanGenre ?: "Trending", requireFullLength = true)
-        val realSongs = songs.filter { it.durationSeconds in 95..900 }
+        val realSongs = songs.filter { it.durationSeconds in MIN_FULL_SONG_SECONDS..900 }
         return (realSongs.ifEmpty { songs }).distinctBy { it.id }
     }
 
     fun fetchUndergroundTracks(): List<Track> {
-        return searchTracks("indie chill synthwave lofi songs", "Underground", requireFullLength = true)
+        return searchTracks("Indian indie lofi chill Hindi acoustic songs", "Underground", requireFullLength = true)
             .distinctBy { it.id }
     }
 
@@ -216,12 +260,21 @@ object YouTubeMusicInnerTubeClient {
             extractTwoRowPlaylists(browseJson).distinctBy { it.id }
         } else emptyList()
         if (fromExplore.size >= 5) return fromExplore.take(15)
-        return searchPlaylists("top hits music playlist").take(15)
+        return searchPlaylists("India top hits Bollywood Punjabi playlist").take(15)
     }
 
     data class YtmSearchPageResult(
         val tracks: List<Track>,
-        val nextContinuationToken: String? = null
+        val nextContinuationToken: String? = null,
+        val topResultIds: Set<String> = emptySet()
+    )
+
+    data class YtmExactTopSearchResult(
+        val topResultTracks: List<Track> = emptyList(),
+        val songsShelfTracks: List<Track> = emptyList(),
+        val videosShelfTracks: List<Track> = emptyList(),
+        val songsChipParams: String? = null,
+        val videosChipParams: String? = null
     )
 
     fun searchTracks(
@@ -236,24 +289,26 @@ object YouTubeMusicInnerTubeClient {
     ).tracks
 
     /**
-     * Primary YouTube Music Songs Search (`PARAM_SONGS`) with genuine continuation pagination.
-     * Filters out short 1:30–1:31 teasers/promos/shorts unless the query explicitly asks for them.
+     * Exact YouTube Music Songs Search (`PARAM_SONGS` or live Songs chip params) with genuine continuation pagination.
+     * Preserves YouTube Music's exact server order (same to same as YouTube Music).
      */
     fun searchTracksPage(
         query: String,
         genreLabel: String = "",
         requireFullLength: Boolean = false,
-        continuationToken: String? = null
+        continuationToken: String? = null,
+        customParams: String? = null
     ): YtmSearchPageResult {
         val cleanQuery = query.trim().ifBlank { "top songs" }
         val allowShortClips = isShortClipQuery(cleanQuery)
+        val effectiveParams = customParams?.takeIf { it.isNotBlank() } ?: PARAM_SONGS
 
         val body = if (!continuationToken.isNullOrBlank()) {
             JSONObject().put("continuation", continuationToken)
         } else {
             JSONObject()
                 .put("query", cleanQuery)
-                .put("params", PARAM_SONGS)
+                .put("params", effectiveParams)
         }
 
         val json = postMusicEndpoint("search", body) ?: return YtmSearchPageResult(emptyList(), null)
@@ -262,42 +317,104 @@ object YouTubeMusicInnerTubeClient {
             .distinctBy { it.id }
             .map { it.copy(playCount = 0L) }
 
-        val fullLength = all.filter { isFullLengthOrUnknown(it) }
         val filtered = when {
             allowShortClips -> all
-            fullLength.size >= 4 || requireFullLength -> fullLength
-            fullLength.isNotEmpty() -> fullLength + all.filterNot { isFullLengthOrUnknown(it) }
-            else -> all
+            requireFullLength -> {
+                val fullLength = all.filter { isFullLengthOrUnknown(it) }
+                fullLength.ifEmpty { all }
+            }
+            else -> {
+                // Direct user search: keep ALL genuine YouTube Music songs (only drop <30s clips)
+                val songsOnly = all.filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_SEARCH_SONG_SECONDS }
+                songsOnly.ifEmpty { all }
+            }
         }
         return YtmSearchPageResult(tracks = filtered, nextContinuationToken = nextToken)
     }
 
     /**
-     * Unfiltered YouTube Music Top Search (no strict Songs-only filter):
-     * Extracts ONLY clean official Songs (top card + song shelves), filtering out short 1:31 promo/teaser clips.
+     * Exact YouTube Music Unfiltered Top Search (`POST /youtubei/v1/search` with only `query`),
+     * matching the exact layout & order shown in the YouTube Music app:
+     * 1. Top Result card (`musicCardShelfRenderer`) + its embedded top songs (if Artist/Album card)
+     * 2. "Songs" shelf (`musicShelfRenderer` titled "Songs")
+     * 3. "Videos" shelf (`musicShelfRenderer` titled "Videos")
+     * Also extracts the live `"Songs"` & `"Videos"` filter chip params directly from YouTube Music's response!
      */
-    fun searchPopularTracks(
+    fun searchExactYouTubeMusic(
         query: String,
         genreLabel: String = ""
-    ): List<Track> {
-        val cleanQuery = query.trim().ifBlank { "top songs" }
+    ): YtmExactTopSearchResult {
+        val cleanQuery = query.trim().ifBlank { return YtmExactTopSearchResult() }
         val allowShortClips = isShortClipQuery(cleanQuery)
         val json = postMusicEndpoint(
             "search",
             JSONObject().put("query", cleanQuery)
-        ) ?: return emptyList()
+        ) ?: return YtmExactTopSearchResult()
 
-        val cardTop = extractCardShelfTracks(json, genreLabel)
-        val shelfItems = extractResponsiveTracks(json, genreLabel)
-        val merged = (cardTop + shelfItems)
+        fun filterSearchTracks(list: List<Track>): List<Track> {
+            val cleaned = list.distinctBy { it.id }.map { it.copy(playCount = 0L) }
+            if (allowShortClips) return cleaned
+            val valid = cleaned.filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_SEARCH_SONG_SECONDS }
+            return valid.ifEmpty { cleaned }
+        }
+
+        val topCard = filterSearchTracks(extractCardShelfTracks(json, genreLabel))
+        val (songsShelf, videosShelf) = extractNamedMusicShelves(json, genreLabel)
+        val chipParams = extractSearchFilterChipParams(json)
+
+        return YtmExactTopSearchResult(
+            topResultTracks = topCard,
+            songsShelfTracks = filterSearchTracks(songsShelf),
+            videosShelfTracks = filterSearchTracks(videosShelf),
+            songsChipParams = chipParams["songs"],
+            videosChipParams = chipParams["videos"]
+        )
+    }
+
+    fun searchPopularTracksWithTopIds(
+        query: String,
+        genreLabel: String = ""
+    ): YtmSearchPageResult {
+        val exact = searchExactYouTubeMusic(query, genreLabel)
+        val topIds = exact.topResultTracks.map { it.id }.toSet()
+        val merged = (exact.topResultTracks + exact.songsShelfTracks + exact.videosShelfTracks)
+            .distinctBy { it.id }
+        return YtmSearchPageResult(
+            tracks = merged,
+            nextContinuationToken = null,
+            topResultIds = topIds
+        )
+    }
+
+    fun searchPopularTracks(
+        query: String,
+        genreLabel: String = ""
+    ): List<Track> = searchPopularTracksWithTopIds(query, genreLabel).tracks
+
+    /**
+     * Exact YouTube Music Videos Search (`PARAM_VIDEOS` or live Videos chip params)
+     * for official music videos, lyric videos, movie OSTs, and regional uploads.
+     */
+    fun searchVideoTracks(
+        query: String,
+        genreLabel: String = "",
+        customParams: String? = null
+    ): List<Track> {
+        val cleanQuery = query.trim().ifBlank { return emptyList() }
+        val allowShortClips = isShortClipQuery(cleanQuery)
+        val effectiveParams = customParams?.takeIf { it.isNotBlank() } ?: PARAM_VIDEOS
+        val json = postMusicEndpoint(
+            "search",
+            JSONObject()
+                .put("query", cleanQuery)
+                .put("params", effectiveParams)
+        ) ?: return emptyList()
+        val all = extractResponsiveTracks(json, genreLabel)
             .distinctBy { it.id }
             .map { it.copy(playCount = 0L) }
-        val fullLength = merged.filter { isFullLengthOrUnknown(it) }
-        return when {
-            allowShortClips -> merged
-            fullLength.isNotEmpty() -> fullLength
-            else -> merged
-        }
+        if (allowShortClips) return all
+        val valid = all.filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_SEARCH_SONG_SECONDS }
+        return valid.ifEmpty { all }
     }
 
     private fun isShortClipQuery(query: String): Boolean {
@@ -358,12 +475,14 @@ object YouTubeMusicInnerTubeClient {
 
         if (ytmSuggestions.isNotEmpty()) return ytmSuggestions
 
-        // Fallback: fast public autocomplete endpoint
+        // Fallback: fast public autocomplete endpoint localized to India/Asia region
         return runCatching {
             val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+            val region = activeRegionCode()
             val req = Request.Builder()
-                .url("https://suggestqueries-clients6.youtube.com/complete/search?client=firefox&ds=yt&q=$encoded")
+                .url("https://suggestqueries-clients6.youtube.com/complete/search?client=firefox&ds=yt&gl=$region&hl=en&q=$encoded")
                 .header("User-Agent", WEB_REMIX_UA)
+                .header("Accept-Language", activeAcceptLanguage())
                 .build()
             NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
@@ -671,7 +790,7 @@ object YouTubeMusicInnerTubeClient {
                     put("clientName", spec.clientName)
                     put("clientVersion", spec.clientVersion)
                     put("hl", "en")
-                    put("gl", "US")
+                    put("gl", activeRegionCode())
                     if (!vd.isNullOrBlank()) {
                         put("visitorData", vd)
                     }
@@ -887,67 +1006,177 @@ object YouTubeMusicInnerTubeClient {
     // -------------------------------------------------------------------------
     // Recursive YouTube Music JSON Parsing Helpers
     // -------------------------------------------------------------------------
+    private fun extractSearchFilterChipParams(root: JSONObject): Map<String, String> {
+        val result = HashMap<String, String>()
+        collectObjectsByKey(root, "chipCloudChipRenderer") { chip ->
+            val label = extractRunsText(chip.optJSONObject("text")).trim().lowercase()
+            val params = chip.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("searchEndpoint")
+                ?.optString("params")
+                ?.takeIf { it.isNotBlank() } ?: return@collectObjectsByKey
+            when {
+                label == "songs" -> result["songs"] = params
+                label == "videos" -> result["videos"] = params
+                label == "artists" -> result["artists"] = params
+                label.contains("playlist") -> result["playlists"] = params
+            }
+        }
+        return result
+    }
+
+    /**
+     * Parses YouTube Music `musicShelfRenderer` sections in exact display order, separating
+     * `"Songs"` shelves from `"Videos"` shelves and ignoring Albums/Artists/Podcasts/Episodes.
+     */
+    private fun extractNamedMusicShelves(root: JSONObject, genreLabel: String): Pair<List<Track>, List<Track>> {
+        val songs = mutableListOf<Track>()
+        val videos = mutableListOf<Track>()
+        val otherTrackShelves = mutableListOf<Track>()
+
+        collectObjectsByKey(root, "musicShelfRenderer") { shelf ->
+            val shelfTitle = extractRunsText(shelf.optJSONObject("title")).trim().lowercase()
+            val itemsObj = JSONObject().put("contents", shelf.optJSONArray("contents") ?: JSONArray())
+            when {
+                shelfTitle.contains("podcast") || shelfTitle.contains("episode") ||
+                    shelfTitle.contains("artist") || shelfTitle.contains("album") ||
+                    shelfTitle.contains("playlist") || shelfTitle.contains("profile") -> Unit
+                shelfTitle == "songs" || shelfTitle.contains("song") -> {
+                    songs.addAll(extractResponsiveTracks(itemsObj, genreLabel))
+                }
+                shelfTitle == "videos" || shelfTitle.contains("video") -> {
+                    videos.addAll(extractResponsiveTracks(itemsObj, genreLabel))
+                }
+                else -> {
+                    otherTrackShelves.addAll(extractResponsiveTracks(itemsObj, genreLabel))
+                }
+            }
+        }
+
+        val finalSongs = if (songs.isNotEmpty()) songs else otherTrackShelves
+        return finalSongs.distinctBy { it.id } to videos.distinctBy { it.id }
+    }
+
     private fun extractCardShelfTracks(root: JSONObject, genreLabel: String): List<Track> {
         val out = mutableListOf<Track>()
         collectObjectsByKey(root, "musicCardShelfRenderer") { card ->
-            val videoId = card.optJSONObject("title")
-                ?.optJSONArray("runs")
-                ?.let { runs ->
-                    (0 until runs.length()).firstNotNullOfOrNull { idx ->
-                        runs.optJSONObject(idx)
-                            ?.optJSONObject("navigationEndpoint")
-                            ?.optJSONObject("watchEndpoint")
-                            ?.optString("videoId")
-                            ?.takeIf { it.length == 11 }
-                    }
-                }
-                ?: card.optJSONObject("onTap")
-                    ?.optJSONObject("watchEndpoint")
-                    ?.optString("videoId")
-                    ?.takeIf { it.length == 11 }
-                ?: return@collectObjectsByKey
-
-            val title = extractRunsText(card.optJSONObject("title")).ifBlank { return@collectObjectsByKey }
             val subtitle = extractRunsText(card.optJSONObject("subtitle"))
-            val parts = subtitle.split("•").map { it.trim() }.filter { it.isNotBlank() }
+            val parts = subtitle.split("•", "·").map { it.trim() }.filter { it.isNotBlank() }
+            val firstTypeToken = parts.firstOrNull()?.lowercase().orEmpty()
+            val isNonTrackCard = firstTypeToken == "artist" ||
+                firstTypeToken == "album" ||
+                firstTypeToken == "ep" ||
+                firstTypeToken == "playlist" ||
+                firstTypeToken == "community playlist" ||
+                firstTypeToken == "podcast" ||
+                firstTypeToken == "profile" ||
+                subtitle.lowercase().contains("monthly audience") ||
+                subtitle.lowercase().contains("subscribers")
 
-            var durationSec = 0
-            var playCount = 0L
-            for (p in parts) {
-                if (durationSec <= 0) {
-                    val d = parseDurationText(p)
-                    if (d > 0) durationSec = d
-                }
-                if (playCount <= 0L) {
-                    val c = parseCompactPlayCount(p)
-                    if (c > 0L) playCount = c
+            if (!isNonTrackCard) {
+                val videoId = card.optJSONObject("title")
+                    ?.optJSONArray("runs")
+                    ?.let { runs ->
+                        (0 until runs.length()).firstNotNullOfOrNull { idx ->
+                            runs.optJSONObject(idx)
+                                ?.optJSONObject("navigationEndpoint")
+                                ?.optJSONObject("watchEndpoint")
+                                ?.optString("videoId")
+                                ?.takeIf { it.length == 11 }
+                        }
+                    }
+                    ?: card.optJSONObject("onTap")
+                        ?.optJSONObject("watchEndpoint")
+                        ?.optString("videoId")
+                        ?.takeIf { it.length == 11 }
+                    ?: card.optJSONObject("thumbnailOverlay")
+                        ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+                        ?.optJSONObject("content")
+                        ?.optJSONObject("musicPlayButtonRenderer")
+                        ?.optJSONObject("playNavigationEndpoint")
+                        ?.optJSONObject("watchEndpoint")
+                        ?.optString("videoId")
+                        ?.takeIf { it.length == 11 }
+                    ?: card.optJSONArray("buttons")?.let { btns ->
+                        (0 until btns.length()).firstNotNullOfOrNull { idx ->
+                            val btn = btns.optJSONObject(idx)?.optJSONObject("buttonRenderer")
+                            btn?.optJSONObject("command")
+                                ?.optJSONObject("watchEndpoint")
+                                ?.optString("videoId")
+                                ?.takeIf { it.length == 11 }
+                                ?: btn?.optJSONObject("navigationEndpoint")
+                                    ?.optJSONObject("watchEndpoint")
+                                    ?.optString("videoId")
+                                    ?.takeIf { it.length == 11 }
+                        }
+                    }
+
+                if (videoId != null) {
+                    val title = extractRunsText(card.optJSONObject("title"))
+                    if (title.isNotBlank()) {
+                        var durationSec = 0
+                        for (p in parts) {
+                            if (durationSec <= 0) {
+                                val d = parseDurationText(p)
+                                if (d > 0) durationSec = d
+                            }
+                        }
+
+                        val artistFromRuns = extractArtistNamesFromRuns(card.optJSONObject("subtitle"))
+                        val artistPart = artistFromRuns.ifBlank {
+                            parts.firstOrNull { part ->
+                                val lower = part.lowercase()
+                                lower != "song" && lower != "video" && lower != "single" &&
+                                    lower != "explicit" && !part.contains(":") &&
+                                    !lower.contains("plays") && !lower.contains("views")
+                            } ?: parts.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
+                        }
+
+                        val art = extractBestThumbnail(card)
+                        out.add(
+                            Track(
+                                id = videoId,
+                                title = title,
+                                artistId = extractBrowseIdFromRuns(card.optJSONObject("subtitle")),
+                                artistName = artistPart,
+                                artworkUrl = art,
+                                streamUrl = "yt://$videoId",
+                                durationSeconds = durationSec,
+                                genre = genreLabel,
+                                playCount = 0L,
+                                isLocal = false,
+                                source = TrackSource.YOUTUBE_MUSIC
+                            )
+                        )
+                    }
                 }
             }
 
-            val artistPart = parts.firstOrNull { part ->
-                val lower = part.lowercase()
-                lower != "song" && lower != "video" && !part.contains(":") &&
-                    !lower.contains("plays") && !lower.contains("views")
-            } ?: parts.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
-
-            val art = extractBestThumbnail(card)
-            out.add(
-                Track(
-                    id = videoId,
-                    title = title,
-                    artistId = "",
-                    artistName = artistPart,
-                    artworkUrl = art,
-                    streamUrl = "yt://$videoId",
-                    durationSeconds = durationSec,
-                    genre = genreLabel,
-                    playCount = playCount,
-                    isLocal = false,
-                    source = TrackSource.YOUTUBE_MUSIC
-                )
-            )
+            // When the Top Result card is an Artist or Album, YouTube Music embeds their top songs inside `contents`!
+            card.optJSONArray("contents")?.let { cardContents ->
+                val subObj = JSONObject().put("contents", cardContents)
+                out.addAll(extractResponsiveTracks(subObj, genreLabel))
+            }
         }
-        return out
+        return out.distinctBy { it.id }
+    }
+
+    private fun extractArtistNamesFromRuns(textObj: JSONObject?): String {
+        val runs = textObj?.optJSONArray("runs") ?: return ""
+        val artistNames = mutableListOf<String>()
+        for (i in 0 until runs.length()) {
+            val run = runs.optJSONObject(i) ?: continue
+            val text = run.optString("text").trim()
+            if (text.isBlank()) continue
+            val browse = run.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+            val browseId = browse?.optString("browseId").orEmpty()
+            val pageType = browse?.optJSONObject("browseEndpointContextSupportedConfigs")
+                ?.optJSONObject("browseEndpointContextMusicConfig")
+                ?.optString("pageType").orEmpty()
+            if (browseId.startsWith("UC") || pageType == "MUSIC_PAGE_TYPE_ARTIST") {
+                if (text !in artistNames) artistNames.add(text)
+            }
+        }
+        return artistNames.joinToString(", ")
     }
 
     private fun extractResponsiveTracks(root: JSONObject, genreLabel: String): List<Track> {
@@ -960,18 +1189,18 @@ object YouTubeMusicInnerTubeClient {
             val fixedCols = item.optJSONArray("fixedColumns")
             val fixedDurText = if (fixedCols != null) extractFlexColumnText(fixedCols, 0) else ""
 
-            val parts = metaText.split("•").map { it.trim() }.filter { it.isNotBlank() }
+            val parts = metaText.split("•", "·").map { it.trim() }.filter { it.isNotBlank() }
             // Filter out non-music Podcast / Episode items from unfiltered YouTube Music search
             if (parts.any { it.equals("Episode", ignoreCase = true) || it.equals("Podcast", ignoreCase = true) }) {
                 return@collectObjectsByKey
             }
-            // Also inspect additional flexColumns (col 2, col 3) where YouTube Music puts play/view counts!
+            // Also inspect additional flexColumns (col 2, col 3) where YouTube Music puts play/view counts or duration
             val allMetaParts = buildList {
                 addAll(parts)
                 for (c in 2 until cols.length()) {
                     val extraText = extractFlexColumnText(cols, c)
                     if (extraText.isNotBlank()) {
-                        addAll(extraText.split("•").map { it.trim() }.filter { it.isNotBlank() })
+                        addAll(extraText.split("•", "·").map { it.trim() }.filter { it.isNotBlank() })
                     }
                 }
             }
@@ -987,7 +1216,6 @@ object YouTubeMusicInnerTubeClient {
                 }
             }
 
-            // Parse play/view count across all flexColumns (e.g. "4.2B plays", "850M views", "120K plays")
             var playCount = 0L
             for (p in allMetaParts) {
                 val parsedCount = parseCompactPlayCount(p)
@@ -997,11 +1225,19 @@ object YouTubeMusicInnerTubeClient {
                 }
             }
 
-            // First non-type token (skip "Song", "Video", "EP", etc.) is the artist name
-            val artistPart = parts.firstOrNull { part ->
-                val lower = part.lowercase()
-                lower != "song" && lower != "video" && !part.contains(":") && !lower.contains("plays") && !lower.contains("views")
-            } ?: parts.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
+            // Prefer exact artist runs from YouTube Music metadata (handles multi-artist credits cleanly!)
+            val col1TextObj = cols.optJSONObject(1)
+                ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+                ?.optJSONObject("text")
+            val artistFromRuns = extractArtistNamesFromRuns(col1TextObj)
+            val artistPart = artistFromRuns.ifBlank {
+                parts.firstOrNull { part ->
+                    val lower = part.lowercase()
+                    lower != "song" && lower != "video" && lower != "single" &&
+                        lower != "album" && lower != "ep" && lower != "explicit" &&
+                        !part.contains(":") && !lower.contains("plays") && !lower.contains("views")
+                } ?: parts.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
+            }
 
             val artistBrowseId = extractArtistBrowseIdFromFlexCols(cols)
             val art = extractBestThumbnail(item)
