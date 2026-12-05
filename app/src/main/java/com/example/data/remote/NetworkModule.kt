@@ -2,12 +2,29 @@ package com.example.data.remote
 
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
+import okhttp3.Cache
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 object NetworkModule {
+
+    @Volatile
+    private var httpCache: Cache? = null
+
+    fun initHttpCache(cacheDir: File) {
+        if (httpCache == null) {
+            runCatching {
+                httpCache = Cache(File(cacheDir, "http_cache"), 50L * 1024L * 1024L)
+            }
+        }
+    }
+
+    fun clearHttpCache() {
+        runCatching { httpCache?.evictAll() }
+    }
 
     /**
      * Clean HTTP client with NO forced User-Agent or Accept header overrides.
@@ -38,11 +55,12 @@ object NetworkModule {
     }
 
     /**
-     * General API client for Audius & Piped Retrofit services.
+     * General API client for Audius & Piped Retrofit services with HTTP disk cache.
      * Only adds default headers when not already set by the request.
      */
     val okHttpClient: OkHttpClient by lazy {
         rawHttpClient.newBuilder()
+            .apply { httpCache?.let { cache(it) } }
             .addInterceptor { chain ->
                 val original = chain.request()
                 val builder = original.newBuilder()

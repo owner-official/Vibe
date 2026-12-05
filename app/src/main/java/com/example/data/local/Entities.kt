@@ -119,6 +119,24 @@ data class SearchHistoryEntity(
     val searchedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "downloaded_tracks")
+data class DownloadedTrackEntity(
+    @PrimaryKey val trackId: String,
+    val title: String,
+    val artistId: String,
+    val artistName: String,
+    val artistHandle: String,
+    val artworkUrl: String?,
+    val localArtworkPath: String?,
+    val localAudioPath: String,
+    val fileSizeBytes: Long,
+    val durationSeconds: Int,
+    val genre: String,
+    val playCount: Long,
+    val source: String,
+    val downloadedAt: Long = System.currentTimeMillis()
+)
+
 fun LikedTrackEntity.toTrack(): Track = Track(
     id = trackId,
     title = title,
@@ -176,6 +194,24 @@ fun LocalAudioTrackEntity.toTrack(): Track = Track(
     isLocal = true,
     source = TrackSource.LOCAL
 )
+
+fun DownloadedTrackEntity.toTrack(): Track {
+    val art = localArtworkPath?.takeIf { java.io.File(it).exists() }?.let { "file://$it" } ?: artworkUrl
+    return Track(
+        id = trackId,
+        title = title,
+        artistId = artistId,
+        artistName = artistName,
+        artistHandle = artistHandle,
+        artworkUrl = art,
+        streamUrl = "file://$localAudioPath",
+        durationSeconds = durationSeconds,
+        genre = genre.ifBlank { "Offline" },
+        playCount = playCount,
+        isLocal = true,
+        source = runCatching { TrackSource.valueOf(source) }.getOrDefault(TrackSource.LOCAL)
+    )
+}
 
 fun SubscribedArtistEntity.toArtist(): Artist = Artist(
     id = artistId,

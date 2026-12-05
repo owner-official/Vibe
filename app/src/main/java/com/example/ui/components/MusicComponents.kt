@@ -33,6 +33,8 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
@@ -178,6 +180,7 @@ fun TrackListRow(
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isDownloaded: Boolean = false,
     rank: Int? = null,
     onRemoveClick: (() -> Unit)? = null
 ) {
@@ -324,6 +327,17 @@ fun TrackListRow(
                     )
                 }
             }
+        }
+
+        if (isDownloaded) {
+            Icon(
+                imageVector = Icons.Filled.DownloadDone,
+                contentDescription = "Downloaded offline",
+                tint = Color(0xFF2ED573),
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .size(16.dp)
+            )
         }
 
         if (isLiked) {
@@ -781,11 +795,14 @@ fun ErrorBannerCard(
 fun TrackOptionsBottomSheet(
     track: Track,
     isLiked: Boolean,
+    isDownloaded: Boolean = false,
+    downloadProgress: Float? = null,
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
     onStartRadio: () -> Unit,
     onToggleLike: () -> Unit,
+    onDownloadClick: (() -> Unit)? = null,
     onAddToPlaylist: () -> Unit,
     onOpenArtist: () -> Unit,
     onShare: () -> Unit
@@ -857,6 +874,21 @@ fun TrackOptionsBottomSheet(
                 label = "Add to playlist",
                 onClick = { onDismiss(); onAddToPlaylist() }
             )
+            if (!track.isLocal && onDownloadClick != null) {
+                val dlLabel = when {
+                    downloadProgress != null -> "Downloading offline (${(downloadProgress * 100).toInt()}%)…"
+                    isDownloaded -> "Remove offline download"
+                    else -> "Download for offline"
+                }
+                val dlIcon = if (isDownloaded) Icons.Filled.DownloadDone else Icons.Filled.Download
+                val dlTint = if (isDownloaded) Color(0xFF2ED573) else MaterialTheme.colorScheme.onSurface
+                SheetActionItem(
+                    icon = dlIcon,
+                    label = dlLabel,
+                    tint = dlTint,
+                    onClick = { onDownloadClick(); onDismiss() }
+                )
+            }
             if (!track.isLocal && track.artistId.isNotBlank()) {
                 SheetActionItem(
                     icon = Icons.Filled.Person,

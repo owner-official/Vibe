@@ -374,6 +374,7 @@ fun PlaylistDetailScreen(
     isBookmarked: Boolean,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadedTrackIds: Set<String> = emptySet(),
     onBack: () -> Unit,
     onPlayTrackList: (List<Track>, Int, String, Boolean) -> Unit,
     onTrackMoreClick: (Track) -> Unit,
@@ -384,6 +385,7 @@ fun PlaylistDetailScreen(
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     BackHandler(onBack = onBack)
+    var showClearHistoryConfirm by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -430,10 +432,13 @@ fun PlaylistDetailScreen(
                         }
                     }
                     if (state.isSpecialLibraryType == "HISTORY" && resolvedTracks.isNotEmpty() && onClearHistory != null) {
-                        TextButton(onClick = onClearHistory) {
+                        TextButton(
+                            onClick = { showClearHistoryConfirm = true },
+                            modifier = Modifier.testTag("history_clear_all_button")
+                        ) {
                             Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.action_clear))
+                            Text("Clear all")
                         }
                     }
                     if (state.isSpecialLibraryType == "LOCAL_AUDIO" && onImportLocalAudio != null) {
@@ -579,6 +584,7 @@ fun PlaylistDetailScreen(
                         "LOCAL_AUDIO" -> "Tap Import to select MP3, FLAC, WAV, or M4A audio files from your device."
                         "LIKED" -> "Tap the heart icon on any track to save it here."
                         "HISTORY" -> "Tracks you play will appear here automatically."
+                        "DOWNLOADS" -> "Tap the download button in the player or track menu to save songs for offline listening."
                         else -> "Add tracks to this playlist from any song's menu."
                     },
                     actionLabel = if (state.isSpecialLibraryType == "LOCAL_AUDIO") "Import audio" else null,
@@ -591,6 +597,7 @@ fun PlaylistDetailScreen(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
                     isLiked = likedTrackIds.contains(track.id),
+                    isDownloaded = downloadedTrackIds.contains(track.id),
                     rank = index + 1,
                     onClick = { onPlayTrackList(resolvedTracks, index, state.title, false) },
                     onMoreClick = { onTrackMoreClick(track) },
@@ -599,5 +606,29 @@ fun PlaylistDetailScreen(
                 )
             }
         }
+    }
+
+    if (showClearHistoryConfirm && onClearHistory != null) {
+        AlertDialog(
+            onDismissRequest = { showClearHistoryConfirm = false },
+            title = { Text("Clear Listen History?", fontWeight = FontWeight.Bold) },
+            text = { Text("All ${resolvedTracks.size} recently played songs will be removed from your history and personalized recommendations will reset.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearHistoryConfirm = false
+                        onClearHistory()
+                    },
+                    modifier = Modifier.testTag("confirm_clear_history_button")
+                ) {
+                    Text("Clear all", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearHistoryConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

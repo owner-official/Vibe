@@ -185,6 +185,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val bookmarkedPlaylistIds by viewModel.bookmarkedPlaylistIds.collectAsStateWithLifecycle()
     val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+    val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
+    val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.RootTabs) }
@@ -230,6 +235,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     }
 
     fun pushScreen(screen: AppScreen) {
+        if (screen == AppScreen.Settings) {
+            viewModel.refreshCacheSize()
+        }
         if (backStack.lastOrNull() != screen) {
             backStack.add(screen)
         }
@@ -535,6 +543,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 listenHistory = listenHistory,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 likedTrackIds = likedTrackIds,
+                                                downloadedTrackIds = downloadedTrackIds,
                                                 activeQuality = prefs.audioQuality,
                                                 onSelectGenre = viewModel::loadHomeFeed,
                                                 onRetry = { viewModel.loadHomeFeed(homeState.selectedGenre) },
@@ -574,6 +583,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 listenHistory = listenHistory,
                                                 localPlaylistCount = localPlaylists.size,
                                                 localAudioCount = localAudioTracks.size,
+                                                downloadedCount = downloadedTracks.size,
+                                                downloadedTotalBytes = downloadedTotalBytes,
+                                                downloadedTrackIds = downloadedTrackIds,
                                                 subscribedArtists = subscribedArtists,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 likedTrackIds = likedTrackIds,
@@ -586,6 +598,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 },
                                                 onOpenHistory = {
                                                     viewModel.openSpecialLibraryCollection("HISTORY")
+                                                    pushScreen(AppScreen.PlaylistDetail)
+                                                },
+                                                onOpenDownloads = {
+                                                    viewModel.openSpecialLibraryCollection("DOWNLOADS")
                                                     pushScreen(AppScreen.PlaylistDetail)
                                                 },
                                                 onOpenLibrary = { activeTab = MainTab.LIBRARY },
@@ -606,6 +622,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 likedCount = likedTracks.size,
                                                 historyCount = listenHistory.size,
                                                 localAudioCount = localAudioTracks.size,
+                                                downloadedCount = downloadedTracks.size,
+                                                downloadedTotalBytes = downloadedTotalBytes,
                                                 bookmarkedPlaylists = bookmarkedPlaylists,
                                                 localPlaylists = localPlaylists,
                                                 onOpenLikedTracks = {
@@ -614,6 +632,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 },
                                                 onOpenHistory = {
                                                     viewModel.openSpecialLibraryCollection("HISTORY")
+                                                    pushScreen(AppScreen.PlaylistDetail)
+                                                },
+                                                onOpenDownloads = {
+                                                    viewModel.openSpecialLibraryCollection("DOWNLOADS")
                                                     pushScreen(AppScreen.PlaylistDetail)
                                                 },
                                                 onOpenLocalAudio = {
@@ -667,6 +689,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
                                 AppScreen.Settings -> SettingsScreen(
                                     preferences = prefs,
+                                    cacheSizeBytes = cacheSizeBytes,
+                                    downloadedCount = downloadedTracks.size,
+                                    downloadedTotalBytes = downloadedTotalBytes,
                                     onBack = ::popScreen,
                                     onThemeModeChange = viewModel::setThemeMode,
                                     onCoverAdaptiveThemeChange = viewModel::setCoverAdaptiveTheme,
@@ -682,6 +707,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     onPauseSearchHistoryChange = viewModel::setPauseSearchHistory,
                                     onClearListenHistory = viewModel::clearListenHistory,
                                     onClearSearchHistory = viewModel::clearSearchHistory,
+                                    onClearCache = viewModel::clearAppCache,
+                                    onOpenDownloads = {
+                                        viewModel.openSpecialLibraryCollection("DOWNLOADS")
+                                        pushScreen(AppScreen.PlaylistDetail)
+                                    },
                                     bottomContentPadding = listBottomPadding
                                 )
 
@@ -716,12 +746,19 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         playlistDetailState.isSpecialLibraryType == "LIKED" -> likedTracks
                                         playlistDetailState.isSpecialLibraryType == "HISTORY" -> listenHistory
                                         playlistDetailState.isSpecialLibraryType == "LOCAL_AUDIO" -> localAudioTracks
+                                        playlistDetailState.isSpecialLibraryType == "DOWNLOADS" -> downloadedTracks
                                         else -> playlistDetailState.tracks
                                     }
 
                                     val removeCallback: ((Track) -> Unit)? = when {
                                         playlistDetailState.isLocalPlaylist && localId != null -> { track ->
                                             viewModel.removeTrackFromLocalPlaylist(localId, track.id)
+                                        }
+                                        playlistDetailState.isSpecialLibraryType == "HISTORY" -> { track ->
+                                            viewModel.removeHistoryTrack(track.id)
+                                        }
+                                        playlistDetailState.isSpecialLibraryType == "DOWNLOADS" -> { track ->
+                                            viewModel.removeDownload(track)
                                         }
                                         playlistDetailState.isSpecialLibraryType == "LOCAL_AUDIO" -> { track ->
                                             viewModel.removeLocalAudioTrack(track.streamUrl)
@@ -735,6 +772,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         isBookmarked = playlistDetailState.remotePlaylist?.id?.let { bookmarkedPlaylistIds.contains(it) } == true,
                                         currentTrackId = playbackState.currentTrack?.id,
                                         likedTrackIds = likedTrackIds,
+                                        downloadedTrackIds = downloadedTrackIds,
                                         onBack = ::popScreen,
                                         onPlayTrackList = viewModel::playTrackList,
                                         onTrackMoreClick = { optionsTrack = it },
@@ -821,6 +859,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 playbackState = playbackState,
                 currentQuality = prefs.audioQuality,
                 isLiked = activeTrackId != null && likedTrackIds.contains(activeTrackId),
+                isDownloaded = activeTrackId != null && downloadedTrackIds.contains(activeTrackId),
+                downloadProgress = activeTrackId?.let { downloadProgress[it] },
                 onCollapse = { isFullPlayerExpanded = false },
                 onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
                 onSkipNext = { viewModel.playbackEngine.skipNext() },
@@ -830,6 +870,13 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 onToggleShuffle = { viewModel.playbackEngine.toggleShuffle() },
                 onCycleRepeat = { viewModel.playbackEngine.cycleRepeatMode() },
                 onToggleLike = viewModel::toggleLikeTrack,
+                onDownloadClick = { t ->
+                    if (downloadedTrackIds.contains(t.id)) {
+                        viewModel.removeDownload(t)
+                    } else {
+                        viewModel.downloadTrack(t)
+                    }
+                },
                 onAddToPlaylist = { addToPlaylistTrack = it },
                 onOpenArtist = openArtistFromTrack,
                 onMoreOptions = { optionsTrack = it },
@@ -850,14 +897,24 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
     // Track Options Sheet
     optionsTrack?.let { track ->
+        val isTrackDownloaded = downloadedTrackIds.contains(track.id)
         TrackOptionsBottomSheet(
             track = track,
             isLiked = likedTrackIds.contains(track.id),
+            isDownloaded = isTrackDownloaded,
+            downloadProgress = downloadProgress[track.id],
             onDismiss = { optionsTrack = null },
             onPlayNext = { viewModel.playNext(track) },
             onAddToQueue = { viewModel.addToQueue(track) },
             onStartRadio = { viewModel.startTrackRadio(track) },
             onToggleLike = { viewModel.toggleLikeTrack(track) },
+            onDownloadClick = {
+                if (isTrackDownloaded) {
+                    viewModel.removeDownload(track)
+                } else {
+                    viewModel.downloadTrack(track)
+                }
+            },
             onAddToPlaylist = { addToPlaylistTrack = track },
             onOpenArtist = {
                 isFullPlayerExpanded = false

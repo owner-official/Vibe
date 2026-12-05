@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.History
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.local.AppCacheManager
 import com.example.data.local.LocalPlaylistWithCount
 import com.example.model.RemotePlaylist
 import com.example.ui.components.ArtworkImage
@@ -66,10 +68,13 @@ fun LibraryScreen(
     likedCount: Int,
     historyCount: Int,
     localAudioCount: Int,
+    downloadedCount: Int = 0,
+    downloadedTotalBytes: Long = 0L,
     bookmarkedPlaylists: List<RemotePlaylist>,
     localPlaylists: List<LocalPlaylistWithCount>,
     onOpenLikedTracks: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenLocalAudio: () -> Unit,
     onImportLocalAudio: () -> Unit,
     onOpenBookmarkedPlaylist: (RemotePlaylist) -> Unit,
@@ -120,6 +125,20 @@ fun LibraryScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     LibraryHubCard(
+                        title = "Offline Downloads",
+                        subtitle = if (downloadedCount > 0) {
+                            "$downloadedCount songs · ${AppCacheManager.formatBytes(downloadedTotalBytes)}"
+                        } else {
+                            "0 saved offline"
+                        },
+                        icon = Icons.Filled.DownloadDone,
+                        accentColor = Color(0xFF2ED573),
+                        onClick = onOpenDownloads,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("library_downloads_card")
+                    )
+                    LibraryHubCard(
                         title = stringResource(R.string.library_local),
                         subtitle = "$localAudioCount files",
                         icon = Icons.Filled.AudioFile,
@@ -129,17 +148,17 @@ fun LibraryScreen(
                             .weight(1f)
                             .testTag("library_local_card")
                     )
-                    LibraryHubCard(
-                        title = "Import Files",
-                        subtitle = "Add MP3 / FLAC",
-                        icon = Icons.Filled.Add,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        onClick = onImportLocalAudio,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("library_import_card")
-                    )
                 }
+                LibraryHubCard(
+                    title = "Import Device Audio",
+                    subtitle = "Add MP3, FLAC, WAV, or M4A directly from storage",
+                    icon = Icons.Filled.Add,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = onImportLocalAudio,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("library_import_card")
+                )
             }
         }
 

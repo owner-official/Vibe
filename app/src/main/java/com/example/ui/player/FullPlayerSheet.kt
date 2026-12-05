@@ -54,6 +54,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -133,6 +135,8 @@ fun FullPlayerOverlay(
     playbackState: PlaybackState,
     currentQuality: AudioQualityPreference,
     isLiked: Boolean,
+    isDownloaded: Boolean = false,
+    downloadProgress: Float? = null,
     onCollapse: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
@@ -142,6 +146,7 @@ fun FullPlayerOverlay(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleLike: (Track) -> Unit,
+    onDownloadClick: (Track) -> Unit = {},
     onAddToPlaylist: (Track) -> Unit,
     onOpenArtist: (Track) -> Unit,
     onMoreOptions: (Track) -> Unit,
@@ -532,6 +537,42 @@ fun FullPlayerOverlay(
                                 tint = if (isLiked) Color(0xFFFF4D6D) else onPlayerPrimary.copy(alpha = 0.90f),
                                 modifier = Modifier.size(22.dp)
                             )
+                        }
+                    }
+
+                    if (!track.isLocal) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            onClick = { onDownloadClick(track) },
+                            shape = CircleShape,
+                            color = if (isDownloaded) {
+                                Color(0xFF2ED573).copy(alpha = 0.20f)
+                            } else {
+                                Color.White.copy(alpha = 0.10f)
+                            },
+                            contentColor = onPlayerPrimary,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("player_download_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (downloadProgress != null) {
+                                    CircularProgressIndicator(
+                                        progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                                        modifier = Modifier.size(22.dp),
+                                        color = Color.White,
+                                        trackColor = Color.White.copy(alpha = 0.22f),
+                                        strokeWidth = 2.4.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                        contentDescription = if (isDownloaded) "Downloaded offline" else "Download for offline",
+                                        tint = if (isDownloaded) Color(0xFF2ED573) else onPlayerPrimary.copy(alpha = 0.90f),
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 

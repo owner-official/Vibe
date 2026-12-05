@@ -37,6 +37,9 @@ interface SonoraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(entry: ListenHistoryEntity)
 
+    @Query("DELETE FROM listen_history WHERE trackId = :trackId")
+    suspend fun deleteHistoryTrack(trackId: String)
+
     @Query("DELETE FROM listen_history")
     suspend fun clearListenHistory()
 
@@ -132,4 +135,26 @@ interface SonoraDao {
 
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
+
+    // Offline Downloaded Tracks
+    @Query("SELECT * FROM downloaded_tracks ORDER BY downloadedAt DESC")
+    fun observeDownloadedTracks(): Flow<List<DownloadedTrackEntity>>
+
+    @Query("SELECT trackId FROM downloaded_tracks")
+    fun observeDownloadedTrackIds(): Flow<List<String>>
+
+    @Query("SELECT COALESCE(SUM(fileSizeBytes), 0) FROM downloaded_tracks")
+    fun observeDownloadedTotalBytes(): Flow<Long>
+
+    @Query("SELECT * FROM downloaded_tracks WHERE trackId = :trackId LIMIT 1")
+    suspend fun getDownloadedTrackById(trackId: String): DownloadedTrackEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDownloadedTrack(track: DownloadedTrackEntity)
+
+    @Query("DELETE FROM downloaded_tracks WHERE trackId = :trackId")
+    suspend fun deleteDownloadedTrack(trackId: String)
+
+    @Query("DELETE FROM downloaded_tracks")
+    suspend fun deleteAllDownloadedTracks()
 }

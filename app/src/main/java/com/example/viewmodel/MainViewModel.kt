@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MusicRepository
+import com.example.data.local.AppCacheManager
 import com.example.data.local.LocalPlaylistWithCount
 import com.example.data.local.PreferencesRepository
 import com.example.data.local.SonoraDatabase
@@ -24,6 +25,7 @@ import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.UserPreferences
 import com.example.player.SonoraPlaybackEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -33,17 +35,21 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class HomeUiState(
     val selectedGenre: String = "All",
     val isLoading: Boolean = true,
     val trendingTracks: List<Track> = emptyList(),
     val visibleTrendingCount: Int = 10,
+    val recommendedTracks: List<Track> = emptyList(),
+    val recommendedSeedTitle: String = "",
     val undergroundTracks: List<Track> = emptyList(),
     val curatedPlaylists: List<RemotePlaylist> = emptyList(),
     val errorMessage: String? = null
@@ -96,7 +102,7 @@ data class PlaylistDetailUiState(
     val isLocalPlaylist: Boolean = false,
     val localPlaylistId: Long? = null,
     val remotePlaylist: RemotePlaylist? = null,
-    val isSpecialLibraryType: String? = null, // "LIKED", "HISTORY", "LOCAL_AUDIO"
+    val isSpecialLibraryType: String? = null, // "LIKED", "HISTORY", "LOCAL_AUDIO", "DOWNLOADS"
     val tracks: List<Track> = emptyList(),
     val errorMessage: String? = null
 )
@@ -160,6 +166,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val searchHistory: StateFlow<List<String>> = repository.searchHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedTracks: StateFlow<List<Track>> = repository.downloadedTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedTrackIds: StateFlow<Set<String>> = repository.downloadedTrackIds
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val downloadedTotalBytes: StateFlow<Long> = repository.downloadedTotalBytes
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    val downloadProgress: StateFlow<Map<String, Float>> = repository.downloadProgress
+
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
     private val _homeState = MutableStateFlow(HomeUiState())
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
@@ -231,10 +251,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        viewModelScope.launch {
+            repository.listenHistory
+                .distinctUntilChangedBy { list -> list.take(3).map { it.id } }
+                .collect { history ->
+                    if (history.isEmpty()) {
+                        _homeState.update { it.copy(recommendedTracks = emptyList(), recommendedSeedTitle = "") }
+                    } else {
+                        val seedTitle = history.firstOrNull { !it.isLocal }?.title.orEmpty()
+                        val recs = repository.fetchHistoryRecommendations(history, likedTracks.value)
+                        _homeState.update {
+                            it.copy(
+                                recommendedTracks = recs,
+                                recommendedSeedTitle = seedTitle
+                            )
+                        }
+                    }
+                }
+        }
+
         loadHomeFeed("All")
         loadTrendsFeed("All", "week")
         loadDiscoverArtists()
         loadPublicPipedInstances()
+        refreshCacheSize()
     }
 
     // --- Home Feed ---
@@ -604,6 +644,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "LIKED" -> "Liked Tracks" to "Your favorite songs"
             "HISTORY" -> "Listen History" to "Recently played tracks"
             "LOCAL_AUDIO" -> "Local Audio" to "Imported device files"
+            "DOWNLOADS" -> "Offline Downloads" to "Saved on device for offline listening"
             else -> "Library" to ""
         }
         _playlistDetailState.value = PlaylistDetailUiState(
@@ -701,6 +742,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.clearListenHistory()
             _snackbarMessages.tryEmit("Listen history cleared")
+        }
+    }
+
+    fun removeHistoryTrack(trackId: String) {
+        viewModelScope.launch {
+            repository.removeHistoryTrack(trackId)
+            _snackbarMessages.tryEmit("Removed from listen history")
+        }
+    }
+
+    // --- Offline Downloads (Play Policy Compliant App-Private Storage) ---
+    fun downloadTrack(track: Track) {
+        if (track.isLocal) {
+            _snackbarMessages.tryEmit("Already stored offline on device")
+            return
+        }
+        if (downloadedTrackIds.value.contains(track.id)) {
+            _snackbarMessages.tryEmit("\"${track.title}\" is already downloaded")
+            return
+        }
+        if (downloadProgress.value.containsKey(track.id)) {
+            _snackbarMessages.tryEmit("Already downloading \"${track.title}\"")
+            return
+        }
+        viewModelScope.launch {
+            _snackbarMessages.tryEmit("Downloading \"${track.title}\" for offline…")
+            val prefs = preferences.value
+            val result = repository.downloadTrackForOffline(
+                track = track,
+                pipedBaseUrl = prefs.pipedInstanceUrl,
+                audioQuality = prefs.audioQuality,
+                audioFormat = prefs.audioFormat,
+                proxyPipedStreams = prefs.proxyPipedStreams
+            )
+            result.onSuccess {
+                _snackbarMessages.tryEmit("Saved \"${track.title}\" for offline playback")
+                refreshCacheSize()
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit("Download failed: ${err.localizedMessage ?: "Try again"}")
+            }
+        }
+    }
+
+    fun removeDownload(track: Track) {
+        viewModelScope.launch {
+            repository.removeDownloadedTrack(track.id)
+            _snackbarMessages.tryEmit("Removed \"${track.title}\" from offline downloads")
+            refreshCacheSize()
+        }
+    }
+
+    // --- App Cache Management ---
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            val size = withContext(Dispatchers.IO) {
+                AppCacheManager.calculateDiskCacheBytes(getApplication())
+            }
+            _cacheSizeBytes.value = size
+        }
+    }
+
+    fun clearAppCache() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                AppCacheManager.clearAllCaches(getApplication())
+            }
+            _cacheSizeBytes.value = 0L
+            _snackbarMessages.tryEmit("App cache cleared (offline downloads kept)")
         }
     }
 

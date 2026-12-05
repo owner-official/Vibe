@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.local.AppCacheManager
 import com.example.data.local.SubscribedArtistEntity
 import com.example.data.local.toArtist
 import com.example.model.Artist
@@ -91,6 +93,9 @@ fun OwnerScreen(
     listenHistory: List<Track>,
     localPlaylistCount: Int,
     localAudioCount: Int,
+    downloadedCount: Int = 0,
+    downloadedTotalBytes: Long = 0L,
+    downloadedTrackIds: Set<String> = emptySet(),
     subscribedArtists: List<SubscribedArtistEntity>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
@@ -99,6 +104,7 @@ fun OwnerScreen(
     onOpenSettings: () -> Unit,
     onOpenLiked: () -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenLibrary: () -> Unit,
     onOpenLocalAudio: () -> Unit,
     onOpenArtist: (Artist) -> Unit,
@@ -377,6 +383,20 @@ fun OwnerScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                OwnerStatCard(
+                    icon = Icons.Rounded.DownloadDone,
+                    label = if (downloadedCount > 0) {
+                        "Offline Downloads · ${AppCacheManager.formatBytes(downloadedTotalBytes)}"
+                    } else {
+                        "Offline Downloads · Tap any song to save"
+                    },
+                    value = "$downloadedCount saved",
+                    accent = Color(0xFF2ED573),
+                    onClick = onOpenDownloads,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_downloads_card")
+                )
             }
         }
 
@@ -498,6 +518,7 @@ fun OwnerScreen(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
                     isLiked = likedTrackIds.contains(track.id),
+                    isDownloaded = downloadedTrackIds.contains(track.id),
                     onClick = { onPlayTrackList(listenHistory, index, "Recent Vibes", false) },
                     onMoreClick = { onTrackMoreClick(track) },
                     modifier = Modifier.padding(horizontal = 8.dp)

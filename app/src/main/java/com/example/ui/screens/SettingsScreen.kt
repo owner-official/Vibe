@@ -27,10 +27,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -55,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.local.AppCacheManager
 import com.example.model.AppThemeMode
 import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
@@ -65,6 +68,9 @@ import com.example.model.UserPreferences
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
+    cacheSizeBytes: Long = 0L,
+    downloadedCount: Int = 0,
+    downloadedTotalBytes: Long = 0L,
     onBack: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
     onCoverAdaptiveThemeChange: (Boolean) -> Unit,
@@ -80,6 +86,8 @@ fun SettingsScreen(
     onPauseSearchHistoryChange: (Boolean) -> Unit,
     onClearListenHistory: () -> Unit,
     onClearSearchHistory: () -> Unit,
+    onClearCache: () -> Unit = {},
+    onOpenDownloads: () -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     BackHandler(onBack = onBack)
@@ -419,6 +427,88 @@ fun SettingsScreen(
                         Spacer(Modifier.width(4.dp))
                         Text("Clear searches")
                     }
+                }
+            }
+        }
+
+        // 4.5 Storage, Caching & Offline Downloads
+        item(key = "section_storage_cache") {
+            SettingsSectionCard(
+                title = "Storage & Caching",
+                subtitle = "Smart artwork, search & stream cache keeps browsing instant",
+                icon = Icons.Rounded.Storage
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "App Cache",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "${AppCacheManager.formatBytes(cacheSizeBytes)} used for artwork, feeds & search",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    FilledTonalButton(
+                        onClick = onClearCache,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("settings_clear_cache_btn")
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Clear cache")
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onOpenDownloads)
+                        .padding(vertical = 6.dp, horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DownloadDone,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Offline Downloads",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "$downloadedCount saved songs · ${AppCacheManager.formatBytes(downloadedTotalBytes)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Manage",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
             }
         }

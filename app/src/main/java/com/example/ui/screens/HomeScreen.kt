@@ -68,6 +68,7 @@ fun HomeScreen(
     listenHistory: List<Track>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadedTrackIds: Set<String> = emptySet(),
     activeQuality: AudioQualityPreference,
     onSelectGenre: (String) -> Unit,
     onRetry: () -> Unit,
@@ -328,6 +329,47 @@ fun HomeScreen(
             }
         }
 
+        // Personalized YouTube-Style Recommendations Based on User History
+        if (state.recommendedTracks.isNotEmpty()) {
+            item(key = "history_recs_header") {
+                Spacer(Modifier.height(14.dp))
+                SectionHeader(
+                    title = "Picked for you",
+                    actionLabel = "Play mix",
+                    onActionClick = {
+                        onPlayTrackList(state.recommendedTracks, 0, "Your History Mix", false)
+                    }
+                )
+                if (state.recommendedSeedTitle.isNotBlank()) {
+                    Text(
+                        text = "Because you listened to ${state.recommendedSeedTitle}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 6.dp)
+                    )
+                }
+            }
+            item(key = "history_recs_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("home_history_recommendations_row")
+                ) {
+                    itemsIndexed(state.recommendedTracks, key = { idx, t -> "rec_${idx}_${t.id}" }) { index, track ->
+                        CompactTrackCard(
+                            track = track,
+                            isCurrentTrack = track.id == currentTrackId,
+                            onClick = { onPlayTrackList(state.recommendedTracks, index, "Picked for you", false) },
+                            onMoreClick = { onTrackMoreClick(track) },
+                            cardWidth = 152.dp
+                        )
+                    }
+                }
+            }
+        }
+
         // Trending Now List
         if (state.trendingTracks.isNotEmpty()) {
             item(key = "trending_header") {
@@ -344,6 +386,7 @@ fun HomeScreen(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
                     isLiked = likedTrackIds.contains(track.id),
+                    isDownloaded = downloadedTrackIds.contains(track.id),
                     rank = index + 1,
                     onClick = {
                         onPlayTrackList(state.trendingTracks, index, "Trending · ${state.selectedGenre}", false)

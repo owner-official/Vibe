@@ -108,6 +108,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
                 addListener(playerListener)
@@ -741,7 +742,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             }
         }
         runCatching {
-            appContext.startService(Intent(appContext, SonoraPlaybackService::class.java))
+            val serviceIntent = Intent(appContext, SonoraPlaybackService::class.java)
+            androidx.core.content.ContextCompat.startForegroundService(appContext, serviceIntent)
+        }.onFailure {
+            runCatching {
+                appContext.startService(Intent(appContext, SonoraPlaybackService::class.java))
+            }
         }
     }
 
