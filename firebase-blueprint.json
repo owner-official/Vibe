@@ -1,0 +1,303 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile for an authenticated Sonora listener.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Listener display name (1-100 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional private email address (<= 254 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "FavoriteTrack": {
+      "title": "FavoriteTrack",
+      "description": "A track liked by the authenticated listener.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "description": "Sanitized unique track identifier matching document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title (1-200 chars)."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist name (1-200 chars)."
+        },
+        "album": {
+          "type": "string",
+          "description": "Album title (0-200 chars)."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Duration in milliseconds (0..86400000)."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional remote artwork URL (<= 1000 chars)."
+        },
+        "artworkResKey": {
+          "type": "string",
+          "description": "Optional local bundled artwork key (<= 64 chars)."
+        },
+        "audioUrl": {
+          "type": "string",
+          "description": "Optional HTTPS stream URL or local URI (<= 1500 chars)."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["STREAM", "STUDIO", "LOCAL"],
+          "description": "Origin of the audio track."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Music genre label (<= 64 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationMs",
+        "sourceType",
+        "genre",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPlaylist": {
+      "title": "UserPlaylist",
+      "description": "A user-created custom playlist.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Playlist name (1-80 chars)."
+        },
+        "description": {
+          "type": "string",
+          "description": "Playlist description (0-300 chars)."
+        },
+        "coverKey": {
+          "type": "string",
+          "enum": ["midnight", "solar", "velvet", "studio"],
+          "description": "Bundled cover theme key."
+        },
+        "trackCount": {
+          "type": "integer",
+          "description": "Cached count of tracks in this playlist (0..5000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["name", "description", "coverKey", "trackCount", "createdAt", "updatedAt"]
+    },
+    "PlaylistTrackEntry": {
+      "title": "PlaylistTrackEntry",
+      "description": "A track entry inside a user playlist.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "description": "Sanitized unique track identifier."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title (1-200 chars)."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist name (1-200 chars)."
+        },
+        "album": {
+          "type": "string",
+          "description": "Album title (0-200 chars)."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Duration in milliseconds (0..86400000)."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional remote artwork URL (<= 1000 chars)."
+        },
+        "artworkResKey": {
+          "type": "string",
+          "description": "Optional local bundled artwork key (<= 64 chars)."
+        },
+        "audioUrl": {
+          "type": "string",
+          "description": "Optional HTTPS stream URL or local URI (<= 1500 chars)."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["STREAM", "STUDIO", "LOCAL"],
+          "description": "Origin of the audio track."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Music genre label (<= 64 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationMs",
+        "sourceType",
+        "genre",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ListeningHistoryEntry": {
+      "title": "ListeningHistoryEntry",
+      "description": "Recently played track record with play count.",
+      "type": "object",
+      "properties": {
+        "trackId": {
+          "type": "string",
+          "description": "Sanitized unique track identifier matching document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title (1-200 chars)."
+        },
+        "artist": {
+          "type": "string",
+          "description": "Artist name (1-200 chars)."
+        },
+        "album": {
+          "type": "string",
+          "description": "Album title (0-200 chars)."
+        },
+        "durationMs": {
+          "type": "integer",
+          "description": "Duration in milliseconds (0..86400000)."
+        },
+        "artworkUrl": {
+          "type": "string",
+          "description": "Optional remote artwork URL (<= 1000 chars)."
+        },
+        "artworkResKey": {
+          "type": "string",
+          "description": "Optional local bundled artwork key (<= 64 chars)."
+        },
+        "audioUrl": {
+          "type": "string",
+          "description": "Optional HTTPS stream URL or local URI (<= 1500 chars)."
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["STREAM", "STUDIO", "LOCAL"],
+          "description": "Origin of the audio track."
+        },
+        "genre": {
+          "type": "string",
+          "description": "Music genre label (<= 64 chars)."
+        },
+        "playCount": {
+          "type": "integer",
+          "description": "Total number of plays for this track (>= 1)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "First played server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Most recently played server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "trackId",
+        "title",
+        "artist",
+        "album",
+        "durationMs",
+        "sourceType",
+        "genre",
+        "playCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile isolated to the authenticated owner."
+    },
+    "/users/{userId}/favorites/{trackId}": {
+      "schema": { "$ref": "#/entities/FavoriteTrack" },
+      "description": "User's liked tracks synced across devices."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/UserPlaylist" },
+      "description": "User's custom playlists."
+    },
+    "/users/{userId}/playlists/{playlistId}/tracks/{entryId}": {
+      "schema": { "$ref": "#/entities/PlaylistTrackEntry" },
+      "description": "Tracks belonging to a specific user playlist."
+    },
+    "/users/{userId}/history/{entryId}": {
+      "schema": { "$ref": "#/entities/ListeningHistoryEntry" },
+      "description": "Recently played tracks and play counts for the authenticated user."
+    }
+  }
+}

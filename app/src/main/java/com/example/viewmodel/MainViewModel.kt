@@ -1,0 +1,705 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.MusicRepository
+import com.example.data.local.LocalPlaylistWithCount
+import com.example.data.local.PreferencesRepository
+import com.example.data.local.SonoraDatabase
+import com.example.data.local.SubscribedArtistEntity
+import com.example.data.local.toArtist
+import com.example.data.remote.NetworkModule
+import com.example.model.AppThemeMode
+import com.example.model.Artist
+import com.example.model.AudioFormatPreference
+import com.example.model.AudioQualityPreference
+import com.example.model.EqualizerPreset
+import com.example.model.PipedInstanceInfo
+import com.example.model.PlaybackState
+import com.example.model.RemotePlaylist
+import com.example.model.StreamSourceMode
+import com.example.model.Track
+import com.example.model.TrackSource
+import com.example.model.UserPreferences
+import com.example.player.SonoraPlaybackEngine
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class HomeUiState(
+    val selectedGenre: String = "All",
+    val isLoading: Boolean = true,
+    val trendingTracks: List<Track> = emptyList(),
+    val undergroundTracks: List<Track> = emptyList(),
+    val curatedPlaylists: List<RemotePlaylist> = emptyList(),
+    val errorMessage: String? = null
+)
+
+data class TrendsUiState(
+    val selectedGenre: String = "All",
+    val selectedTime: String = "week",
+    val isLoading: Boolean = false,
+    val tracks: List<Track> = emptyList(),
+    val errorMessage: String? = null
+)
+
+enum class SearchFilter(val label: String) {
+    TRACKS("Songs"),
+    ARTISTS("Artists"),
+    PLAYLISTS("Playlists")
+}
+
+data class SearchUiState(
+    val query: String = "",
+    val activeFilter: SearchFilter = SearchFilter.TRACKS,
+    val isLoading: Boolean = false,
+    val hasSearched: Boolean = false,
+    val tracks: List<Track> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val playlists: List<RemotePlaylist> = emptyList(),
+    val errorMessage: String? = null
+)
+
+data class ArtistDetailUiState(
+    val isLoading: Boolean = false,
+    val artist: Artist? = null,
+    val tracks: List<Track> = emptyList(),
+    val errorMessage: String? = null
+)
+
+data class PlaylistDetailUiState(
+    val isLoading: Boolean = false,
+    val title: String = "",
+    val subtitle: String = "",
+    val artworkUrl: String? = null,
+    val isLocalPlaylist: Boolean = false,
+    val localPlaylistId: Long? = null,
+    val remotePlaylist: RemotePlaylist? = null,
+    val isSpecialLibraryType: String? = null, // "LIKED", "HISTORY", "LOCAL_AUDIO"
+    val tracks: List<Track> = emptyList(),
+    val errorMessage: String? = null
+)
+
+data class SubscriptionsFeedUiState(
+    val selectedGroup: String = "All",
+    val isLoadingFeed: Boolean = false,
+    val latestTracks: List<Track> = emptyList(),
+    val discoverArtists: List<Artist> = emptyList()
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val database = SonoraDatabase.getInstance(application)
+    val repository = MusicRepository(
+        context = application,
+        dao = database.sonoraDao(),
+        audiusApi = NetworkModule.audiusApi,
+        pipedApi = NetworkModule.pipedApi
+    )
+    private val preferencesRepo = PreferencesRepository(application)
+    val playbackEngine = SonoraPlaybackEngine.getInstance(application)
+
+    val preferences: StateFlow<UserPreferences> = preferencesRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+
+    val playbackState: StateFlow<PlaybackState> = playbackEngine.state
+
+    val likedTracks: StateFlow<List<Track>> = repository.likedTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val likedTrackIds: StateFlow<Set<String>> = repository.likedTrackIds
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val listenHistory: StateFlow<List<Track>> = repository.listenHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val localPlaylists: StateFlow<List<LocalPlaylistWithCount>> = repository.localPlaylists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val subscribedArtists: StateFlow<List<SubscribedArtistEntity>> = repository.subscribedArtists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val subscribedArtistIds: StateFlow<Set<String>> = repository.subscribedArtists
+        .map { list -> list.map { it.artistId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val subscriptionGroups: StateFlow<List<String>> = repository.subscriptionGroups
+        .map { list -> list.map { it.name } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarkedPlaylists: StateFlow<List<RemotePlaylist>> = repository.bookmarkedPlaylists
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarkedPlaylistIds: StateFlow<Set<String>> = repository.bookmarkedPlaylists
+        .map { list -> list.map { it.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val localAudioTracks: StateFlow<List<Track>> = repository.localAudioTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val searchHistory: StateFlow<List<String>> = repository.searchHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _homeState = MutableStateFlow(HomeUiState())
+    val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
+
+    private val _trendsState = MutableStateFlow(TrendsUiState())
+    val trendsState: StateFlow<TrendsUiState> = _trendsState.asStateFlow()
+
+    private val _searchState = MutableStateFlow(SearchUiState())
+    val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
+
+    private val _artistDetailState = MutableStateFlow(ArtistDetailUiState())
+    val artistDetailState: StateFlow<ArtistDetailUiState> = _artistDetailState.asStateFlow()
+
+    private val _playlistDetailState = MutableStateFlow(PlaylistDetailUiState())
+    val playlistDetailState: StateFlow<PlaylistDetailUiState> = _playlistDetailState.asStateFlow()
+
+    private val _subscriptionsFeedState = MutableStateFlow(SubscriptionsFeedUiState())
+    val subscriptionsFeedState: StateFlow<SubscriptionsFeedUiState> = _subscriptionsFeedState.asStateFlow()
+
+    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private val _instanceTestStatus = MutableStateFlow<String?>(null)
+    val instanceTestStatus: StateFlow<String?> = _instanceTestStatus.asStateFlow()
+
+    private val _pipedInstances = MutableStateFlow<List<PipedInstanceInfo>>(emptyList())
+    val pipedInstances: StateFlow<List<PipedInstanceInfo>> = _pipedInstances.asStateFlow()
+
+    private val _isLoadingInstances = MutableStateFlow(false)
+    val isLoadingInstances: StateFlow<Boolean> = _isLoadingInstances.asStateFlow()
+
+    init {
+        playbackEngine.onTrackStarted = { track ->
+            viewModelScope.launch {
+                repository.recordListenHistory(track, preferences.value.pauseListenHistory)
+            }
+        }
+        playbackEngine.streamUrlResolver = { track, skipDirectYouTube ->
+            val currentPrefs = preferences.value
+            repository.resolvePlayableStreamUrl(
+                track = track,
+                pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+                audioQuality = currentPrefs.audioQuality,
+                audioFormat = currentPrefs.audioFormat,
+                proxyPipedStreams = currentPrefs.proxyPipedStreams,
+                skipDirectYouTube = skipDirectYouTube
+            )
+        }
+        playbackEngine.sponsorBlockResolver = { track ->
+            repository.fetchSponsorBlockSegments(track)
+        }
+        playbackEngine.lyricsResolver = { track ->
+            repository.fetchTrackLyrics(track)
+        }
+        playbackEngine.relatedTracksResolver = { track ->
+            repository.fetchRelatedRadioTracks(track, preferences.value.pipedInstanceUrl)
+        }
+        playbackEngine.onStreamFallbackNotice = { notice ->
+            _snackbarMessages.tryEmit(notice)
+        }
+
+        viewModelScope.launch {
+            preferencesRepo.preferencesFlow.collect { prefs ->
+                playbackEngine.setPlaybackParameters(prefs.playbackSpeed, prefs.playbackPitch)
+                playbackEngine.applyEqualizerPreset(prefs.eqPreset)
+                playbackEngine.setAutoplayNext(prefs.autoplayNext)
+                playbackEngine.setSponsorBlockEnabled(prefs.sponsorBlockEnabled)
+                playbackEngine.setRadioAutoplayEnabled(prefs.radioAutoplayEnabled)
+            }
+        }
+
+        loadHomeFeed("All")
+        loadTrendsFeed("All", "week")
+        loadDiscoverArtists()
+        loadPublicPipedInstances()
+    }
+
+    // --- Home Feed ---
+    fun loadHomeFeed(genre: String = _homeState.value.selectedGenre) {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            _homeState.update { it.copy(selectedGenre = genre, isLoading = true, errorMessage = null) }
+
+            val trendingDeferred = async {
+                repository.fetchTrendingTracks(prefs.streamSource, prefs.pipedInstanceUrl, genre, "week")
+            }
+            val undergroundDeferred = async { repository.fetchUndergroundTracks(prefs.streamSource) }
+            val playlistsDeferred = async { repository.fetchTrendingPlaylists(prefs.streamSource, "week") }
+
+            val trendingResult = trendingDeferred.await()
+            val undergroundResult = undergroundDeferred.await()
+            val playlistsResult = playlistsDeferred.await()
+
+            val trendingList = trendingResult.getOrDefault(emptyList())
+            val errorMsg = if (trendingList.isEmpty() && trendingResult.isFailure) {
+                trendingResult.exceptionOrNull()?.localizedMessage
+                    ?: "Could not reach streaming source. Check connection or switch instance in Settings."
+            } else null
+
+            _homeState.update {
+                it.copy(
+                    isLoading = false,
+                    trendingTracks = trendingList,
+                    undergroundTracks = undergroundResult.getOrDefault(emptyList()),
+                    curatedPlaylists = playlistsResult.getOrDefault(emptyList()),
+                    errorMessage = errorMsg
+                )
+            }
+        }
+    }
+
+    // --- Trends Feed ---
+    fun loadTrendsFeed(
+        genre: String = _trendsState.value.selectedGenre,
+        time: String = _trendsState.value.selectedTime
+    ) {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            _trendsState.update {
+                it.copy(selectedGenre = genre, selectedTime = time, isLoading = true, errorMessage = null)
+            }
+            val result = repository.fetchTrendingTracks(prefs.streamSource, prefs.pipedInstanceUrl, genre, time)
+            _trendsState.update {
+                it.copy(
+                    isLoading = false,
+                    tracks = result.getOrDefault(emptyList()),
+                    errorMessage = result.exceptionOrNull()?.localizedMessage
+                )
+            }
+        }
+    }
+
+    // --- Search ---
+    fun onSearchQueryChanged(query: String) {
+        _searchState.update { it.copy(query = query) }
+    }
+
+    fun onSearchFilterSelected(filter: SearchFilter) {
+        _searchState.update { it.copy(activeFilter = filter) }
+        val q = _searchState.value.query.trim()
+        if (q.isNotBlank()) {
+            executeSearch(q, filter)
+        }
+    }
+
+    fun executeSearch(
+        query: String = _searchState.value.query,
+        filter: SearchFilter = _searchState.value.activeFilter
+    ) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            repository.saveSearchQuery(clean, prefs.pauseSearchHistory)
+            _searchState.update {
+                it.copy(query = clean, activeFilter = filter, isLoading = true, hasSearched = true, errorMessage = null)
+            }
+            when (filter) {
+                SearchFilter.TRACKS -> {
+                    val res = repository.searchTracks(clean, prefs.streamSource, prefs.pipedInstanceUrl)
+                    _searchState.update {
+                        it.copy(
+                            isLoading = false,
+                            tracks = res.getOrDefault(emptyList()),
+                            errorMessage = res.exceptionOrNull()?.localizedMessage
+                        )
+                    }
+                }
+                SearchFilter.ARTISTS -> {
+                    val res = repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl)
+                    _searchState.update {
+                        it.copy(
+                            isLoading = false,
+                            artists = res.getOrDefault(emptyList()),
+                            errorMessage = res.exceptionOrNull()?.localizedMessage
+                        )
+                    }
+                }
+                SearchFilter.PLAYLISTS -> {
+                    val res = repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl)
+                    _searchState.update {
+                        it.copy(
+                            isLoading = false,
+                            playlists = res.getOrDefault(emptyList()),
+                            errorMessage = res.exceptionOrNull()?.localizedMessage
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun deleteSearchHistoryItem(query: String) {
+        viewModelScope.launch { repository.deleteSearchQuery(query) }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            repository.clearSearchHistory()
+            _snackbarMessages.tryEmit("Search history cleared")
+        }
+    }
+
+    // --- Subscriptions & Groups ---
+    fun selectSubscriptionGroup(groupName: String) {
+        _subscriptionsFeedState.update { it.copy(selectedGroup = groupName) }
+        refreshSubscriptionsFeed()
+    }
+
+    fun refreshSubscriptionsFeed() {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            val selectedGroup = _subscriptionsFeedState.value.selectedGroup
+            val subs = subscribedArtists.value.let { all ->
+                if (selectedGroup == "All") all else all.filter { it.groupName == selectedGroup }
+            }
+            if (subs.isEmpty()) {
+                _subscriptionsFeedState.update { it.copy(isLoadingFeed = false, latestTracks = emptyList()) }
+                return@launch
+            }
+            _subscriptionsFeedState.update { it.copy(isLoadingFeed = true) }
+            val fetched = subs.take(8).map { sub ->
+                async {
+                    val artist = sub.toArtist()
+                    repository.fetchArtistDetail(artist.id, artist.source, prefs.pipedInstanceUrl)
+                        .getOrNull()?.second?.take(5).orEmpty()
+                }
+            }.awaitAll().flatten().distinctBy { it.id }
+
+            _subscriptionsFeedState.update {
+                it.copy(isLoadingFeed = false, latestTracks = fetched)
+            }
+        }
+    }
+
+    private fun loadDiscoverArtists() {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            val res = repository.searchArtists("top music artists", prefs.streamSource, prefs.pipedInstanceUrl)
+            _subscriptionsFeedState.update {
+                it.copy(discoverArtists = res.getOrDefault(emptyList()).take(12))
+            }
+        }
+    }
+
+    fun loadPublicPipedInstances() {
+        viewModelScope.launch {
+            _isLoadingInstances.value = true
+            val res = repository.fetchPublicPipedInstances()
+            _pipedInstances.value = res.getOrDefault(emptyList()).take(15)
+            _isLoadingInstances.value = false
+        }
+    }
+
+    fun toggleSubscribe(artist: Artist) {
+        viewModelScope.launch {
+            val isSub = subscribedArtistIds.value.contains(artist.id)
+            repository.toggleSubscribe(artist, isSub)
+            _snackbarMessages.tryEmit(
+                if (isSub) "Unsubscribed from ${artist.name}" else "Subscribed to ${artist.name}"
+            )
+            refreshSubscriptionsFeed()
+        }
+    }
+
+    fun assignArtistToGroup(artistId: String, groupName: String) {
+        viewModelScope.launch {
+            repository.assignArtistToGroup(artistId, groupName)
+            _snackbarMessages.tryEmit(
+                if (groupName.isBlank()) "Removed from group" else "Added to group \"$groupName\""
+            )
+        }
+    }
+
+    fun createSubscriptionGroup(name: String) {
+        viewModelScope.launch {
+            repository.createSubscriptionGroup(name)
+            _snackbarMessages.tryEmit("Created group \"$name\"")
+        }
+    }
+
+    fun deleteSubscriptionGroup(name: String) {
+        viewModelScope.launch {
+            repository.deleteSubscriptionGroup(name)
+            if (_subscriptionsFeedState.value.selectedGroup == name) {
+                _subscriptionsFeedState.update { it.copy(selectedGroup = "All") }
+            }
+            _snackbarMessages.tryEmit("Deleted group \"$name\"")
+        }
+    }
+
+    // --- Artist Detail ---
+    fun openArtist(artistId: String, source: TrackSource = TrackSource.AUDIUS, fallbackName: String = "") {
+        if (artistId.isBlank() || artistId == "local_artist") {
+            _snackbarMessages.tryEmit("Local tracks do not have an online artist profile")
+            return
+        }
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            _artistDetailState.value = ArtistDetailUiState(
+                isLoading = true,
+                artist = if (fallbackName.isNotBlank()) Artist(id = artistId, name = fallbackName, source = source) else null
+            )
+            val res = repository.fetchArtistDetail(artistId, source, prefs.pipedInstanceUrl)
+            res.onSuccess { (artist, tracks) ->
+                _artistDetailState.value = ArtistDetailUiState(
+                    isLoading = false,
+                    artist = artist,
+                    tracks = tracks
+                )
+            }.onFailure { err ->
+                _artistDetailState.update {
+                    it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Could not load artist")
+                }
+            }
+        }
+    }
+
+    // --- Playlist Detail (Remote, Local, or Special Library collections) ---
+    fun openRemotePlaylist(playlist: RemotePlaylist) {
+        viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            _playlistDetailState.value = PlaylistDetailUiState(
+                isLoading = true,
+                title = playlist.name,
+                subtitle = "By ${playlist.creatorName}",
+                artworkUrl = playlist.artworkUrl,
+                remotePlaylist = playlist
+            )
+            val res = repository.fetchRemotePlaylistTracks(playlist.id, playlist.source, prefs.pipedInstanceUrl)
+            res.onSuccess { tracks ->
+                _playlistDetailState.update { it.copy(isLoading = false, tracks = tracks) }
+            }.onFailure { err ->
+                _playlistDetailState.update {
+                    it.copy(isLoading = false, errorMessage = err.localizedMessage ?: "Failed to load playlist")
+                }
+            }
+        }
+    }
+
+    fun openLocalPlaylist(playlist: LocalPlaylistWithCount) {
+        _playlistDetailState.value = PlaylistDetailUiState(
+            isLoading = false,
+            title = playlist.name,
+            subtitle = "${playlist.trackCount} tracks · Local playlist",
+            artworkUrl = playlist.coverUrl,
+            isLocalPlaylist = true,
+            localPlaylistId = playlist.id
+        )
+    }
+
+    fun openSpecialLibraryCollection(type: String) {
+        val (title, subtitle) = when (type) {
+            "LIKED" -> "Liked Tracks" to "Your favorite songs"
+            "HISTORY" -> "Listen History" to "Recently played tracks"
+            "LOCAL_AUDIO" -> "Local Audio" to "Imported device files"
+            else -> "Library" to ""
+        }
+        _playlistDetailState.value = PlaylistDetailUiState(
+            isLoading = false,
+            title = title,
+            subtitle = subtitle,
+            isSpecialLibraryType = type
+        )
+    }
+
+    fun observeTracksForLocalPlaylist(playlistId: Long): StateFlow<List<Track>> {
+        return repository.observeLocalPlaylistTracks(playlistId)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }
+
+    // --- Library Mutations ---
+    fun toggleLikeTrack(track: Track) {
+        viewModelScope.launch {
+            val isLiked = likedTrackIds.value.contains(track.id)
+            repository.toggleLike(track, isLiked)
+            _snackbarMessages.tryEmit(if (isLiked) "Removed from Liked Tracks" else "Saved to Liked Tracks")
+        }
+    }
+
+    fun createLocalPlaylist(name: String, description: String = "", initialTrack: Track? = null) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            val id = repository.createPlaylist(name, description)
+            if (initialTrack != null) {
+                repository.addTrackToPlaylist(id, initialTrack)
+                _snackbarMessages.tryEmit("Added to new playlist \"$name\"")
+            } else {
+                _snackbarMessages.tryEmit("Created playlist \"$name\"")
+            }
+        }
+    }
+
+    fun renameLocalPlaylist(playlistId: Long, newName: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch {
+            repository.renamePlaylist(playlistId, newName)
+            _playlistDetailState.update {
+                if (it.localPlaylistId == playlistId) it.copy(title = newName) else it
+            }
+            _snackbarMessages.tryEmit("Renamed playlist to \"$newName\"")
+        }
+    }
+
+    fun deleteLocalPlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _snackbarMessages.tryEmit("Playlist deleted")
+        }
+    }
+
+    fun addTrackToLocalPlaylist(playlistId: Long, playlistName: String, track: Track) {
+        viewModelScope.launch {
+            repository.addTrackToPlaylist(playlistId, track)
+            _snackbarMessages.tryEmit("Added to \"$playlistName\"")
+        }
+    }
+
+    fun removeTrackFromLocalPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(playlistId, trackId)
+            _snackbarMessages.tryEmit("Removed from playlist")
+        }
+    }
+
+    fun toggleBookmarkPlaylist(playlist: RemotePlaylist) {
+        viewModelScope.launch {
+            val isSaved = bookmarkedPlaylistIds.value.contains(playlist.id)
+            repository.toggleBookmarkPlaylist(playlist, isSaved)
+            _snackbarMessages.tryEmit(if (isSaved) "Removed bookmark" else "Playlist bookmarked")
+        }
+    }
+
+    fun importLocalAudioFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val count = repository.importLocalAudioUris(uris)
+            _snackbarMessages.tryEmit("Imported $count local audio ${if (count == 1) "file" else "files"}")
+        }
+    }
+
+    fun removeLocalAudioTrack(streamUrl: String) {
+        viewModelScope.launch {
+            repository.removeLocalAudioTrack(streamUrl)
+            _snackbarMessages.tryEmit("Removed local track")
+        }
+    }
+
+    fun clearListenHistory() {
+        viewModelScope.launch {
+            repository.clearListenHistory()
+            _snackbarMessages.tryEmit("Listen history cleared")
+        }
+    }
+
+    // --- Playback Actions ---
+    fun playTrackList(tracks: List<Track>, index: Int, sourceLabel: String, shuffle: Boolean = false) {
+        playbackEngine.playQueue(tracks, index, sourceLabel, shuffle)
+    }
+
+    fun playNext(track: Track) {
+        playbackEngine.playNext(track)
+        _snackbarMessages.tryEmit("Playing \"${track.title}\" next")
+    }
+
+    fun addToQueue(track: Track) {
+        playbackEngine.addToQueue(track)
+        _snackbarMessages.tryEmit("Added \"${track.title}\" to queue")
+    }
+
+    fun startTrackRadio(track: Track) {
+        playbackEngine.startRadioFromTrack(track)
+        _snackbarMessages.tryEmit("Starting radio based on \"${track.title}\"")
+    }
+
+    // --- Settings Actions ---
+    fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { preferencesRepo.setThemeMode(mode) } }
+    fun setAmoledBlack(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setAmoledBlack(enabled) } }
+    fun setDynamicColor(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setDynamicColor(enabled) } }
+    fun setStreamSource(mode: StreamSourceMode) {
+        viewModelScope.launch {
+            preferencesRepo.setStreamSource(mode)
+            loadHomeFeed(_homeState.value.selectedGenre)
+            loadTrendsFeed(_trendsState.value.selectedGenre, _trendsState.value.selectedTime)
+            _snackbarMessages.tryEmit("Switched source to ${mode.label}")
+        }
+    }
+
+    fun setAudioQuality(quality: AudioQualityPreference) {
+        viewModelScope.launch {
+            preferencesRepo.setAudioQuality(quality)
+            _snackbarMessages.tryEmit("Audio quality: ${quality.label}")
+        }
+    }
+
+    fun setAudioFormat(format: AudioFormatPreference) {
+        viewModelScope.launch {
+            preferencesRepo.setAudioFormat(format)
+            _snackbarMessages.tryEmit("Audio format: ${format.label}")
+        }
+    }
+
+    fun setProxyPipedStreams(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setProxyPipedStreams(enabled) }
+    }
+
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setSponsorBlockEnabled(enabled) }
+    }
+
+    fun setRadioAutoplayEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepo.setRadioAutoplayEnabled(enabled) }
+    }
+
+    fun setPipedInstanceUrl(url: String) {
+        viewModelScope.launch {
+            preferencesRepo.setPipedInstanceUrl(url)
+            _snackbarMessages.tryEmit("Saved Piped instance URL")
+        }
+    }
+
+    fun testPipedInstance(url: String) {
+        viewModelScope.launch {
+            _instanceTestStatus.value = "Testing connection…"
+            val res = repository.testPipedInstance(url)
+            _instanceTestStatus.value = res.fold(
+                onSuccess = { count -> "Connected! Instance returned $count trending streams." },
+                onFailure = { err -> "Unreachable: ${err.localizedMessage ?: "Connection failed"}" }
+            )
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        playbackEngine.setPlaybackParameters(speed, playbackState.value.playbackPitch)
+        viewModelScope.launch { preferencesRepo.setPlaybackSpeed(speed) }
+    }
+
+    fun setPlaybackPitch(pitch: Float) {
+        playbackEngine.setPlaybackParameters(playbackState.value.playbackSpeed, pitch)
+        viewModelScope.launch { preferencesRepo.setPlaybackPitch(pitch) }
+    }
+
+    fun setEqPreset(preset: EqualizerPreset) {
+        playbackEngine.applyEqualizerPreset(preset)
+        viewModelScope.launch { preferencesRepo.setEqPreset(preset) }
+    }
+
+    fun setPauseListenHistory(paused: Boolean) { viewModelScope.launch { preferencesRepo.setPauseListenHistory(paused) } }
+    fun setPauseSearchHistory(paused: Boolean) { viewModelScope.launch { preferencesRepo.setPauseSearchHistory(paused) } }
+    fun setAutoplayNext(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setAutoplayNext(enabled) } }
+}

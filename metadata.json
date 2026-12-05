@@ -1,0 +1,6 @@
+{
+  "name": "Sonora",
+  "description": "A privacy-first, LibreTube-inspired Android music streaming app with Material You & AMOLED themes, real audio streaming, local file playback, subscriptions, playlists, queue, sleep timer, and equalizer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
