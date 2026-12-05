@@ -29,9 +29,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
@@ -41,8 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.SuggestionKind
 import com.example.model.Artist
 import com.example.model.RemotePlaylist
 import com.example.model.Track
@@ -89,6 +91,7 @@ fun SearchScreen(
     searchHistory: List<String>,
     currentTrackId: String?,
     likedTrackIds: Set<String>,
+    downloadedTrackIds: Set<String> = emptySet(),
     subscribedArtistIds: Set<String>,
     onBack: () -> Unit,
     onQueryChange: (String) -> Unit,
@@ -300,54 +303,207 @@ fun SearchScreen(
             }
         }
 
-        // Live Typeahead Suggestions
+        // Live Personalized Typeahead Suggestions
         if (!state.hasSearched && state.suggestions.isNotEmpty() && !state.isLoading && state.query.isNotBlank()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = bottomContentPadding
             ) {
-                items(state.suggestions.take(10), key = { "sug_$it" }) { suggestion ->
+                items(state.suggestions.take(9), key = { "sug_${it.kind.name}_${it.text}" }) { suggestion ->
+                    val (icon, iconTint) = when (suggestion.kind) {
+                        SuggestionKind.RECENT_SEARCH -> Icons.Rounded.History to MaterialTheme.colorScheme.onSurfaceVariant
+                        SuggestionKind.PERSONALIZED_TRACK -> Icons.Rounded.Favorite to MaterialTheme.colorScheme.primary
+                        SuggestionKind.PERSONALIZED_ARTIST -> Icons.Rounded.AutoAwesome to MaterialTheme.colorScheme.primary
+                        SuggestionKind.CATALOG -> Icons.Rounded.Search to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 2.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .clickable {
+                                focusManager.clearFocus()
                                 keyboard?.hide()
-                                onSearch(suggestion)
+                                onSearch(suggestion.text)
                             }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = icon,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = iconTint,
                             modifier = Modifier.size(19.dp)
                         )
                         Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = suggestion,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = suggestion.text,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (suggestion.subtitle.isNotBlank()) {
+                                Text(
+                                    text = suggestion.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (suggestion.kind == SuggestionKind.PERSONALIZED_TRACK ||
+                                        suggestion.kind == SuggestionKind.PERSONALIZED_ARTIST
+                                    ) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { onQueryChange(suggestion.text) },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NorthWest,
+                                contentDescription = "Insert suggestion into search bar",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
             return@Column
         }
 
-        // Idle Search Discovery + Recent Searches
+        // Idle Search Discovery (Personalized For You + Jump Back In + Recent Searches + Moods)
         if (!state.hasSearched || state.query.isBlank()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = bottomContentPadding
             ) {
+                if (state.personalizedArtists.isNotEmpty()) {
+                    item(key = "for_you_artists") {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Personalized for you",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                state.personalizedArtists.take(8).forEach { artistName ->
+                                    Surface(
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            keyboard?.hide()
+                                            onSearch(artistName)
+                                        },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        contentColor = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.border(
+                                            width = 0.75.dp,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                                            shape = CircleShape
+                                        )
+                                    ) {
+                                        Text(
+                                            text = artistName,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.personalizedQuickPicks.isNotEmpty()) {
+                    item(key = "jump_back_in_header") {
+                        Text(
+                            text = "Jump back in",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
+                        )
+                    }
+                    item(key = "jump_back_in_row") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            itemsIndexed(state.personalizedQuickPicks, key = { _, t -> "qp_${t.id}" }) { idx, track ->
+                                val cardShape = RoundedCornerShape(16.dp)
+                                Surface(
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                        onPlayTrackList(state.personalizedQuickPicks, idx, "Jump back in", false)
+                                    },
+                                    shape = cardShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier
+                                        .width(214.dp)
+                                        .border(
+                                            0.65.dp,
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            cardShape
+                                        )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ArtworkImage(
+                                            url = track.artworkUrl,
+                                            contentDescription = track.title,
+                                            modifier = Modifier.size(46.dp),
+                                            shape = RoundedCornerShape(10.dp)
+                                        )
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = track.title,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = track.artistName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+
                 item(key = "quick_tags") {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                         Text(
                             text = "Explore moods & genres",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -361,6 +517,7 @@ fun SearchScreen(
                             quickTags.forEach { tag ->
                                 Surface(
                                     onClick = {
+                                        focusManager.clearFocus()
                                         keyboard?.hide()
                                         onSearch(tag)
                                     },
@@ -475,6 +632,7 @@ fun SearchScreen(
                                 item(key = "top_result_card") {
                                     TopResultCard(
                                         track = topTrack,
+                                        isPersonalized = state.personalizedTrackIds.contains(topTrack.id),
                                         onPlay = { onPlayTrackList(tracks, 0, "Search · ${state.query}", false) }
                                     )
                                 }
@@ -495,6 +653,7 @@ fun SearchScreen(
                                         track = track,
                                         isCurrentTrack = track.id == currentTrackId,
                                         isLiked = likedTrackIds.contains(track.id),
+                                        isDownloaded = downloadedTrackIds.contains(track.id),
                                         onClick = { onPlayTrackList(tracks, realIndex, "Search · ${state.query}", false) },
                                         onMoreClick = { onTrackMoreClick(track) },
                                         modifier = Modifier.padding(horizontal = 6.dp)
@@ -575,6 +734,7 @@ fun SearchScreen(
                                     track = track,
                                     isCurrentTrack = track.id == currentTrackId,
                                     isLiked = likedTrackIds.contains(track.id),
+                                    isDownloaded = downloadedTrackIds.contains(track.id),
                                     onClick = { onPlayTrackList(tracks, index, "Search · ${state.query}", false) },
                                     onMoreClick = { onTrackMoreClick(track) },
                                     modifier = Modifier.padding(horizontal = 6.dp)
@@ -801,6 +961,7 @@ internal fun LoadMoreSongsButton(
 @Composable
 private fun TopResultCard(
     track: Track,
+    isPersonalized: Boolean,
     onPlay: () -> Unit
 ) {
     val shape = RoundedCornerShape(20.dp)
@@ -813,8 +974,12 @@ private fun TopResultCard(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
             .border(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                width = if (isPersonalized) 1.dp else 0.75.dp,
+                color = if (isPersonalized) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                },
                 shape = shape
             )
     ) {
@@ -832,15 +997,26 @@ private fun TopResultCard(
             )
             Spacer(Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (track.playCount >= 1_000_000L) "TOP POPULAR" else "BEST MATCH",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 1.1.sp
-                    ),
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPersonalized) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = if (isPersonalized) "FOR YOU · BEST MATCH" else "BEST MATCH",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.1.sp
+                        ),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Spacer(Modifier.height(2.dp))
                 Text(
                     text = track.title,
@@ -852,7 +1028,6 @@ private fun TopResultCard(
                 Text(
                     text = buildString {
                         append(track.artistName)
-                        if (track.playCount >= 1_000L) append(" · ${formatCompactCount(track.playCount)} plays")
                         if (track.durationSeconds > 0) append(" · ${formatDuration(track.durationSeconds)}")
                     },
                     style = MaterialTheme.typography.bodySmall,

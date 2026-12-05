@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MusicRepository
+import com.example.data.SearchPersonalizer
+import com.example.data.SearchSuggestionItem
+import com.example.data.SearchTasteProfile
 import com.example.data.local.AppCacheManager
 import com.example.data.local.LocalPlaylistWithCount
 import com.example.data.local.PreferencesRepository
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -74,7 +78,10 @@ enum class SearchFilter(val label: String) {
 data class SearchUiState(
     val query: String = "",
     val activeFilter: SearchFilter = SearchFilter.ALL,
-    val suggestions: List<String> = emptyList(),
+    val suggestions: List<SearchSuggestionItem> = emptyList(),
+    val personalizedArtists: List<String> = emptyList(),
+    val personalizedQuickPicks: List<Track> = emptyList(),
+    val personalizedTrackIds: Set<String> = emptySet(),
     val isLoading: Boolean = false,
     val isLoadingMore: Boolean = false,
     val hasSearched: Boolean = false,
@@ -270,6 +277,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
 
+        viewModelScope.launch {
+            combine(
+                repository.listenHistory,
+                repository.likedTracks,
+                repository.downloadedTracks,
+                repository.subscribedArtists
+            ) { history, liked, downloaded, subs ->
+                val profile = SearchPersonalizer.buildTasteProfile(
+                    listenHistory = history,
+                    likedTracks = liked,
+                    downloadedTracks = downloaded,
+                    subscribedArtists = subs,
+                    localAudioTracks = localAudioTracks.value,
+                    searchHistory = searchHistory.value
+                )
+                val quickPicks = (liked.take(4) + history.take(6))
+                    .distinctBy { it.id }
+                    .take(6)
+                profile.topFavoriteArtists to quickPicks
+            }.collect { (favArtists, quickPicks) ->
+                _searchState.update {
+                    it.copy(
+                        personalizedArtists = favArtists,
+                        personalizedQuickPicks = quickPicks
+                    )
+                }
+            }
+        }
+
         loadHomeFeed("All")
         loadTrendsFeed("All", "week")
         loadDiscoverArtists()
@@ -353,23 +389,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var suggestionJob: kotlinx.coroutines.Job? = null
     private var searchJob: kotlinx.coroutines.Job? = null
 
-    // --- Search (Unified Multi-API + Live Suggestions + Refinement) ---
+    private fun currentTasteProfile(): SearchTasteProfile {
+        return SearchPersonalizer.buildTasteProfile(
+            listenHistory = listenHistory.value,
+            likedTracks = likedTracks.value,
+            downloadedTracks = downloadedTracks.value,
+            subscribedArtists = subscribedArtists.value,
+            localAudioTracks = localAudioTracks.value,
+            searchHistory = searchHistory.value
+        )
+    }
+
+    // --- Personalized Relevance-First Search + Instant Live Suggestions ---
     fun onSearchQueryChanged(query: String) {
+        val trimmed = query.trim()
+        val profile = currentTasteProfile()
+        val instantLocal = if (trimmed.length >= 2) {
+            SearchPersonalizer.buildInstantLocalSuggestions(trimmed, profile)
+        } else {
+            emptyList()
+        }
+
         _searchState.update {
             it.copy(
                 query = query,
-                hasSearched = if (query.isBlank()) false else it.hasSearched,
-                suggestions = if (query.trim().length < 2) emptyList() else it.suggestions
+                hasSearched = false,
+                suggestions = instantLocal
             )
         }
         suggestionJob?.cancel()
-        val trimmed = query.trim()
         if (trimmed.length >= 2) {
             suggestionJob = viewModelScope.launch {
-                kotlinx.coroutines.delay(240L)
-                val hits = repository.fetchSearchSuggestions(trimmed)
+                kotlinx.coroutines.delay(180L)
+                val hits = repository.fetchSearchSuggestions(trimmed, currentTasteProfile())
                 _searchState.update { cur ->
-                    if (cur.query.trim() == trimmed) cur.copy(suggestions = hits) else cur
+                    if (cur.query.trim() == trimmed && !cur.hasSearched) {
+                        cur.copy(suggestions = hits)
+                    } else cur
                 }
             }
         }
@@ -389,6 +445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
+            val tasteProfile = currentTasteProfile()
             repository.saveSearchQuery(clean, prefs.pauseSearchHistory)
             _searchState.update {
                 it.copy(
@@ -403,15 +460,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     errorMessage = null
                 )
             }
-            val tracksDeferred = async { repository.searchTracksPage(clean, page = 1) }
-            val artistsDeferred = async { repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
-            val playlistsDeferred = async { repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
+            val tracksDeferred = async { repository.searchTracksPage(clean, page = 1, tasteProfile = tasteProfile) }
+            val artistsDeferred = async {
+                repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl, tasteProfile = tasteProfile)
+            }
+            val playlistsDeferred = async {
+                repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl, tasteProfile = tasteProfile)
+            }
 
             val tracksRes = tracksDeferred.await()
             val artistsRes = artistsDeferred.await()
             val playlistsRes = playlistsDeferred.await()
 
-            val allTracks = tracksRes.getOrDefault(emptyList())
+            val rankedTracksResult = tracksRes.getOrNull()
+            val allTracks = rankedTracksResult?.tracks.orEmpty()
+            val personalizedIds = rankedTracksResult?.personalizedTrackIds.orEmpty()
             val firstBatch = allTracks.take(10)
             val artists = artistsRes.getOrDefault(emptyList())
             val playlists = playlistsRes.getOrDefault(emptyList())
@@ -425,6 +488,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = false,
                     allFetchedTracks = allTracks,
                     tracks = firstBatch,
+                    personalizedTrackIds = personalizedIds,
                     currentPage = 1,
                     canLoadMore = allTracks.size > firstBatch.size || firstBatch.size >= 8,
                     artists = artists,
@@ -458,8 +522,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val nextPage = cur.currentPage + 1
+            val tasteProfile = currentTasteProfile()
             _searchState.update { it.copy(isLoadingMore = true) }
-            val nextBatch = repository.searchTracksPage(cur.query, page = nextPage).getOrDefault(emptyList())
+            val nextRanked = repository.searchTracksPage(cur.query, page = nextPage, tasteProfile = tasteProfile).getOrNull()
+            val nextBatch = nextRanked?.tracks.orEmpty()
             val existingIds = cur.allFetchedTracks.map { it.id }.toSet()
             val existingKeys = cur.allFetchedTracks.map { "${it.title.lowercase().trim()}|${it.artistName.lowercase().trim()}" }.toSet()
             val freshUnique = nextBatch.filter { t ->
@@ -468,11 +534,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val updatedAll = cur.allFetchedTracks + freshUnique
             val updatedVisible = updatedAll.take(cur.tracks.size + 10)
+            val updatedPersonalized = cur.personalizedTrackIds + nextRanked?.personalizedTrackIds.orEmpty()
             _searchState.update {
                 it.copy(
                     isLoadingMore = false,
                     allFetchedTracks = updatedAll,
                     tracks = updatedVisible,
+                    personalizedTrackIds = updatedPersonalized,
                     currentPage = nextPage,
                     canLoadMore = freshUnique.isNotEmpty() && (updatedAll.size > updatedVisible.size || nextPage < 4)
                 )

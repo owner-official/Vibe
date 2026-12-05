@@ -59,45 +59,116 @@ class OfflineDownloadManager(
         val finalFile = File(audioDir, "$safeName.$ext")
 
         try {
-            val reqBuilder = Request.Builder().url(resolvedStream.url)
-            resolvedStream.requestHeaders.forEach { (k, v) ->
-                if (v.isNotBlank()) reqBuilder.header(k, v)
-            }
-            if (resolvedStream.requestHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                reqBuilder.header(
-                    "User-Agent",
-                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                )
+            if (resolvedStream.audioCodecLabel.contains("HLS", ignoreCase = true) ||
+                resolvedStream.url.contains(".m3u8", ignoreCase = true) ||
+                resolvedStream.url.contains("/manifest/hls_playlist", ignoreCase = true)
+            ) {
+                throw IllegalStateException("HLS playlists cannot be saved as single audio files")
             }
 
-            NetworkModule.rawHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Download failed (HTTP ${response.code})")
+            fun baseRequestBuilder(): Request.Builder {
+                val rb = Request.Builder().url(resolvedStream.url)
+                resolvedStream.requestHeaders.forEach { (k, v) ->
+                    if (v.isNotBlank() && !k.equals("Range", ignoreCase = true)) rb.header(k, v)
                 }
-                val body = response.body ?: throw IllegalStateException("Empty audio stream")
-                val totalBytes = body.contentLength()
+                if (resolvedStream.requestHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                    rb.header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                }
+                return rb
+            }
 
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var copied = 0L
-                        var lastEmitted = 0.02f
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            copied += read
-                            val fraction = if (totalBytes > 0L) {
-                                (copied.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
-                            } else {
-                                (0.15f + (copied.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.80f))
+            val isGoogleVideo = resolvedStream.url.contains("googlevideo.com", ignoreCase = true)
+            if (isGoogleVideo) {
+                val chunkBytes = 512L * 1024L
+                var offset = 0L
+                var totalBytes = -1L
+                var lastEmitted = 0.02f
+                FileOutputStream(partFile).use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (totalBytes < 0L || offset < totalBytes) {
+                        val rangeEnd = if (totalBytes > 0L) {
+                            minOf(offset + chunkBytes - 1L, totalBytes - 1L)
+                        } else {
+                            offset + chunkBytes - 1L
+                        }
+                        val chunkReq = baseRequestBuilder()
+                            .header("Range", "bytes=$offset-$rangeEnd")
+                            .build()
+                        var chunkCopied = 0L
+                        NetworkModule.rawHttpClient.newCall(chunkReq).execute().use { response ->
+                            if (!response.isSuccessful && response.code != 206) {
+                                throw IllegalStateException("Download failed (HTTP ${response.code})")
                             }
-                            if (fraction - lastEmitted >= 0.04f) {
-                                lastEmitted = fraction
-                                _downloadProgress.update { it + (track.id to fraction) }
+                            if (totalBytes < 0L) {
+                                val cr = response.header("Content-Range").orEmpty()
+                                val slashIdx = cr.lastIndexOf('/')
+                                val parsedTotal = if (slashIdx >= 0) cr.substring(slashIdx + 1).trim().toLongOrNull() else null
+                                if (parsedTotal != null && parsedTotal > 0L) {
+                                    totalBytes = parsedTotal
+                                } else if (response.code == 200) {
+                                    totalBytes = response.body?.contentLength() ?: -1L
+                                }
+                            }
+                            val body = response.body ?: throw IllegalStateException("Empty audio stream")
+                            body.byteStream().use { input ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read <= 0) break
+                                    output.write(buffer, 0, read)
+                                    chunkCopied += read
+                                    offset += read
+                                    val fraction = if (totalBytes > 0L) {
+                                        (offset.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
+                                    } else {
+                                        (0.15f + (offset.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.80f))
+                                    }
+                                    if (fraction - lastEmitted >= 0.04f) {
+                                        lastEmitted = fraction
+                                        _downloadProgress.update { it + (track.id to fraction) }
+                                    }
+                                }
+                            }
+                            if (response.code == 200) {
+                                totalBytes = offset
                             }
                         }
-                        output.flush()
+                        if (chunkCopied <= 0L) break
+                    }
+                    output.flush()
+                }
+            } else {
+                NetworkModule.rawHttpClient.newCall(baseRequestBuilder().build()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Download failed (HTTP ${response.code})")
+                    }
+                    val body = response.body ?: throw IllegalStateException("Empty audio stream")
+                    val totalBytes = body.contentLength()
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var copied = 0L
+                            var lastEmitted = 0.02f
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                copied += read
+                                val fraction = if (totalBytes > 0L) {
+                                    (copied.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
+                                } else {
+                                    (0.15f + (copied.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.80f))
+                                }
+                                if (fraction - lastEmitted >= 0.04f) {
+                                    lastEmitted = fraction
+                                    _downloadProgress.update { it + (track.id to fraction) }
+                                }
+                            }
+                            output.flush()
+                        }
                     }
                 }
             }

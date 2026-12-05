@@ -13,10 +13,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val BYPASS_TAG = "BotBypassResolver"
-private const val MIN_FULL_LENGTH_SECONDS = 90
+private const val MIN_FULL_LENGTH_SECONDS = 105
 
 /**
  * High-Speed, Multi-API Full-Length Audio Stream Resolver:
@@ -44,6 +45,8 @@ object BotBypassAudioResolver {
 
     private const val CACHE_TTL_MS = 15 * 60 * 1000L
 
+    private val catalogVideoIdCache = ConcurrentHashMap<String, String>()
+
     private val defaultInvidiousFallbacks = listOf(
         "https://inv.nadeko.net",
         "https://invidious.nerdvpn.de",
@@ -69,8 +72,11 @@ object BotBypassAudioResolver {
             )
         }
 
-        // 2. Direct Official JioSaavn HD tracks — instant zero-hop playback with quality adaptation
-        if (track.source == TrackSource.SAAVN_HD && track.streamUrl.startsWith("http")) {
+        // 2. Direct Official JioSaavn HD tracks (or Catalog tracks already paired with a verified Saavn 320kbps URL)
+        if ((track.source == TrackSource.SAAVN_HD || track.source == TrackSource.CATALOG_HD) &&
+            track.streamUrl.startsWith("https://") &&
+            track.streamUrl.contains("saavncdn", ignoreCase = true)
+        ) {
             if (attemptStage == 0) {
                 val (adjustedUrl, kbps) = SaavnApiClient.adjustBitrateUrl(track.streamUrl, audioQuality, 0)
                 return ResolvedAudioStream(
@@ -81,11 +87,7 @@ object BotBypassAudioResolver {
                     durationMs = track.durationSeconds * 1000L
                 )
             } else if (attemptStage == 1) {
-                // Re-fetch fresh song details or step down from 320 -> 160 in case a song lacks 320kbps file
-                val fresh = runCatching {
-                    SaavnApiClient.fetchStreamUrlForSong(track.id, AudioQualityPreference.MEDIUM)
-                }.getOrNull()
-                val (fallbackUrl, kbps) = fresh ?: SaavnApiClient.adjustBitrateUrl(track.streamUrl, audioQuality, 1)
+                val (fallbackUrl, kbps) = SaavnApiClient.adjustBitrateUrl(track.streamUrl, audioQuality, 1)
                 return ResolvedAudioStream(
                     url = fallbackUrl,
                     resolvedVia = "Direct",
@@ -125,26 +127,75 @@ object BotBypassAudioResolver {
             )
         }
 
-        val videoId = extractVideoId(track)
+        var videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
+
+        // 3.5. Studio Catalog tracks (Deezer / Apple Music): race strict JioSaavn 320kbps match
+        //      in parallel with YouTube Music official song videoId lookup + direct stream resolution!
+        if (videoId.isBlank() && (track.source == TrackSource.CATALOG_HD || track.streamUrl.startsWith("catalog://"))) {
+            val resolvedPair = coroutineScope {
+                val saavnDirectJob = async {
+                    if (attemptStage == 0) {
+                        withTimeoutOrNull(4_200L) {
+                            resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = false)
+                        }
+                    } else null
+                }
+                val ytLookupJob = async {
+                    withTimeoutOrNull(4_500L) {
+                        lookupBestYouTubeVideoId(track)
+                    }.orEmpty()
+                }
+
+                val saavnHit = saavnDirectJob.await()
+                if (saavnHit != null) {
+                    ytLookupJob.cancel()
+                    return@coroutineScope Pair(saavnHit, "")
+                }
+                Pair(null, ytLookupJob.await())
+            }
+            if (resolvedPair.first != null) {
+                Log.i(BYPASS_TAG, "Catalog fast-resolved '${track.title}' via direct 320kbps studio match")
+                return resolvedPair.first!!
+            }
+            if (resolvedPair.second.isNotBlank()) {
+                videoId = resolvedPair.second
+                catalogVideoIdCache[track.id] = videoId
+            }
+        }
 
         // 4. Parallel Fast-Path for YouTube Music / Video-ID tracks:
-        //    Race InnerTube (verified via quick HTTP Range probe) AND Official JioSaavn full-length match!
+        //    Race Native InnerTube (verified full-length + reachable) AND Official JioSaavn full-length match!
         if (attemptStage == 0 && videoId.isNotBlank()) {
             val parallelHit = coroutineScope {
                 val innerTubeJob = async {
-                    withTimeoutOrNull(3_800L) {
+                    withTimeoutOrNull(4_200L) {
                         val candidate = runCatching {
                             YouTubeMusicInnerTubeClient.resolveAudioStream(
                                 videoId = videoId,
                                 audioQuality = audioQuality,
                                 audioFormat = audioFormat,
-                                preferHls = false
+                                preferHls = false,
+                                expectedDurationSeconds = track.durationSeconds
                             )
                         }.getOrNull()
-                        if (candidate != null && isStreamReachable(candidate.url, candidate.requestHeaders)) {
+                        if (candidate != null && isStreamPlayableAndFullLength(candidate, track.durationSeconds)) {
                             candidate
                         } else {
-                            null
+                            // Immediately try segmented iOS HLS if progressive was truncated (~1:31) or 403
+                            val hlsFallback = runCatching {
+                                YouTubeMusicInnerTubeClient.resolveAudioStream(
+                                    videoId = videoId,
+                                    audioQuality = audioQuality,
+                                    audioFormat = audioFormat,
+                                    preferHls = true,
+                                    expectedDurationSeconds = track.durationSeconds
+                                )
+                            }.getOrNull()
+                            if (hlsFallback != null && isStreamPlayableAndFullLength(hlsFallback, track.durationSeconds)) {
+                                hlsFallback
+                            } else {
+                                null
+                            }
                         }
                     }
                 }
@@ -167,7 +218,8 @@ object BotBypassAudioResolver {
             }
         }
 
-        // 5. Stage 1 recovery or non-matched track: try HLS / NewPipeExtractor (with quick reachability verify)
+        // 5. Stage 1 recovery (e.g. if a progressive stream cut off or reported 1:31):
+        //    Prioritize segmented YouTube HLS first (immune to 1:31 progressive cutoff), then NewPipeExtractor!
         if (attemptStage <= 1 && videoId.isNotBlank()) {
             if (attemptStage == 1) {
                 val hlsHit = runCatching {
@@ -175,20 +227,21 @@ object BotBypassAudioResolver {
                         videoId = videoId,
                         audioQuality = audioQuality,
                         audioFormat = audioFormat,
-                        preferHls = true
+                        preferHls = true,
+                        expectedDurationSeconds = track.durationSeconds
                     )
                 }.getOrNull()
-                if (hlsHit != null && isStreamReachable(hlsHit.url, hlsHit.requestHeaders)) {
+                if (hlsHit != null && isStreamPlayableAndFullLength(hlsHit, track.durationSeconds)) {
                     return hlsHit
                 }
             }
 
-            val newPipeHit = withTimeoutOrNull(4_000L) {
+            val newPipeHit = withTimeoutOrNull(4_200L) {
                 runCatching {
                     LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
                 }.getOrNull()
             }
-            if (newPipeHit != null && isStreamReachable(newPipeHit.url, newPipeHit.requestHeaders)) {
+            if (newPipeHit != null && isStreamPlayableAndFullLength(newPipeHit, track.durationSeconds)) {
                 return newPipeHit
             }
         }
@@ -222,17 +275,42 @@ object BotBypassAudioResolver {
 
     /**
      * Quick 1-packet HTTP Range probe verifying a resolved stream URL actually returns audio
-     * (200 or 206) instead of an instant HTTP 403 bot rejection.
+     * (200/206) AND isn't a truncated ~1:31 preview payload when a full song is expected.
      */
-    private fun isStreamReachable(url: String, headers: Map<String, String>): Boolean {
+    private fun isStreamPlayableAndFullLength(
+        stream: ResolvedAudioStream,
+        expectedDurationSeconds: Int
+    ): Boolean {
+        val url = stream.url
         if (!url.startsWith("http")) return false
+        if (YouTubeMusicInnerTubeClient.isStreamDurationTruncated(stream.durationMs, expectedDurationSeconds)) {
+            return false
+        }
+        val isHls = url.contains(".m3u8", ignoreCase = true) || stream.audioCodecLabel.equals("HLS", ignoreCase = true)
         return runCatching {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("Range", "bytes=0-127")
-            headers.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
+            val reqBuilder = Request.Builder().url(url)
+            if (!isHls) {
+                reqBuilder.header("Range", "bytes=0-127")
+            }
+            stream.requestHeaders.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
             NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                resp.code in 200..299 || resp.code == 302 || resp.code == 301
+                if (resp.code !in 200..299 && resp.code != 302 && resp.code != 301) return@use false
+
+                // For non-HLS streams, inspect Content-Range total size to catch hidden ~1:31 truncated files
+                if (!isHls && expectedDurationSeconds >= 130 && stream.bitrateKbps >= 32) {
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val totalBytes = contentRange.substringAfter("/", "").toLongOrNull()
+                        ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { resp.code == 200 }
+                        ?: 0L
+                    if (totalBytes > 0L) {
+                        val estSeconds = (totalBytes * 8L) / (stream.bitrateKbps.toLong() * 1000L)
+                        if (estSeconds in 1L..105L && estSeconds < (expectedDurationSeconds * 65L / 100L)) {
+                            Log.w(BYPASS_TAG, "Rejected truncated stream (~${estSeconds}s vs expected ${expectedDurationSeconds}s)")
+                            return@use false
+                        }
+                    }
+                }
+                true
             }
         }.getOrDefault(false)
     }
@@ -258,6 +336,14 @@ object BotBypassAudioResolver {
                 append(track.genre)
             }
         }.trim()
+
+        // Clean studio radio for Deezer/Apple Music catalog tracks
+        if (track.source == TrackSource.CATALOG_HD && track.artistId.startsWith("dz_artist_")) {
+            val dzRelated = runCatching {
+                MusicCatalogSearchClient.fetchDeezerRelatedTracks(track.artistId, track.title)
+            }.getOrDefault(emptyList()).filter { it.id != track.id }
+            if (dzRelated.size >= 4) return dzRelated.take(15)
+        }
 
         if (query.isNotBlank()) {
             val saavnHits = runCatching {
@@ -286,11 +372,55 @@ object BotBypassAudioResolver {
         return emptyList()
     }
 
+    private fun lookupBestYouTubeVideoId(track: Track): String {
+        val cleanTitle = cleanMusicTitle(track.title)
+        val cleanArtist = cleanArtistName(track.artistName)
+            .split(",", "&", " feat", " ft.")
+            .firstOrNull()
+            .orEmpty()
+            .trim()
+        val query = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" ")
+        if (query.isBlank()) return ""
+
+        val candidates = runCatching {
+            YouTubeMusicInnerTubeClient.searchTracks(query, requireFullLength = true)
+        }.getOrDefault(emptyList()).ifEmpty {
+            runCatching { YouTubeMusicInnerTubeClient.searchPopularTracks(query) }.getOrDefault(emptyList())
+        }
+        if (candidates.isEmpty()) return ""
+
+        val targetTitle = cleanTitle.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        val targetArtist = cleanArtist.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+
+        val best = candidates.maxByOrNull { c ->
+            val cTitle = cleanMusicTitle(c.title).lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            val cArtist = cleanArtistName(c.artistName).lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+            var s = 0
+            if (cTitle == targetTitle) s += 120
+            else if (cTitle.contains(targetTitle) || targetTitle.contains(cTitle)) s += 70
+            if (targetArtist.isNotBlank() && (cArtist.contains(targetArtist) || targetArtist.contains(cArtist))) s += 80
+            if (track.durationSeconds > 0 && c.durationSeconds > 0) {
+                val diff = abs(track.durationSeconds - c.durationSeconds)
+                s += when {
+                    diff <= 8 -> 60
+                    diff <= 20 -> 30
+                    diff > 90 -> -50
+                    else -> 0
+                }
+            }
+            if (c.playCount >= 1_000_000L) s += 35
+            s
+        } ?: candidates.first()
+
+        return extractVideoId(best)
+    }
+
     fun extractVideoId(track: Track): String {
         val raw = when {
             track.streamUrl.startsWith("yt://") -> track.streamUrl.removePrefix("yt://")
             track.streamUrl.startsWith("piped://") -> track.streamUrl.removePrefix("piped://")
-            track.id.length == 11 && !track.id.contains("/") && !track.id.startsWith("sv_") -> track.id
+            track.id.length == 11 && !track.id.contains("/") && !track.id.startsWith("sv_") &&
+                !track.id.startsWith("dz_") && !track.id.startsWith("it_") -> track.id
             else -> ""
         }
         return raw.substringBefore("?").substringBefore("&").trim()
@@ -544,39 +674,52 @@ object BotBypassAudioResolver {
 
         val minSaavnScore = if (allowRelaxed) 0.14 else 0.25
         val minAudiusScore = if (allowRelaxed) 0.16 else 0.30
+        val expectedDur = track.durationSeconds
 
         // 1. Clean core title + artist on JioSaavn (highest precision for YouTube titles with suffixes/remixes)
-        tryJioSaavnFullMatch(coreQuery, coreTitle, cleanArtist, audioQuality, minSaavnScore)?.let { return it }
+        tryJioSaavnFullMatch(coreQuery, coreTitle, cleanArtist, audioQuality, minSaavnScore, expectedDur)?.let { return it }
 
         // 2. Full cleaned title + artist on JioSaavn (if different from coreQuery)
         if (!fullQuery.equals(coreQuery, ignoreCase = true)) {
-            tryJioSaavnFullMatch(fullQuery, coreTitle, cleanArtist, audioQuality, minSaavnScore)?.let { return it }
+            tryJioSaavnFullMatch(fullQuery, coreTitle, cleanArtist, audioQuality, minSaavnScore, expectedDur)?.let { return it }
         }
 
         // 3. Core title alone on JioSaavn (handles artist spelling mismatches like K'NAAN vs Knaan)
         if (coreTitle.isNotBlank() && !coreTitle.equals(coreQuery, ignoreCase = true)) {
-            tryJioSaavnFullMatch(coreTitle, coreTitle, cleanArtist, audioQuality, minSaavnScore)?.let { return it }
+            tryJioSaavnFullMatch(coreTitle, coreTitle, cleanArtist, audioQuality, minSaavnScore, expectedDur)?.let { return it }
         }
 
         // 4. Audius Open Network match (handles indie, EDM, remixes, mashups)
-        tryAudiusFullMatch(coreQuery, coreTitle, cleanArtist, audiusApi, minAudiusScore)?.let { return it }
+        tryAudiusFullMatch(coreQuery, coreTitle, cleanArtist, audiusApi, minAudiusScore, expectedDur)?.let { return it }
         if (coreTitle.isNotBlank() && !coreTitle.equals(coreQuery, ignoreCase = true)) {
-            tryAudiusFullMatch(coreTitle, coreTitle, cleanArtist, audiusApi, minAudiusScore)?.let { return it }
+            tryAudiusFullMatch(coreTitle, coreTitle, cleanArtist, audiusApi, minAudiusScore, expectedDur)?.let { return it }
         }
 
         if (allowRelaxed) {
             val shortQuery = tokenize(coreTitle).take(3).joinToString(" ")
             if (shortQuery.length >= 3) {
-                tryJioSaavnFullMatch(shortQuery, coreTitle, cleanArtist, audioQuality, 0.05)?.let { return it }
-                tryAudiusFullMatch(shortQuery, coreTitle, cleanArtist, audiusApi, 0.05)?.let { return it }
+                tryJioSaavnFullMatch(shortQuery, coreTitle, cleanArtist, audioQuality, 0.05, expectedDur)?.let { return it }
+                tryAudiusFullMatch(shortQuery, coreTitle, cleanArtist, audiusApi, 0.05, expectedDur)?.let { return it }
             }
             if (hasUsableArtist) {
-                tryJioSaavnFullMatch(cleanArtist, coreTitle, cleanArtist, audioQuality, 0.05)?.let { return it }
-                tryAudiusFullMatch(cleanArtist, coreTitle, cleanArtist, audiusApi, 0.05)?.let { return it }
+                tryJioSaavnFullMatch(cleanArtist, coreTitle, cleanArtist, audioQuality, 0.05, expectedDur)?.let { return it }
+                tryAudiusFullMatch(cleanArtist, coreTitle, cleanArtist, audiusApi, 0.05, expectedDur)?.let { return it }
             }
         }
 
         return null
+    }
+
+    private fun isCandidateDurationAcceptable(candidateDurationSec: Int, expectedDurationSec: Int): Boolean {
+        if (candidateDurationSec <= 0) return true
+        if (expectedDurationSec >= 130) {
+            // Never allow a 1:31 teaser/reprise/short clip to match a full-length song!
+            if (candidateDurationSec < MIN_FULL_LENGTH_SECONDS) return false
+            if (candidateDurationSec < (expectedDurationSec * 68 / 100)) return false
+        } else if (expectedDurationSec == 0) {
+            if (candidateDurationSec < MIN_FULL_LENGTH_SECONDS) return false
+        }
+        return true
     }
 
     private fun tryJioSaavnFullMatch(
@@ -584,7 +727,8 @@ object BotBypassAudioResolver {
         wantTitle: String,
         wantArtist: String,
         audioQuality: AudioQualityPreference,
-        minScore: Double
+        minScore: Double,
+        expectedDurationSec: Int = 0
     ): ResolvedAudioStream? {
         val sanitizedQuery = query.replace(Regex("""[®™©•|]"""), " ").replace(Regex("""\s+"""), " ").trim()
         if (sanitizedQuery.isBlank()) return null
@@ -593,10 +737,21 @@ object BotBypassAudioResolver {
         }.getOrDefault(emptyList())
         if (hits.isEmpty()) return null
 
-        val fullHits = hits.filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_FULL_LENGTH_SECONDS }
-            .ifEmpty { hits }
-        val best = fullHits.maxByOrNull { matchScore(wantTitle, wantArtist, it.title, it.artistName) }
-            ?: return null
+        val validFullHits = hits.filter { candidate ->
+            !candidate.streamUrl.contains("preview", ignoreCase = true) &&
+                !candidate.streamUrl.contains("_p.mp4", ignoreCase = true) &&
+                isCandidateDurationAcceptable(candidate.durationSeconds, expectedDurationSec)
+        }
+        if (validFullHits.isEmpty()) return null
+
+        val best = validFullHits.maxByOrNull { candidate ->
+            var s = matchScore(wantTitle, wantArtist, candidate.title, candidate.artistName)
+            if (expectedDurationSec > 0 && candidate.durationSeconds > 0) {
+                val diff = abs(candidate.durationSeconds - expectedDurationSec)
+                if (diff <= 15) s += 0.16 else if (diff <= 30) s += 0.08
+            }
+            s
+        } ?: return null
         val score = matchScore(wantTitle, wantArtist, best.title, best.artistName)
         if (score < minScore) return null
 
@@ -616,7 +771,8 @@ object BotBypassAudioResolver {
         wantTitle: String,
         wantArtist: String,
         audiusApi: AudiusApiService,
-        minScore: Double
+        minScore: Double,
+        expectedDurationSec: Int = 0
     ): ResolvedAudioStream? {
         val sanitizedQuery = query.replace(Regex("""[®™©•|]"""), " ").replace(Regex("""\s+"""), " ").trim()
         if (sanitizedQuery.isBlank()) return null
@@ -625,8 +781,14 @@ object BotBypassAudioResolver {
             val hits = audiusApi.searchTracks("$host/v1/tracks/search", query = sanitizedQuery, limit = 10)
                 .data.orEmpty()
                 .mapNotNull { it.toDomain(host) }
-                .filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_FULL_LENGTH_SECONDS }
-            val best = hits.maxByOrNull { matchScore(wantTitle, wantArtist, it.title, it.artistName) }
+                .filter { isCandidateDurationAcceptable(it.durationSeconds, expectedDurationSec) }
+            val best = hits.maxByOrNull { candidate ->
+                var s = matchScore(wantTitle, wantArtist, candidate.title, candidate.artistName)
+                if (expectedDurationSec > 0 && candidate.durationSeconds > 0 && abs(candidate.durationSeconds - expectedDurationSec) <= 20) {
+                    s += 0.14
+                }
+                s
+            }
             val score = best?.let { matchScore(wantTitle, wantArtist, it.title, it.artistName) } ?: 0.0
             if (best != null && score >= minScore) {
                 ResolvedAudioStream(

@@ -26,6 +26,7 @@ import com.example.data.remote.AudiusDiscoveryHost
 import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.LibreTubeAuxiliaryApi
 import com.example.data.remote.LibreTubeLocalExtractor
+import com.example.data.remote.MusicCatalogSearchClient
 import com.example.data.remote.PipedApiService
 import com.example.data.remote.SaavnApiClient
 import com.example.data.remote.YouTubeMusicInnerTubeClient
@@ -106,20 +107,57 @@ class MusicRepository(
         }
     }
 
-    // --- Live YouTube Autocomplete Suggestions (with instant cache) ---
-    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+    private val ytmContinuationTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    // --- Live Personalized Suggestions (YouTube Music Primary + 1-2 Studio Extras) ---
+    suspend fun fetchSearchSuggestions(
+        query: String,
+        tasteProfile: SearchTasteProfile = SearchTasteProfile()
+    ): List<SearchSuggestionItem> = withContext(Dispatchers.IO) {
         val key = query.trim().lowercase()
         if (key.length < 2) return@withContext emptyList()
-        AppCacheManager.getSuggestions(key)?.let { return@withContext it }
-        val fetched = withTimeoutOrNull(2_500L) {
-            YouTubeMusicInnerTubeClient.fetchSearchSuggestions(query)
-        }.orEmpty()
-        if (fetched.isNotEmpty()) AppCacheManager.putSuggestions(key, fetched)
-        fetched
+
+        val localItems = SearchPersonalizer.buildInstantLocalSuggestions(query, tasteProfile)
+        val cachedRemote = AppCacheManager.getSuggestions(key)
+        val remoteStrings = if (cachedRemote != null) {
+            cachedRemote
+        } else {
+            val fetched = coroutineScope {
+                val ytJob = async {
+                    withTimeoutOrNull(2_200L) {
+                        runCatching { YouTubeMusicInnerTubeClient.fetchSearchSuggestions(query) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val catalogJob = async {
+                    withTimeoutOrNull(2_000L) {
+                        runCatching { MusicCatalogSearchClient.fetchFastCatalogSuggestions(query) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val yt = ytJob.await()
+                val cat = catalogJob.await()
+                val merged = LinkedHashSet<String>()
+                // YouTube Music primary suggestions first, then up to 2 extras from studio catalog
+                yt.take(7).forEach { merged.add(it) }
+                var extrasAdded = 0
+                for (c in cat) {
+                    if (merged.size >= 9 || extrasAdded >= 2) break
+                    if (merged.add(c)) extrasAdded++
+                }
+                merged.toList()
+            }
+            if (fetched.isNotEmpty()) AppCacheManager.putSuggestions(key, fetched)
+            fetched
+        }
+        SearchPersonalizer.mergeSuggestions(
+            query = query,
+            localItems = localItems,
+            remoteStrings = remoteStrings,
+            profile = tasteProfile
+        )
     }
 
     // =========================================================================
-    // YouTube-First Music Fetching + Personalized History Recommendations
+    // Studio Discovery + Personalized History Recommendations
     // =========================================================================
     suspend fun fetchHistoryRecommendations(
         history: List<Track>,
@@ -140,13 +178,21 @@ class MusicRepository(
                 async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
                         val videoId = BotBypassAudioResolver.extractVideoId(seed)
-                        if (videoId.isNotBlank()) {
-                            runCatching { YouTubeMusicInnerTubeClient.fetchRelatedTracks(videoId) }.getOrDefault(emptyList())
-                        } else {
-                            val artistQuery = BotBypassAudioResolver.cleanArtistName(seed.artistName)
-                                .ifBlank { seed.title }
-                            runCatching { YouTubeMusicInnerTubeClient.searchPopularTracks("$artistQuery popular songs") }
-                                .getOrDefault(emptyList())
+                        when {
+                            seed.source == TrackSource.CATALOG_HD && seed.artistId.startsWith("dz_artist_") -> {
+                                runCatching {
+                                    MusicCatalogSearchClient.fetchDeezerRelatedTracks(seed.artistId, seed.title)
+                                }.getOrDefault(emptyList())
+                            }
+                            videoId.isNotBlank() -> {
+                                runCatching { YouTubeMusicInnerTubeClient.fetchRelatedTracks(videoId) }.getOrDefault(emptyList())
+                            }
+                            else -> {
+                                val artistQuery = BotBypassAudioResolver.cleanArtistName(seed.artistName)
+                                    .ifBlank { seed.title }
+                                runCatching { MusicCatalogSearchClient.searchDeezerTracks(artistQuery, page = 1, limit = 12) }
+                                    .getOrDefault(emptyList())
+                            }
                         }
                     }.orEmpty()
                 }
@@ -287,195 +333,243 @@ class MusicRepository(
     }
 
     // =========================================================================
-    // YouTube-Identical Search Engine (Cached + Popular-First + Pagination)
+    // Personalized Relevance-First Search:
+    //   PRIMARY = YouTube Music (InnerTube Songs + Continuation Pagination)
+    //   EXTRAS  = Deezer / iTunes / Saavn ONLY for the last 1 to 2 unique songs!
     // =========================================================================
     suspend fun searchTracks(
         query: String,
         sourceMode: StreamSourceMode,
-        pipedBaseUrl: String
-    ): Result<List<Track>> = searchTracksPage(query = query, page = 1)
+        pipedBaseUrl: String,
+        tasteProfile: SearchTasteProfile = SearchTasteProfile()
+    ): Result<List<Track>> = searchTracksPage(
+        query = query,
+        page = 1,
+        tasteProfile = tasteProfile
+    ).map { it.tracks }
 
     suspend fun searchTracksPage(
         query: String,
-        page: Int = 1
-    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        page: Int = 1,
+        tasteProfile: SearchTasteProfile = SearchTasteProfile()
+    ): Result<RankedSearchResult> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanQuery = query.trim()
-            if (cleanQuery.isBlank()) return@runCatching emptyList()
+            if (cleanQuery.isBlank()) return@runCatching RankedSearchResult(emptyList(), emptySet())
 
-            val cacheKey = "search|${cleanQuery.lowercase()}|p$page"
-            AppCacheManager.getSearchTracks(cacheKey)?.let { return@runCatching it }
+            val normQueryKey = cleanQuery.lowercase()
+            val ytmCacheKey = "ytm_primary_v3|$normQueryKey|p$page"
+            val bonusCacheKey = "bonus_other_v3|$normQueryKey|p$page"
 
-            val ranked = if (page <= 1) {
-                coroutineScope {
-                    // Primary spine: YouTube Music Popular Top Search + YouTube Native Search + YTM Songs
-                    val ytmTopJob = async {
-                        withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                            runCatching { YouTubeMusicInnerTubeClient.searchPopularTracks(cleanQuery) }.getOrDefault(emptyList())
-                        }.orEmpty()
-                    }
-                    val ytNativeJob = async {
-                        withTimeoutOrNull(5_500L) {
-                            runCatching { LibreTubeLocalExtractor.searchTracks(cleanQuery) }.getOrDefault(emptyList())
-                        }.orEmpty()
-                    }
-                    val ytmSongsJob = async {
-                        withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                            runCatching { YouTubeMusicInnerTubeClient.searchTracks(cleanQuery) }.getOrDefault(emptyList())
-                        }.orEmpty()
-                    }
-                    val saavnJob = async {
-                        withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                            runCatching { SaavnApiClient.searchTracks(cleanQuery, page = 1, count = 15) }.getOrDefault(emptyList())
-                        }.orEmpty()
-                    }
+            val cachedYtm = AppCacheManager.getSearchTracks(ytmCacheKey)
+            val cachedBonus = AppCacheManager.getSearchTracks(bonusCacheKey)
 
-                    val ytmTop = ytmTopJob.await()
-                    val ytNative = ytNativeJob.await()
-                    val ytmSongs = ytmSongsJob.await()
-                    val saavn = saavnJob.await()
-
-                    val nativeRankById = HashMap<String, Int>(ytmTop.size + ytNative.size + ytmSongs.size + saavn.size)
-                    val topPopularIds = HashSet<String>(ytmTop.size + ytNative.size)
-                    ytmTop.forEachIndexed { idx, t ->
-                        topPopularIds.add(t.id)
-                        nativeRankById[t.id] = idx
-                    }
-                    ytNative.take(12).forEachIndexed { idx, t ->
-                        topPopularIds.add(t.id)
-                        nativeRankById.putIfAbsent(t.id, idx + 1)
-                    }
-                    ytmSongs.forEachIndexed { idx, t ->
-                        nativeRankById.putIfAbsent(t.id, idx + 3)
-                    }
-                    saavn.forEachIndexed { idx, t ->
-                        nativeRankById.putIfAbsent(t.id, idx + 1)
-                    }
-
-                    val anchorArtistKey = detectAnchorArtistKey(cleanQuery, ytmTop.ifEmpty { ytNative }, saavn)
-
-                    val combined = ytmTop + ytNative + saavn + ytmSongs
-                    val deduped = dedupeTracks(combined)
-                    rankTracksByRelevance(
-                        tracks = deduped,
-                        query = cleanQuery,
-                        strictFilter = false,
-                        nativeRankById = nativeRankById,
-                        topPopularIds = topPopularIds,
-                        anchorArtistKey = anchorArtistKey
-                    )
-                }
+            val (ytmPool, otherPool) = if (cachedYtm != null) {
+                cachedYtm to cachedBonus.orEmpty()
             } else {
-                coroutineScope {
-                    val saavnNextJob = async {
+                val fetchedPair = coroutineScope {
+                    val ytmJob = async {
                         withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                            runCatching {
-                                SaavnApiClient.searchTracks(cleanQuery, page = page, count = 15)
-                            }.getOrDefault(emptyList())
+                            if (page <= 1) {
+                                val songsRes = runCatching {
+                                    YouTubeMusicInnerTubeClient.searchTracksPage(
+                                        query = cleanQuery,
+                                        requireFullLength = false,
+                                        continuationToken = null
+                                    )
+                                }.getOrNull()
+                                songsRes?.nextContinuationToken?.let { token ->
+                                    ytmContinuationTokens["$normQueryKey|p2"] = token
+                                }
+                                val songs = songsRes?.tracks.orEmpty()
+                                // Also fetch top card hit from unfiltered YTM only if it is a full-length song
+                                val topExtra = if (songs.size < 10) {
+                                    runCatching { YouTubeMusicInnerTubeClient.searchPopularTracks(cleanQuery) }
+                                        .getOrDefault(emptyList())
+                                } else emptyList()
+                                dedupeTracks(songs + topExtra)
+                            } else {
+                                val token = ytmContinuationTokens["$normQueryKey|p$page"]
+                                val nextRes = if (!token.isNullOrBlank()) {
+                                    runCatching {
+                                        YouTubeMusicInnerTubeClient.searchTracksPage(
+                                            query = cleanQuery,
+                                            requireFullLength = false,
+                                            continuationToken = token
+                                        )
+                                    }.getOrNull()
+                                } else {
+                                    val expandedQuery = when (page) {
+                                        2 -> "$cleanQuery official audio"
+                                        3 -> "$cleanQuery full song"
+                                        else -> "$cleanQuery music"
+                                    }
+                                    runCatching {
+                                        YouTubeMusicInnerTubeClient.searchTracksPage(
+                                            query = expandedQuery,
+                                            requireFullLength = true,
+                                            continuationToken = null
+                                        )
+                                    }.getOrNull()
+                                }
+                                nextRes?.nextContinuationToken?.let { nextTok ->
+                                    ytmContinuationTokens["$normQueryKey|p${page + 1}"] = nextTok
+                                }
+                                dedupeTracks(nextRes?.tracks.orEmpty())
+                            }
                         }.orEmpty()
                     }
-                    val ytmRelatedJob = async {
-                        if (page == 2) {
-                            withTimeoutOrNull(5_500L) {
-                                runCatching {
-                                    YouTubeMusicInnerTubeClient.searchPopularTracks("$cleanQuery songs")
-                                }.getOrDefault(emptyList())
-                            }.orEmpty()
-                        } else emptyList()
-                    }
-                    val saavnNext = saavnNextJob.await()
-                    val ytmExtra = ytmRelatedJob.await()
-                    val nativeRankById = HashMap<String, Int>(saavnNext.size + ytmExtra.size)
-                    ytmExtra.forEachIndexed { idx, t -> nativeRankById[t.id] = idx }
-                    saavnNext.forEachIndexed { idx, t -> nativeRankById.putIfAbsent(t.id, idx + 2) }
 
-                    val combined = ytmExtra + saavnNext
-                    val deduped = dedupeTracks(combined)
-                    rankTracksByRelevance(
-                        tracks = deduped,
-                        query = cleanQuery,
-                        strictFilter = false,
-                        nativeRankById = nativeRankById
-                    )
+                    // Other APIs (Deezer + Apple Music/iTunes) fetched lightly ONLY to supply 1-2 extra songs at the end
+                    val otherJob = async {
+                        withTimeoutOrNull(5_000L) {
+                            val dz = runCatching {
+                                MusicCatalogSearchClient.searchDeezerTracks(cleanQuery, page = page, limit = 8)
+                            }.getOrDefault(emptyList())
+                            val itunes = if (page == 1) {
+                                runCatching {
+                                    MusicCatalogSearchClient.searchItunesTracks(cleanQuery, limit = 6, country = "IN")
+                                }.getOrDefault(emptyList())
+                            } else emptyList()
+                            dedupeTracks(dz + itunes)
+                                .filter { it.durationSeconds == 0 || it.durationSeconds >= 105 }
+                        }.orEmpty()
+                    }
+
+                    ytmJob.await() to otherJob.await()
                 }
+                if (fetchedPair.first.isNotEmpty()) AppCacheManager.putSearchTracks(ytmCacheKey, fetchedPair.first)
+                if (fetchedPair.second.isNotEmpty()) AppCacheManager.putSearchTracks(bonusCacheKey, fetchedPair.second)
+                fetchedPair
             }
 
-            if (ranked.isNotEmpty()) AppCacheManager.putSearchTracks(cacheKey, ranked)
-            ranked
+            // Merge matching personal library tracks on Page 1 so liked/played/downloaded songs surface cleanly
+            val personalMatches = if (page <= 1) {
+                SearchPersonalizer.matchingPersonalTracks(cleanQuery, tasteProfile)
+            } else emptyList()
+
+            val primaryCandidates = dedupeTracks(ytmPool + personalMatches)
+            val ytmNativeRank = HashMap<String, Int>(ytmPool.size)
+            ytmPool.forEachIndexed { idx, t -> ytmNativeRank.putIfAbsent(t.id, idx) }
+
+            val rankedPrimary = SearchPersonalizer.rankTracks(
+                tracks = primaryCandidates,
+                query = cleanQuery,
+                tasteProfile = tasteProfile,
+                nativeRankById = ytmNativeRank
+            )
+
+            // Pick ONLY 1 to 2 unique bonus songs from the other APIs (not already in YouTube Music results)
+            val primaryKeys = rankedPrimary.tracks.map {
+                SearchPersonalizer.normalizeTrackKey(it.title, it.artistName)
+            }.toSet()
+            val primaryIds = rankedPrimary.tracks.map { it.id }.toSet()
+
+            val uniqueOther = otherPool.filter { candidate ->
+                candidate.id !in primaryIds &&
+                    SearchPersonalizer.normalizeTrackKey(candidate.title, candidate.artistName) !in primaryKeys
+            }
+            val rankedOther = SearchPersonalizer.rankTracks(
+                tracks = uniqueOther,
+                query = cleanQuery,
+                tasteProfile = tasteProfile
+            )
+
+            // If YouTube Music succeeded, use YouTube Music for primary results and ONLY 1-2 bonus tracks at the end!
+            // (If YouTube Music returned empty on a blocked network, gracefully fall back to the other catalog.)
+            if (rankedPrimary.tracks.isEmpty()) {
+                return@runCatching rankedOther
+            }
+
+            val bonusCount = if (rankedPrimary.tracks.size >= 4) 2 else 1
+            val bonusOneToTwo = rankedOther.tracks.take(bonusCount)
+            val bonusIds = bonusOneToTwo.map { it.id }.toSet()
+
+            // Place the 1-2 extra songs at the end of the initial 10-track batch (positions 9-10)
+            // so YouTube Music dominates positions 1-8 and other APIs fill ONLY the last 1-2 slots!
+            val finalOrderedTracks = if (page <= 1 && rankedPrimary.tracks.size > 8 && bonusOneToTwo.isNotEmpty()) {
+                val headPrimary = rankedPrimary.tracks.take(10 - bonusOneToTwo.size)
+                val tailPrimary = rankedPrimary.tracks.drop(10 - bonusOneToTwo.size)
+                headPrimary + bonusOneToTwo + tailPrimary
+            } else {
+                rankedPrimary.tracks + bonusOneToTwo
+            }
+
+            val combinedPersonalizedIds = rankedPrimary.personalizedTrackIds +
+                rankedOther.personalizedTrackIds.filter { it in bonusIds }
+
+            RankedSearchResult(
+                tracks = finalOrderedTracks,
+                personalizedTrackIds = combinedPersonalizedIds
+            )
         }
     }
 
     suspend fun searchArtists(
         query: String,
         sourceMode: StreamSourceMode,
-        pipedBaseUrl: String
+        pipedBaseUrl: String,
+        tasteProfile: SearchTasteProfile = SearchTasteProfile()
     ): Result<List<Artist>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanQuery = query.trim()
             if (cleanQuery.isBlank()) return@runCatching emptyList()
 
-            coroutineScope {
+            val cacheKey = "ytm_artists_v3|${cleanQuery.lowercase()}"
+            val pool = AppCacheManager.getSearchArtists(cacheKey) ?: coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
                         runCatching { YouTubeMusicInnerTubeClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
-                val saavnJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { SaavnApiClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
-                    }.orEmpty()
-                }
-                val audiusJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching {
-                            val host = audiusHost()
-                            audiusApi.searchUsers("$host/v1/users/search", query = cleanQuery, limit = 12)
-                                .data.orEmpty().mapNotNull { it.toDomain() }
-                        }.getOrDefault(emptyList())
+                val deezerJob = async {
+                    withTimeoutOrNull(5_000L) {
+                        runCatching { MusicCatalogSearchClient.searchDeezerArtists(cleanQuery, limit = 4) }
+                            .getOrDefault(emptyList())
                     }.orEmpty()
                 }
 
-                val combined = ytmJob.await() + saavnJob.await() + audiusJob.await()
-                val deduped = dedupeArtists(combined)
-                rankArtistsByRelevance(deduped, cleanQuery).take(24)
+                val ytmArtists = ytmJob.await()
+                val extraArtists = deezerJob.await().take(2)
+                val deduped = dedupeArtists(ytmArtists + extraArtists)
+                if (deduped.isNotEmpty()) AppCacheManager.putSearchArtists(cacheKey, deduped)
+                deduped
             }
+            SearchPersonalizer.rankArtists(pool, cleanQuery, tasteProfile).take(24)
         }
     }
 
     suspend fun searchPlaylists(
         query: String,
         sourceMode: StreamSourceMode,
-        pipedBaseUrl: String
+        pipedBaseUrl: String,
+        tasteProfile: SearchTasteProfile = SearchTasteProfile()
     ): Result<List<RemotePlaylist>> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanQuery = query.trim()
             if (cleanQuery.isBlank()) return@runCatching emptyList()
 
-            coroutineScope {
+            val cacheKey = "ytm_playlists_v3|${cleanQuery.lowercase()}"
+            val pool = AppCacheManager.getSearchPlaylists(cacheKey) ?: coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
                         runCatching { YouTubeMusicInnerTubeClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
-                val saavnJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { SaavnApiClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
-                    }.orEmpty()
-                }
-                val audiusJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching {
-                            val host = audiusHost()
-                            audiusApi.searchPlaylists("$host/v1/playlists/search", query = cleanQuery, limit = 12)
-                                .data.orEmpty().mapNotNull { it.toDomain() }
-                        }.getOrDefault(emptyList())
+                val deezerJob = async {
+                    withTimeoutOrNull(5_000L) {
+                        runCatching { MusicCatalogSearchClient.searchDeezerPlaylistsAndAlbums(cleanQuery, limit = 4) }
+                            .getOrDefault(emptyList())
                     }.orEmpty()
                 }
 
-                val combined = ytmJob.await() + saavnJob.await() + audiusJob.await()
-                val deduped = dedupePlaylists(combined)
-                rankPlaylistsByRelevance(deduped, cleanQuery).take(24)
+                val ytmPl = ytmJob.await()
+                val extraPl = deezerJob.await().take(2)
+                val deduped = dedupePlaylists(ytmPl + extraPl)
+                if (deduped.isNotEmpty()) AppCacheManager.putSearchPlaylists(cacheKey, deduped)
+                deduped
             }
+            SearchPersonalizer.rankPlaylists(pool, cleanQuery, tasteProfile).take(24)
         }
     }
 
@@ -511,7 +605,29 @@ class MusicRepository(
             } else {
                 val mergedPlays = maxOf(existing.playCount, t.playCount)
                 val winner = if (trackQualityScore(t) > trackQualityScore(existing)) t else existing
-                byKey[key] = if (winner.playCount < mergedPlays) winner.copy(playCount = mergedPlays) else winner
+                val loser = if (winner === t) existing else t
+                // If loser has a direct verified 320kbps Saavn stream URL and winner is catalog://,
+                // attach the direct streamUrl for instant <100ms playback while keeping studio metadata!
+                val bestStreamUrl = when {
+                    winner.streamUrl.startsWith("https://") -> winner.streamUrl
+                    loser.streamUrl.startsWith("https://") && loser.source == TrackSource.SAAVN_HD -> loser.streamUrl
+                    else -> winner.streamUrl
+                }
+                val bestArtwork = when {
+                    !winner.artworkUrl.isNullOrBlank() -> winner.artworkUrl
+                    else -> loser.artworkUrl
+                }
+                val bestArtistName = if (winner.artistName.length < loser.artistName.length && loser.artistName.length <= 45) {
+                    loser.artistName
+                } else {
+                    winner.artistName
+                }
+                byKey[key] = winner.copy(
+                    playCount = mergedPlays,
+                    streamUrl = bestStreamUrl,
+                    artworkUrl = bestArtwork,
+                    artistName = bestArtistName
+                )
             }
         }
         return byKey.values.toList()
@@ -520,16 +636,19 @@ class MusicRepository(
     private fun trackQualityScore(t: Track): Int {
         var score = 0
         if (!t.artworkUrl.isNullOrBlank()) score += 30
-        if (t.artworkUrl?.contains("500x500") == true || t.artworkUrl?.contains("w544") == true) score += 12
+        if (t.artworkUrl?.contains("1000x1000") == true || t.artworkUrl?.contains("600x600") == true || t.artworkUrl?.contains("500x500") == true) {
+            score += 14
+        }
         if (t.durationSeconds in 95..900) score += 42
         else if (t.durationSeconds > 900) score += 10
         else if (t.durationSeconds in 1..94) score -= 35
-        if (t.playCount >= 1_000_000L) score += 28
-        else if (t.playCount >= 100_000L) score += 12
-        if (t.source == TrackSource.SAAVN_HD && t.playCount >= 100_000L) score += 16
-        else if (t.source == TrackSource.YOUTUBE_MUSIC) score += 14
-        else if (t.source == TrackSource.SAAVN_HD) score += 6
-        else if (t.source == TrackSource.AUDIUS) score += 4
+        when (t.source) {
+            TrackSource.CATALOG_HD -> score += 26
+            TrackSource.SAAVN_HD -> score += 16
+            TrackSource.YOUTUBE_MUSIC -> score += 12
+            TrackSource.AUDIUS -> score += 4
+            else -> Unit
+        }
         return score
     }
 
@@ -546,202 +665,6 @@ class MusicRepository(
         return dedupeTracks(interleaved)
     }
 
-    private val unwantedVariantTerms = listOf(
-        "nightcore", "slowed", "reverb", "sped up", "speed up", "8d", "karaoke",
-        "ringtone", "tribute", "chipmunk", "bass boosted", "jukebox", "nonstop",
-        "mashup", "whatsapp status", "instrumental", "cover", "lofi", "lo-fi", "remix"
-    )
-
-    private val coreBracketStripRegex = Regex("""[\(\[\{][^)\]\}]*[\)\]\}]""")
-
-    private fun normalizeSearchText(text: String): String {
-        return text.lowercase()
-            .replace("'", "")
-            .replace("’", "")
-            .replace(Regex("[^a-z0-9]+"), " ")
-            .trim()
-    }
-
-    private fun detectAnchorArtistKey(
-        query: String,
-        ytmTop: List<Track>,
-        saavn: List<Track>
-    ): String {
-        val qNorm = normalizeSearchText(query)
-        val topSaavnHit = saavn.firstOrNull { it.playCount >= 5_000_000L && normalizeSearchText(it.title).contains(qNorm) }
-        val topYtmHit = ytmTop.firstOrNull { normalizeSearchText(it.title).contains(qNorm) } ?: ytmTop.firstOrNull()
-        val chosen = when {
-            topSaavnHit != null && (topYtmHit == null || topSaavnHit.playCount > topYtmHit.playCount) -> topSaavnHit
-            topYtmHit != null -> topYtmHit
-            else -> topSaavnHit
-        }
-        return chosen?.let { primaryArtistKey(it.artistName) }.orEmpty()
-    }
-
-    private fun rankTracksByRelevance(
-        tracks: List<Track>,
-        query: String,
-        strictFilter: Boolean = true,
-        nativeRankById: Map<String, Int> = emptyMap(),
-        topPopularIds: Set<String> = emptySet(),
-        anchorArtistKey: String = ""
-    ): List<Track> {
-        val qNorm = normalizeSearchText(query)
-        val qTokens = qNorm.split(" ").filter { it.length >= 2 }
-        val userAskedVariants = unwantedVariantTerms.filter { qNorm.contains(it.replace("-", " ")) }
-
-        val scored = tracks.map { t ->
-            val rawLower = t.title.lowercase()
-            val cleanedTitle = BotBypassAudioResolver.cleanMusicTitle(t.title)
-            val coreTitle = normalizeSearchText(cleanedTitle.replace(coreBracketStripRegex, " ").ifBlank { cleanedTitle })
-            val fullTitleNorm = normalizeSearchText(cleanedTitle)
-            val artistNorm = normalizeSearchText(BotBypassAudioResolver.cleanArtistName(t.artistName))
-            val trackPrimaryArtist = primaryArtistKey(t.artistName)
-            val combinedText = "$coreTitle $fullTitleNorm $artistNorm"
-            val combinedTokens = combinedText.split(" ").filter { it.length >= 2 }.toSet()
-            val titleTokens = coreTitle.split(" ").filter { it.length >= 2 }.toSet()
-
-            var score = 0.0
-
-            // 1. Exact & Prefix Title Match
-            val isExactTitle = coreTitle == qNorm || fullTitleNorm == qNorm
-            when {
-                coreTitle == qNorm -> score += 140.0
-                fullTitleNorm == qNorm -> score += 125.0
-                coreTitle.startsWith(qNorm) -> score += 95.0
-                coreTitle.contains(qNorm) -> score += 75.0
-                fullTitleNorm.contains(qNorm) -> score += 60.0
-            }
-
-            // 2. Artist Match (direct query match OR matches the official anchor artist of the searched song!)
-            val isAnchorArtist = anchorArtistKey.isNotBlank() &&
-                (trackPrimaryArtist == anchorArtistKey || artistNorm.contains(anchorArtistKey))
-            when {
-                artistNorm == qNorm -> score += 120.0
-                artistNorm.startsWith(qNorm) -> score += 85.0
-                artistNorm.contains(qNorm) -> score += 65.0
-            }
-            if (isAnchorArtist) {
-                // Keep the official artist's top hits & official versions right near the top!
-                score += if (isExactTitle) 180.0 else 135.0
-            }
-
-            // 3. Query Token Coverage across Title & Artist
-            var tokenMatchRatio = 0.0
-            if (qTokens.isNotEmpty()) {
-                val matchedInAll = qTokens.count { qt ->
-                    combinedTokens.any { it == qt || (qt.length >= 4 && it.startsWith(qt)) }
-                }
-                val matchedInTitle = qTokens.count { qt ->
-                    titleTokens.any { it == qt || (qt.length >= 4 && it.startsWith(qt)) }
-                }
-                tokenMatchRatio = matchedInAll.toDouble() / qTokens.size
-                val titleTokenRatio = matchedInTitle.toDouble() / qTokens.size
-
-                score += tokenMatchRatio * 75.0
-                score += titleTokenRatio * 55.0
-
-                if (matchedInAll == qTokens.size) {
-                    score += 40.0
-                }
-            }
-
-            // 4. Strong Popularity & View-Count Priority:
-            // High-view popular songs ALWAYS rise to the top; low-view uploads & obscure covers sink to the bottom!
-            val popularityScore = when {
-                t.playCount > 0L -> kotlin.math.log10(t.playCount.toDouble() + 1.0) * 58.0
-                else -> 0.0
-            }
-            score += popularityScore
-
-            // Extra boost for viral / high-view tracks (millions & billions of plays/views)
-            when {
-                t.playCount >= 500_000_000L -> score += 130.0
-                t.playCount >= 100_000_000L -> 105.0.let { score += it }
-                t.playCount >= 10_000_000L -> score += 80.0
-                t.playCount >= 1_000_000L -> score += 55.0
-                t.playCount >= 200_000L -> score += 25.0
-                t.playCount in 1L..25_000L -> score -= 95.0 // Explicitly push low-view songs to the bottom!
-            }
-
-            // 5. YouTube Music Top Popular Shelf & Native Rank priority
-            val inTopPopular = t.id in topPopularIds
-            val nativeRank = nativeRankById[t.id] ?: 99
-            if (inTopPopular) {
-                score += when (nativeRank) {
-                    0 -> 210.0
-                    1 -> 155.0
-                    2 -> 130.0
-                    3 -> 110.0
-                    in 4..7 -> 85.0
-                    else -> 55.0
-                }
-            } else {
-                when (t.source) {
-                    TrackSource.SAAVN_HD -> {
-                        if (t.playCount >= 1_000_000L) {
-                            score += when (nativeRank) {
-                                0 -> 140.0
-                                1 -> 100.0
-                                2 -> 75.0
-                                else -> 40.0
-                            }
-                        } else if (t.playCount < 100_000L) {
-                            // Obscure low-play Saavn covers go to the very bottom
-                            score -= 110.0
-                        }
-                    }
-                    TrackSource.YOUTUBE_MUSIC -> {
-                        // Songs-only shelf fallback items (often obscure covers when playCount == 0 & not in Top Popular)
-                        if (t.playCount == 0L && !isAnchorArtist) {
-                            score -= 70.0
-                        }
-                    }
-                    TrackSource.AUDIUS -> {
-                        if (t.playCount < 50_000L) score -= 95.0
-                        if (tokenMatchRatio < 0.75) score -= 50.0
-                    }
-                    else -> Unit
-                }
-            }
-
-            // 6. Penalty for Nightcore / Slowed / Karaoke / Cover unless user asked for it
-            for (term in unwantedVariantTerms) {
-                val normTerm = term.replace("-", " ")
-                if (normTerm !in userAskedVariants && (rawLower.contains(term) || fullTitleNorm.contains(normTerm))) {
-                    score -= if (term in listOf("nightcore", "karaoke", "ringtone", "chipmunk", "tribute", "8d", "jukebox", "nonstop")) {
-                        105.0
-                    } else {
-                        55.0
-                    }
-                }
-            }
-
-            // 7. Full-length studio track quality
-            when {
-                t.durationSeconds in 95..660 -> score += 26.0
-                t.durationSeconds > 660 -> score -= 25.0
-                t.durationSeconds in 1..94 -> score -= 55.0
-            }
-            if (!t.artworkUrl.isNullOrBlank()) score += 12.0
-
-            val isRelevant = tokenMatchRatio >= 0.5 || isAnchorArtist || inTopPopular
-            Triple(t, score, isRelevant)
-        }
-
-        val sorted = scored.sortedByDescending { it.second }
-        if (qTokens.isEmpty()) return sorted.map { it.first }
-
-        // Keep popular & relevant tracks first, followed by remaining matching/low-view tracks at the bottom!
-        val relevant = sorted.filter { it.third }
-        return if (strictFilter && relevant.size >= 8) {
-            relevant.map { it.first }
-        } else {
-            val rest = sorted.filterNot { it.third }
-            (relevant + rest).map { it.first }
-        }
-    }
-
     private fun dedupeArtists(artists: List<Artist>): List<Artist> {
         val byKey = LinkedHashMap<String, Artist>()
         for (a in artists) {
@@ -756,20 +679,6 @@ class MusicRepository(
             }
         }
         return byKey.values.toList()
-    }
-
-    private fun rankArtistsByRelevance(artists: List<Artist>, query: String): List<Artist> {
-        val qNorm = query.lowercase().trim()
-        return artists.sortedByDescending { a ->
-            val n = a.name.lowercase()
-            var s = 0.0
-            if (n == qNorm) s += 100.0
-            else if (n.startsWith(qNorm)) s += 65.0
-            else if (n.contains(qNorm)) s += 35.0
-            if (!a.avatarUrl.isNullOrBlank()) s += 20.0
-            if (a.isVerified) s += 10.0
-            s
-        }
     }
 
     private fun dedupePlaylists(playlists: List<RemotePlaylist>): List<RemotePlaylist> {
@@ -797,20 +706,6 @@ class MusicRepository(
         return dedupePlaylists(interleaved)
     }
 
-    private fun rankPlaylistsByRelevance(playlists: List<RemotePlaylist>, query: String): List<RemotePlaylist> {
-        val qNorm = query.lowercase().trim()
-        return playlists.sortedByDescending { p ->
-            val n = p.name.lowercase()
-            var s = 0.0
-            if (n == qNorm) s += 90.0
-            else if (n.startsWith(qNorm)) s += 55.0
-            else if (n.contains(qNorm)) s += 30.0
-            if (!p.artworkUrl.isNullOrBlank()) s += 20.0
-            if (p.trackCount > 0) s += 8.0
-            s
-        }
-    }
-
     suspend fun fetchArtistDetail(
         artistId: String,
         source: TrackSource,
@@ -820,6 +715,9 @@ class MusicRepository(
         runCatching {
             val primaryResult = runCatching {
                 when (source) {
+                    TrackSource.CATALOG_HD -> {
+                        MusicCatalogSearchClient.fetchDeezerArtistDetail(artistId, fallbackName)
+                    }
                     TrackSource.YOUTUBE_MUSIC -> {
                         runCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
                             .getOrElse { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
@@ -907,6 +805,13 @@ class MusicRepository(
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
             when (source) {
+                TrackSource.CATALOG_HD -> {
+                    when {
+                        playlistId.startsWith("dz_album_") -> MusicCatalogSearchClient.fetchDeezerAlbumTracks(playlistId)
+                        playlistId.startsWith("dz_playlist_") -> MusicCatalogSearchClient.fetchDeezerPlaylistTracks(playlistId)
+                        else -> MusicCatalogSearchClient.fetchDeezerPlaylistTracks(playlistId)
+                    }
+                }
                 TrackSource.YOUTUBE_MUSIC -> {
                     runCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }
                         .getOrDefault(emptyList())
@@ -1000,7 +905,7 @@ class MusicRepository(
             val existing = downloadManager.getVerifiedLocalFile(track.id)
             if (existing != null) return@runCatching
 
-            val resolved = BotBypassAudioResolver.resolveStream(
+            var resolved = BotBypassAudioResolver.resolveStream(
                 track = track,
                 preferredPipedBaseUrl = pipedBaseUrl,
                 audiusApi = audiusApi,
@@ -1010,6 +915,21 @@ class MusicRepository(
                 proxyPipedStreams = proxyPipedStreams,
                 attemptStage = 0
             )
+            if (resolved.audioCodecLabel.contains("HLS", ignoreCase = true) ||
+                resolved.url.contains(".m3u8", ignoreCase = true) ||
+                resolved.url.contains("/manifest/hls_playlist", ignoreCase = true)
+            ) {
+                resolved = BotBypassAudioResolver.resolveStream(
+                    track = track,
+                    preferredPipedBaseUrl = pipedBaseUrl,
+                    audiusApi = audiusApi,
+                    pipedApi = pipedApi,
+                    audioQuality = audioQuality,
+                    audioFormat = audioFormat,
+                    proxyPipedStreams = proxyPipedStreams,
+                    attemptStage = 2
+                )
+            }
             downloadManager.downloadTrack(track, resolved).getOrThrow()
             Unit
         }

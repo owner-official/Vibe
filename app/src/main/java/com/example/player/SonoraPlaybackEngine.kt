@@ -88,7 +88,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .build()
 
         val okHttpFactory = OkHttpDataSource.Factory(mediaHttpClient)
-        val dataSourceFactory = DefaultDataSource.Factory(appContext, okHttpFactory)
+        val chunkedHttpFactory = YouTubeChunkedDataSource.Factory(okHttpFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(appContext, chunkedHttpFactory)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -129,8 +130,33 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
                 }
                 Player.STATE_READY -> {
-                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                        ?: ((_state.value.currentTrack?.durationSeconds ?: 0) * 1000L)
+                    val currentTrack = _state.value.currentTrack
+                    val expectedDurMs = (currentTrack?.durationSeconds ?: 0) * 1000L
+                    val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+
+                    // Guard against truncated ~1:31 streams when the full song is significantly longer
+                    if (currentTrack != null &&
+                        currentTrack.source != TrackSource.LOCAL &&
+                        expectedDurMs >= 130_000L &&
+                        playerDur in 1_000L..105_000L &&
+                        playerDur < (expectedDurMs * 68L / 100L) &&
+                        currentAttemptStage < 2
+                    ) {
+                        val activeIdx = _state.value.currentIndex
+                        if (activeIdx in _state.value.queue.indices) {
+                            val nextStage = currentAttemptStage + 1
+                            currentAttemptStage = nextStage
+                            Log.w("SonoraPlayer", "Detected truncated ${playerDur / 1000}s stream for '${currentTrack.title}' (expected ${expectedDurMs / 1000}s); switching to stage $nextStage")
+                            loadAndPlayIndex(
+                                index = activeIdx,
+                                attemptStage = nextStage,
+                                resumePositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            )
+                            return
+                        }
+                    }
+
+                    val dur = playerDur.takeIf { it > 0L } ?: expectedDurMs
                     _state.update {
                         it.copy(
                             isBuffering = false,
@@ -141,8 +167,31 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     ensureEqualizerAttached()
                 }
                 Player.STATE_ENDED -> {
-                    _state.update { it.copy(isBuffering = false, isPlaying = false) }
                     val cur = _state.value
+                    val activeTrack = cur.currentTrack
+                    val expectedDurMs = (activeTrack?.durationSeconds ?: 0) * 1000L
+                    val endedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+
+                    // Guard against premature stream cutoff around ~1:30–1:31 before song actually finishes
+                    if (activeTrack != null &&
+                        activeTrack.source != TrackSource.LOCAL &&
+                        expectedDurMs >= 130_000L &&
+                        endedPosMs in 30_000L..(expectedDurMs - 25_000L) &&
+                        currentAttemptStage < 2 &&
+                        cur.currentIndex in cur.queue.indices
+                    ) {
+                        val nextStage = currentAttemptStage + 1
+                        currentAttemptStage = nextStage
+                        Log.w("SonoraPlayer", "Premature EOF at ${endedPosMs / 1000}s for '${activeTrack.title}' (expected ${expectedDurMs / 1000}s); recovering via stage $nextStage")
+                        loadAndPlayIndex(
+                            index = cur.currentIndex,
+                            attemptStage = nextStage,
+                            resumePositionMs = endedPosMs
+                        )
+                        return
+                    }
+
+                    _state.update { it.copy(isBuffering = false, isPlaying = false) }
                     when {
                         cur.sleepTimerEndOfTrack -> {
                             cancelSleepTimer()

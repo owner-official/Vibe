@@ -665,6 +665,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     searchHistory = searchHistory,
                                     currentTrackId = playbackState.currentTrack?.id,
                                     likedTrackIds = likedTrackIds,
+                                    downloadedTrackIds = downloadedTrackIds,
                                     subscribedArtistIds = subscribedArtistIds,
                                     onBack = ::popScreen,
                                     onQueryChange = viewModel::onSearchQueryChanged,

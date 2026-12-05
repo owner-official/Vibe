@@ -1,6 +1,7 @@
 package com.example.model
 
 enum class TrackSource {
+    CATALOG_HD,
     YOUTUBE_MUSIC,
     SAAVN_HD,
     LIBRETUBE_LOCAL,

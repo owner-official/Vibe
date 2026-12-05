@@ -41,7 +41,7 @@ object YouTubeMusicInnerTubeClient {
     private const val PARAM_ARTISTS = "EgWKAQIgAWoKEAkQBRAKEAMQBA%3D%3D"
     private const val PARAM_PLAYLISTS = "EgeKAQQoAEABagoQAxAEEAkQBRAK"
 
-    private const val MIN_FULL_SONG_SECONDS = 95
+    private const val MIN_FULL_SONG_SECONDS = 105
 
     @Volatile
     private var cachedVisitorData: String? = null
@@ -219,38 +219,69 @@ object YouTubeMusicInnerTubeClient {
         return searchPlaylists("top hits music playlist").take(15)
     }
 
+    data class YtmSearchPageResult(
+        val tracks: List<Track>,
+        val nextContinuationToken: String? = null
+    )
+
     fun searchTracks(
         query: String,
         genreLabel: String = "",
         requireFullLength: Boolean = false
-    ): List<Track> {
+    ): List<Track> = searchTracksPage(
+        query = query,
+        genreLabel = genreLabel,
+        requireFullLength = requireFullLength,
+        continuationToken = null
+    ).tracks
+
+    /**
+     * Primary YouTube Music Songs Search (`PARAM_SONGS`) with genuine continuation pagination.
+     * Filters out short 1:30–1:31 teasers/promos/shorts unless the query explicitly asks for them.
+     */
+    fun searchTracksPage(
+        query: String,
+        genreLabel: String = "",
+        requireFullLength: Boolean = false,
+        continuationToken: String? = null
+    ): YtmSearchPageResult {
         val cleanQuery = query.trim().ifBlank { "top songs" }
-        val json = postMusicEndpoint(
-            "search",
+        val allowShortClips = isShortClipQuery(cleanQuery)
+
+        val body = if (!continuationToken.isNullOrBlank()) {
+            JSONObject().put("continuation", continuationToken)
+        } else {
             JSONObject()
                 .put("query", cleanQuery)
                 .put("params", PARAM_SONGS)
-        ) ?: return emptyList()
+        }
 
-        val all = extractResponsiveTracks(json, genreLabel).distinctBy { it.id }
+        val json = postMusicEndpoint("search", body) ?: return YtmSearchPageResult(emptyList(), null)
+        val nextToken = extractContinuationToken(json)
+        val all = extractResponsiveTracks(json, genreLabel)
+            .distinctBy { it.id }
+            .map { it.copy(playCount = 0L) }
+
         val fullLength = all.filter { isFullLengthOrUnknown(it) }
-        return when {
-            requireFullLength && fullLength.isNotEmpty() -> fullLength
+        val filtered = when {
+            allowShortClips -> all
+            fullLength.size >= 4 || requireFullLength -> fullLength
             fullLength.isNotEmpty() -> fullLength + all.filterNot { isFullLengthOrUnknown(it) }
             else -> all
         }
+        return YtmSearchPageResult(tracks = filtered, nextContinuationToken = nextToken)
     }
 
     /**
      * Unfiltered YouTube Music Top Search (no strict Songs-only filter):
-     * Returns the official Top Result card (`musicCardShelfRenderer`) plus the most popular
-     * official songs & music videos with real play/view counts (millions/billions of views).
+     * Extracts ONLY clean official Songs (top card + song shelves), filtering out short 1:31 promo/teaser clips.
      */
     fun searchPopularTracks(
         query: String,
         genreLabel: String = ""
     ): List<Track> {
         val cleanQuery = query.trim().ifBlank { "top songs" }
+        val allowShortClips = isShortClipQuery(cleanQuery)
         val json = postMusicEndpoint(
             "search",
             JSONObject().put("query", cleanQuery)
@@ -258,9 +289,32 @@ object YouTubeMusicInnerTubeClient {
 
         val cardTop = extractCardShelfTracks(json, genreLabel)
         val shelfItems = extractResponsiveTracks(json, genreLabel)
-        val merged = (cardTop + shelfItems).distinctBy { it.id }
+        val merged = (cardTop + shelfItems)
+            .distinctBy { it.id }
+            .map { it.copy(playCount = 0L) }
         val fullLength = merged.filter { isFullLengthOrUnknown(it) }
-        return if (fullLength.isNotEmpty()) fullLength + merged.filterNot { isFullLengthOrUnknown(it) } else merged
+        return when {
+            allowShortClips -> merged
+            fullLength.isNotEmpty() -> fullLength
+            else -> merged
+        }
+    }
+
+    private fun isShortClipQuery(query: String): Boolean {
+        val q = query.lowercase()
+        return q.contains("teaser") || q.contains("trailer") || q.contains("promo") ||
+            q.contains("ringtone") || q.contains("interlude") || q.contains("intro") ||
+            q.contains("skit") || q.contains("short")
+    }
+
+    private fun extractContinuationToken(root: JSONObject): String? {
+        var found: String? = null
+        collectObjectsByKey(root, "nextContinuationData") { obj ->
+            if (found == null) {
+                found = obj.optString("continuation").takeIf { it.isNotBlank() }
+            }
+        }
+        return found
     }
 
     fun fetchSearchSuggestions(query: String): List<String> {
@@ -585,21 +639,33 @@ object YouTubeMusicInnerTubeClient {
         val mime: String,
         val bitrateKbps: Int,
         val codecLabel: String,
-        val approxDurationMs: Long
+        val approxDurationMs: Long,
+        val contentLengthBytes: Long = 0L
     )
 
     fun resolveAudioStream(
         videoId: String,
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
-        preferHls: Boolean = false
+        preferHls: Boolean = false,
+        expectedDurationSeconds: Int = 0
     ): ResolvedAudioStream? {
         ensureSession()
         val vd = cachedVisitorData
         val keySuffix = cachedApiKey?.takeIf { it.isNotBlank() }?.let { "&key=$it" } ?: ""
         val client = NetworkModule.fastProbeHttpClient
 
-        for (spec in playerClients) {
+        // When preferHls is requested (or on recovery), prioritize iOS client first because its segmented
+        // HLS manifest completely avoids progressive ~1:31 stream cutoffs!
+        val orderedClients = if (preferHls) {
+            playerClients.sortedBy { if (it.clientName == "IOS") 0 else 1 }
+        } else {
+            playerClients
+        }
+
+        var fallbackTruncated: ResolvedAudioStream? = null
+
+        for (spec in orderedClients) {
             val resolved = runCatching {
                 val clientObj = JSONObject().apply {
                     put("clientName", spec.clientName)
@@ -661,14 +727,36 @@ object YouTubeMusicInnerTubeClient {
                         audioQuality = audioQuality,
                         audioFormat = audioFormat,
                         preferHls = preferHls,
-                        streamHeaders = streamHeaders
+                        streamHeaders = streamHeaders,
+                        expectedDurationSeconds = expectedDurationSeconds
                     )
                 }
             }.getOrNull()
 
-            if (resolved != null) return resolved
+            if (resolved != null) {
+                val isSuspiciouslyTruncated = isStreamDurationTruncated(
+                    streamDurationMs = resolved.durationMs,
+                    expectedDurationSeconds = expectedDurationSeconds
+                )
+                if (!isSuspiciouslyTruncated) {
+                    return resolved
+                } else {
+                    Log.w(YTM_TAG, "Skipping truncated stream (${resolved.durationMs / 1000}s vs expected ${expectedDurationSeconds}s) from ${spec.label}")
+                    if (fallbackTruncated == null) fallbackTruncated = resolved
+                }
+            }
         }
-        return null
+        return fallbackTruncated
+    }
+
+    fun isStreamDurationTruncated(streamDurationMs: Long, expectedDurationSeconds: Int): Boolean {
+        if (streamDurationMs <= 0L) return false
+        val actualSec = streamDurationMs / 1000L
+        if (expectedDurationSeconds >= 130) {
+            if (actualSec in 1L..105L) return true
+            if (actualSec < (expectedDurationSeconds * 0.72).toLong()) return true
+        }
+        return false
     }
 
     private fun parsePlayerStreamingData(
@@ -677,7 +765,8 @@ object YouTubeMusicInnerTubeClient {
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
         preferHls: Boolean,
-        streamHeaders: Map<String, String>
+        streamHeaders: Map<String, String>,
+        expectedDurationSeconds: Int = 0
     ): ResolvedAudioStream? {
         val streamingData = json.optJSONObject("streamingData") ?: return null
         val videoDurationMs = (json.optJSONObject("videoDetails")
@@ -707,12 +796,22 @@ object YouTubeMusicInnerTubeClient {
                 val bitrateBps = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0))
                 val kbps = (bitrateBps / 1000).coerceAtLeast(1)
                 val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
+                val clen = fmt.optString("contentLength").toLongOrNull() ?: 0L
+
+                // Guard against truncated ~1:31 progressive payloads where contentLength is far shorter than full audio
+                if (clen > 0L && bitrateBps > 16_000 && videoDurationMs >= 130_000L) {
+                    val estSecondsFromBytes = (clen * 8L) / bitrateBps.toLong()
+                    if (estSecondsFromBytes in 1L..105L && estSecondsFromBytes < (videoDurationMs / 1000L) * 65 / 100) {
+                        continue
+                    }
+                }
+
                 val codec = when {
                     mime.contains("opus") || mime.contains("webm") -> "Opus"
                     mime.contains("mp4") -> "M4A"
                     else -> "Audio"
                 }
-                candidates.add(AudioFormatCandidate(url, mime, kbps, codec, approxDur))
+                candidates.add(AudioFormatCandidate(url, mime, kbps, codec, approxDur, clen))
             }
         }
 
@@ -724,14 +823,21 @@ object YouTubeMusicInnerTubeClient {
 
         val chosen = pickCandidateByQuality(formatFiltered, audioQuality)
         if (chosen != null) {
-            return ResolvedAudioStream(
-                url = chosen.url,
-                resolvedVia = engineLabel,
-                audioCodecLabel = chosen.codecLabel,
-                bitrateKbps = chosen.bitrateKbps,
-                requestHeaders = streamHeaders,
-                durationMs = chosen.approxDurationMs.coerceAtLeast(videoDurationMs)
-            )
+            val effectiveDurMs = if (chosen.approxDurationMs > 0L && videoDurationMs > 0L) {
+                minOf(chosen.approxDurationMs, videoDurationMs)
+            } else {
+                chosen.approxDurationMs.coerceAtLeast(videoDurationMs)
+            }
+            if (!isStreamDurationTruncated(effectiveDurMs, expectedDurationSeconds) || hlsManifest == null) {
+                return ResolvedAudioStream(
+                    url = chosen.url,
+                    resolvedVia = engineLabel,
+                    audioCodecLabel = chosen.codecLabel,
+                    bitrateKbps = chosen.bitrateKbps,
+                    requestHeaders = streamHeaders,
+                    durationMs = effectiveDurMs
+                )
+            }
         }
 
         if (hlsManifest != null) {
@@ -749,12 +855,13 @@ object YouTubeMusicInnerTubeClient {
             for (i in 0 until formats.length()) {
                 val fmt = formats.optJSONObject(i) ?: continue
                 val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
                 return ResolvedAudioStream(
                     url = url,
                     resolvedVia = engineLabel,
                     audioCodecLabel = "AAC",
                     requestHeaders = streamHeaders,
-                    durationMs = videoDurationMs
+                    durationMs = approxDur
                 )
             }
         }
