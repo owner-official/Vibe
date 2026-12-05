@@ -43,6 +43,7 @@ data class HomeUiState(
     val selectedGenre: String = "All",
     val isLoading: Boolean = true,
     val trendingTracks: List<Track> = emptyList(),
+    val visibleTrendingCount: Int = 10,
     val undergroundTracks: List<Track> = emptyList(),
     val curatedPlaylists: List<RemotePlaylist> = emptyList(),
     val errorMessage: String? = null
@@ -53,6 +54,7 @@ data class TrendsUiState(
     val selectedTime: String = "week",
     val isLoading: Boolean = false,
     val tracks: List<Track> = emptyList(),
+    val visibleTrackCount: Int = 10,
     val errorMessage: String? = null
 )
 
@@ -63,21 +65,17 @@ enum class SearchFilter(val label: String) {
     PLAYLISTS("Playlists")
 }
 
-enum class SearchRefinement(val label: String) {
-    TOP_MATCH("Top Match"),
-    FULL_SONGS("Full Songs"),
-    EXACT_TITLE("Title Match"),
-    LONGEST("Longest")
-}
-
 data class SearchUiState(
     val query: String = "",
     val activeFilter: SearchFilter = SearchFilter.ALL,
-    val refinement: SearchRefinement = SearchRefinement.TOP_MATCH,
     val suggestions: List<String> = emptyList(),
     val isLoading: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val hasSearched: Boolean = false,
+    val allFetchedTracks: List<Track> = emptyList(),
     val tracks: List<Track> = emptyList(),
+    val currentPage: Int = 1,
+    val canLoadMore: Boolean = false,
     val artists: List<Artist> = emptyList(),
     val playlists: List<RemotePlaylist> = emptyList(),
     val errorMessage: String? = null
@@ -265,11 +263,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isLoading = false,
                     trendingTracks = trendingList,
+                    visibleTrendingCount = 10,
                     undergroundTracks = undergroundResult.getOrDefault(emptyList()),
                     curatedPlaylists = playlistsResult.getOrDefault(emptyList()),
                     errorMessage = errorMsg
                 )
             }
+        }
+    }
+
+    fun loadMoreHomeTracks() {
+        _homeState.update { state ->
+            state.copy(
+                visibleTrendingCount = (state.visibleTrendingCount + 10).coerceAtMost(state.trendingTracks.size)
+            )
         }
     }
 
@@ -288,9 +295,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isLoading = false,
                     tracks = result.getOrDefault(emptyList()),
+                    visibleTrackCount = 10,
                     errorMessage = result.exceptionOrNull()?.localizedMessage
                 )
             }
+        }
+    }
+
+    fun loadMoreTrendsTracks() {
+        _trendsState.update { state ->
+            state.copy(
+                visibleTrackCount = (state.visibleTrackCount + 10).coerceAtMost(state.tracks.size)
+            )
         }
     }
 
@@ -323,10 +339,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _searchState.update { it.copy(activeFilter = filter) }
     }
 
-    fun onSearchRefinementSelected(refinement: SearchRefinement) {
-        _searchState.update { it.copy(refinement = refinement) }
-    }
-
     fun executeSearch(
         query: String = _searchState.value.query,
         filter: SearchFilter = _searchState.value.activeFilter
@@ -344,11 +356,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeFilter = filter,
                     suggestions = emptyList(),
                     isLoading = true,
+                    isLoadingMore = false,
                     hasSearched = true,
+                    currentPage = 1,
+                    canLoadMore = false,
                     errorMessage = null
                 )
             }
-            val tracksDeferred = async { repository.searchTracks(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
+            val tracksDeferred = async { repository.searchTracksPage(clean, page = 1) }
             val artistsDeferred = async { repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
             val playlistsDeferred = async { repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
 
@@ -356,21 +371,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val artistsRes = artistsDeferred.await()
             val playlistsRes = playlistsDeferred.await()
 
-            val tracks = tracksRes.getOrDefault(emptyList())
+            val allTracks = tracksRes.getOrDefault(emptyList())
+            val firstBatch = allTracks.take(10)
             val artists = artistsRes.getOrDefault(emptyList())
             val playlists = playlistsRes.getOrDefault(emptyList())
 
-            val err = if (tracks.isEmpty() && artists.isEmpty() && playlists.isEmpty()) {
+            val err = if (allTracks.isEmpty() && artists.isEmpty() && playlists.isEmpty()) {
                 tracksRes.exceptionOrNull()?.localizedMessage
             } else null
 
             _searchState.update {
                 it.copy(
                     isLoading = false,
-                    tracks = tracks,
+                    allFetchedTracks = allTracks,
+                    tracks = firstBatch,
+                    currentPage = 1,
+                    canLoadMore = allTracks.size > firstBatch.size || firstBatch.size >= 8,
                     artists = artists,
                     playlists = playlists,
                     errorMessage = err
+                )
+            }
+        }
+    }
+
+    fun loadMoreSearchTracks() {
+        val cur = _searchState.value
+        if (cur.isLoading || cur.isLoadingMore || cur.query.isBlank()) return
+
+        // If buffered tracks already have more items, reveal the next batch of 10 immediately!
+        if (cur.allFetchedTracks.size > cur.tracks.size) {
+            val nextVisible = cur.allFetchedTracks.take(cur.tracks.size + 10)
+            _searchState.update {
+                it.copy(
+                    tracks = nextVisible,
+                    canLoadMore = cur.allFetchedTracks.size > nextVisible.size || cur.currentPage < 4
+                )
+            }
+            return
+        }
+
+        if (cur.currentPage >= 4) {
+            _searchState.update { it.copy(canLoadMore = false) }
+            return
+        }
+
+        viewModelScope.launch {
+            val nextPage = cur.currentPage + 1
+            _searchState.update { it.copy(isLoadingMore = true) }
+            val nextBatch = repository.searchTracksPage(cur.query, page = nextPage).getOrDefault(emptyList())
+            val existingIds = cur.allFetchedTracks.map { it.id }.toSet()
+            val existingKeys = cur.allFetchedTracks.map { "${it.title.lowercase().trim()}|${it.artistName.lowercase().trim()}" }.toSet()
+            val freshUnique = nextBatch.filter { t ->
+                t.id !in existingIds &&
+                    "${t.title.lowercase().trim()}|${t.artistName.lowercase().trim()}" !in existingKeys
+            }
+            val updatedAll = cur.allFetchedTracks + freshUnique
+            val updatedVisible = updatedAll.take(cur.tracks.size + 10)
+            _searchState.update {
+                it.copy(
+                    isLoadingMore = false,
+                    allFetchedTracks = updatedAll,
+                    tracks = updatedVisible,
+                    currentPage = nextPage,
+                    canLoadMore = freshUnique.isNotEmpty() && (updatedAll.size > updatedVisible.size || nextPage < 4)
                 )
             }
         }
@@ -598,6 +662,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun addTrackToLocalPlaylist(playlistId: Long, playlistName: String, track: Track) {
         viewModelScope.launch {
             repository.addTrackToPlaylist(playlistId, track)
+            playbackEngine.appendTrackIfPlayingSource(playlistName, track)
             _snackbarMessages.tryEmit("Added to \"$playlistName\"")
         }
     }
@@ -734,4 +799,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setPauseListenHistory(paused: Boolean) { viewModelScope.launch { preferencesRepo.setPauseListenHistory(paused) } }
     fun setPauseSearchHistory(paused: Boolean) { viewModelScope.launch { preferencesRepo.setPauseSearchHistory(paused) } }
     fun setAutoplayNext(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setAutoplayNext(enabled) } }
+    fun setOwnerProfile(name: String, tagline: String) {
+        viewModelScope.launch {
+            preferencesRepo.setOwnerProfile(name, tagline)
+            _snackbarMessages.tryEmit("Owner profile updated")
+        }
+    }
 }

@@ -194,10 +194,14 @@ object SaavnApiClient {
         query: String,
         genreLabel: String = "",
         quality: AudioQualityPreference = AudioQualityPreference.HIGH,
-        requireFullLength: Boolean = false
+        requireFullLength: Boolean = false,
+        page: Int = 1,
+        count: Int = 20
     ): List<Track> {
         val encoded = URLEncoder.encode(query.trim().ifBlank { "Top Hits" }, "UTF-8")
-        val json = getJsonObject("__call=search.getResults&n=30&p=1&q=$encoded") ?: return emptyList()
+        val safePage = page.coerceAtLeast(1)
+        val safeCount = count.coerceIn(10, 30)
+        val json = getJsonObject("__call=search.getResults&n=$safeCount&p=$safePage&q=$encoded") ?: return emptyList()
         val results = json.optJSONArray("results") ?: return emptyList()
         val parsed = parseOfficialSongArray(results, genreLabel, quality)
         val fullLength = parsed.filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }

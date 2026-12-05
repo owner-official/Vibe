@@ -346,28 +346,44 @@ fun FullPlayerOverlay(
                         )
                     }
 
-                    // Subtle Frosted Song / Lyrics Toggle (No neon borders)
-                    Surface(
-                        color = Color.White.copy(alpha = 0.10f),
-                        contentColor = onPlayerPrimary,
-                        shape = CircleShape
+                    // Clean minimal Now Playing header (Zero duplicate Song/Lyrics toggle!)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            PlayerSegmentTab(
-                                label = "Song",
-                                selected = !showInlineLyrics,
-                                onClick = { showInlineLyrics = false }
-                            )
-                            PlayerSegmentTab(
-                                label = "Lyrics",
-                                selected = showInlineLyrics,
-                                onClick = { showInlineLyrics = true }
-                            )
+                        val headerOverline = when {
+                            showInlineLyrics -> "LYRICS"
+                            playbackState.repeatMode == RepeatMode.ALL -> "REPEATING PLAYLIST"
+                            playbackState.repeatMode == RepeatMode.ONE -> "REPEATING TRACK"
+                            else -> "NOW PLAYING"
                         }
+                        Text(
+                            text = headerOverline,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.4.sp
+                            ),
+                            color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
+                                accentGlow.copy(alpha = 0.92f)
+                            } else {
+                                onPlayerTertiary
+                            },
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = onPlayerPrimary.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     IconButton(
@@ -778,9 +794,9 @@ fun FullPlayerOverlay(
                     )
                     MinimalToolAction(
                         icon = Icons.Rounded.Lyrics,
-                        label = if (playbackState.chapters.isNotEmpty()) "Chapters" else "Lyrics",
-                        active = showInlineLyrics || playbackState.chapters.isNotEmpty(),
-                        onClick = { showLyricsChaptersSheet = true },
+                        label = if (showInlineLyrics) "Cover" else "Lyrics",
+                        active = showInlineLyrics,
+                        onClick = { showInlineLyrics = !showInlineLyrics },
                         testTag = "tool_lyrics"
                     )
                     MinimalToolAction(
@@ -981,30 +997,6 @@ private fun SonoraAudioScrubber(
                 center = Offset(thumbX, cy)
             )
         }
-    }
-}
-
-@Composable
-private fun PlayerSegmentTab(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (selected) Color.White.copy(alpha = 0.22f) else Color.Transparent,
-        contentColor = if (selected) Color.White else Color.White.copy(alpha = 0.65f)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                letterSpacing = 0.1.sp
-            ),
-            color = if (selected) Color.White else Color.White.copy(alpha = 0.65f),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-        )
     }
 }
 

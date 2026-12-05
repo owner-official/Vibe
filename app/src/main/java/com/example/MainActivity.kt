@@ -47,15 +47,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.Subscriptions
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Whatshot
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Subscriptions
 import androidx.compose.material.icons.rounded.Whatshot
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -94,10 +93,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -112,10 +113,10 @@ import com.example.ui.player.MiniPlayerBar
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.OwnerScreen
 import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.SubscriptionsScreen
 import com.example.ui.screens.TrendsScreen
 import com.example.ui.theme.LocalCoverPalette
 import com.example.ui.theme.SonoraTheme
@@ -128,7 +129,7 @@ private enum class MainTab(
 ) {
     HOME(R.string.nav_home, Icons.Rounded.Home, Icons.Outlined.Home),
     TRENDS(R.string.nav_trends, Icons.Rounded.Whatshot, Icons.Outlined.Whatshot),
-    SUBSCRIPTIONS(R.string.nav_subscriptions, Icons.Rounded.Subscriptions, Icons.Outlined.Subscriptions),
+    OWNER(R.string.nav_owner, Icons.Rounded.Person, Icons.Outlined.Person),
     LIBRARY(R.string.nav_library, Icons.Rounded.LibraryMusic, Icons.Outlined.LibraryMusic)
 }
 
@@ -173,7 +174,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
     val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
     val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
-    val subscriptionsFeedState by viewModel.subscriptionsFeedState.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
     val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
@@ -242,7 +242,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     }
 
     fun shareTrack(track: Track) {
-        val shareText = "Listening to \"${track.title}\" by ${track.artistName} on Sonora"
+        val shareText = "Listening to \"${track.title}\" by ${track.artistName} on Owner's Vibe"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, shareText)
@@ -378,7 +378,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                             selected = selected,
                             onClick = {
                                 activeTab = tab
-                                if (tab == MainTab.SUBSCRIPTIONS) viewModel.refreshSubscriptionsFeed()
                             },
                             icon = {
                                 Icon(
@@ -442,63 +441,40 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Box(
                                             modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(11.dp))
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(12.dp))
                                                 .background(
                                                     Brush.linearGradient(
                                                         colors = listOf(
-                                                            MaterialTheme.colorScheme.primary,
-                                                            MaterialTheme.colorScheme.tertiary
+                                                            Color(0xFFF6C453),
+                                                            Color(0xFFD9941E)
                                                         )
                                                     )
-                                                ),
+                                                )
+                                                .border(
+                                                    width = 0.85.dp,
+                                                    color = Color(0xFFFFE59E).copy(alpha = 0.72f),
+                                                    shape = RoundedCornerShape(12.dp)
+                                                )
+                                                .testTag("top_left_crown_logo"),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.GraphicEq,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                modifier = Modifier.size(20.dp)
+                                                painter = painterResource(id = R.drawable.ic_owner_crown),
+                                                contentDescription = "Owner's Vibe Crown Logo",
+                                                tint = Color(0xFF1A1204),
+                                                modifier = Modifier.size(21.dp)
                                             )
                                         }
                                         Spacer(Modifier.width(10.dp))
                                         Text(
                                             text = stringResource(R.string.app_name),
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.headlineSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = (-0.3).sp
+                                            ),
                                             color = MaterialTheme.colorScheme.onBackground
                                         )
-                                        Spacer(Modifier.width(8.dp))
-                                        // Quality-only pill (zero streaming source label)
-                                        Surface(
-                                            onClick = { pushScreen(AppScreen.Settings) },
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
-                                            contentColor = MaterialTheme.colorScheme.onSurface,
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier.border(
-                                                0.8.dp,
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.36f),
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.HighQuality,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
-                                                Spacer(Modifier.width(3.dp))
-                                                Text(
-                                                    text = prefs.audioQuality.badge,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
                                     }
                                 },
                                 actions = {
@@ -575,6 +551,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 },
                                                 onOpenSettings = { pushScreen(AppScreen.Settings) },
                                                 onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
+                                                onLoadMoreTrending = viewModel::loadMoreHomeTracks,
                                                 bottomContentPadding = listBottomPadding
                                             )
 
@@ -587,25 +564,39 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 onRetry = { viewModel.loadTrendsFeed() },
                                                 onPlayTrackList = viewModel::playTrackList,
                                                 onTrackMoreClick = { optionsTrack = it },
+                                                onLoadMore = viewModel::loadMoreTrendsTracks,
                                                 bottomContentPadding = listBottomPadding
                                             )
 
-                                            MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(
+                                            MainTab.OWNER -> OwnerScreen(
+                                                preferences = prefs,
+                                                likedTracks = likedTracks,
+                                                listenHistory = listenHistory,
+                                                localPlaylistCount = localPlaylists.size,
+                                                localAudioCount = localAudioTracks.size,
                                                 subscribedArtists = subscribedArtists,
-                                                subscribedArtistIds = subscribedArtistIds,
-                                                groups = subscriptionGroups,
-                                                feedState = subscriptionsFeedState,
                                                 currentTrackId = playbackState.currentTrack?.id,
                                                 likedTrackIds = likedTrackIds,
-                                                onSelectGroup = viewModel::selectSubscriptionGroup,
-                                                onCreateGroup = viewModel::createSubscriptionGroup,
-                                                onDeleteGroup = viewModel::deleteSubscriptionGroup,
-                                                onRefreshFeed = viewModel::refreshSubscriptionsFeed,
+                                                onUpdateOwnerProfile = viewModel::setOwnerProfile,
+                                                onToggleCoverAdaptiveTheme = viewModel::setCoverAdaptiveTheme,
+                                                onOpenSettings = { pushScreen(AppScreen.Settings) },
+                                                onOpenLiked = {
+                                                    viewModel.openSpecialLibraryCollection("LIKED")
+                                                    pushScreen(AppScreen.PlaylistDetail)
+                                                },
+                                                onOpenHistory = {
+                                                    viewModel.openSpecialLibraryCollection("HISTORY")
+                                                    pushScreen(AppScreen.PlaylistDetail)
+                                                },
+                                                onOpenLibrary = { activeTab = MainTab.LIBRARY },
+                                                onOpenLocalAudio = {
+                                                    viewModel.openSpecialLibraryCollection("LOCAL_AUDIO")
+                                                    pushScreen(AppScreen.PlaylistDetail)
+                                                },
                                                 onOpenArtist = { artist ->
                                                     viewModel.openArtist(artist.id, artist.source, artist.name)
                                                     pushScreen(AppScreen.ArtistDetail)
                                                 },
-                                                onToggleSubscribe = viewModel::toggleSubscribe,
                                                 onPlayTrackList = viewModel::playTrackList,
                                                 onTrackMoreClick = { optionsTrack = it },
                                                 bottomContentPadding = listBottomPadding
@@ -657,7 +648,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     onQueryChange = viewModel::onSearchQueryChanged,
                                     onSearch = { q -> viewModel.executeSearch(q) },
                                     onSelectFilter = viewModel::onSearchFilterSelected,
-                                    onSelectRefinement = viewModel::onSearchRefinementSelected,
+                                    onLoadMoreTracks = viewModel::loadMoreSearchTracks,
                                     onDeleteHistoryItem = viewModel::deleteSearchHistoryItem,
                                     onClearHistory = viewModel::clearSearchHistory,
                                     onPlayTrackList = viewModel::playTrackList,
@@ -806,10 +797,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         FloatingNavigationIsland(
                             activeTab = activeTab,
                             isDarkTheme = isDarkTheme,
-                            onSelectTab = { tab ->
-                                activeTab = tab
-                                if (tab == MainTab.SUBSCRIPTIONS) viewModel.refreshSubscriptionsFeed()
-                            }
+                            onSelectTab = { tab -> activeTab = tab }
                         )
                     }
                 }
@@ -908,8 +896,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 }
 
 /**
- * Flagship frosted-glass bottom navigation island pairing seamlessly with the
- * floating MiniPlayerBar hovering cleanly above it.
+ * Sleek centered floating Capsule navigation bar (`CircleShape`) pairing effortlessly
+ * below the floating MiniPlayerBar with cover-adaptive frosted glass styling.
  */
 @Composable
 private fun FloatingNavigationIsland(
@@ -918,89 +906,95 @@ private fun FloatingNavigationIsland(
     onSelectTab: (MainTab) -> Unit
 ) {
     val coverPalette = LocalCoverPalette.current
-    val dockShape = RoundedCornerShape(24.dp)
-    val dockBg = if (isDarkTheme) {
-        lerp(Color(0xFF13151C), coverPalette.deepBackdrop, 0.28f).copy(alpha = 0.94f)
+    val capsuleShape = CircleShape
+    val capsuleBg = if (isDarkTheme) {
+        lerp(Color(0xFF13151C), coverPalette.deepBackdrop, 0.30f).copy(alpha = 0.95f)
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
     }
     val borderBrush = Brush.verticalGradient(
         colors = if (isDarkTheme) {
-            listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.04f))
+            listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))
         } else {
             listOf(
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
             )
         }
     )
     val selectedColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.primary
-    val unselectedColor = if (isDarkTheme) Color.White.copy(alpha = 0.52f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val unselectedColor = if (isDarkTheme) Color.White.copy(alpha = 0.50f) else MaterialTheme.colorScheme.onSurfaceVariant
 
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .shadow(
-                elevation = 16.dp,
-                shape = dockShape,
-                ambientColor = Color.Black.copy(alpha = 0.42f),
-                spotColor = Color.Black.copy(alpha = 0.58f)
-            )
-            .clip(dockShape)
-            .border(0.75.dp, borderBrush, dockShape),
-        color = dockBg,
-        contentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface,
-        shape = dockShape
+            .padding(horizontal = 22.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Row(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .shadow(
+                    elevation = 18.dp,
+                    shape = capsuleShape,
+                    ambientColor = Color.Black.copy(alpha = 0.45f),
+                    spotColor = Color.Black.copy(alpha = 0.62f)
+                )
+                .clip(capsuleShape)
+                .border(0.75.dp, borderBrush, capsuleShape),
+            color = capsuleBg,
+            contentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface,
+            shape = capsuleShape
         ) {
-            MainTab.entries.forEach { tab ->
-                val selected = activeTab == tab
-                val label = stringResource(tab.labelRes)
-                val pillBg = if (selected) {
-                    if (isDarkTheme) Color.White.copy(alpha = 0.12f)
-                    else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                } else {
-                    Color.Transparent
-                }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    val label = stringResource(tab.labelRes)
+                    val pillBg = if (selected) {
+                        if (isDarkTheme) Color.White.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        Color.Transparent
+                    }
 
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(pillBg)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { onSelectTab(tab) }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
+                            )
+                            .padding(vertical = 7.dp, horizontal = 4.dp)
+                            .testTag("nav_bar_${tab.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = label,
+                            tint = if (selected) selectedColor else unselectedColor,
+                            modifier = Modifier.size(21.dp)
                         )
-                        .padding(vertical = 6.dp, horizontal = 4.dp)
-                        .testTag("nav_bar_${tab.name.lowercase()}"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = label,
-                        tint = if (selected) selectedColor else unselectedColor,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                        ),
-                        color = if (selected) selectedColor else unselectedColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (selected) selectedColor else unselectedColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

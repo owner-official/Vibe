@@ -241,6 +241,28 @@ object YouTubeMusicInnerTubeClient {
         }
     }
 
+    /**
+     * Unfiltered YouTube Music Top Search (no strict Songs-only filter):
+     * Returns the official Top Result card (`musicCardShelfRenderer`) plus the most popular
+     * official songs & music videos with real play/view counts (millions/billions of views).
+     */
+    fun searchPopularTracks(
+        query: String,
+        genreLabel: String = ""
+    ): List<Track> {
+        val cleanQuery = query.trim().ifBlank { "top songs" }
+        val json = postMusicEndpoint(
+            "search",
+            JSONObject().put("query", cleanQuery)
+        ) ?: return emptyList()
+
+        val cardTop = extractCardShelfTracks(json, genreLabel)
+        val shelfItems = extractResponsiveTracks(json, genreLabel)
+        val merged = (cardTop + shelfItems).distinctBy { it.id }
+        val fullLength = merged.filter { isFullLengthOrUnknown(it) }
+        return if (fullLength.isNotEmpty()) fullLength + merged.filterNot { isFullLengthOrUnknown(it) } else merged
+    }
+
     fun fetchSearchSuggestions(query: String): List<String> {
         val clean = query.trim()
         if (clean.length < 2) return emptyList()
@@ -758,6 +780,69 @@ object YouTubeMusicInnerTubeClient {
     // -------------------------------------------------------------------------
     // Recursive YouTube Music JSON Parsing Helpers
     // -------------------------------------------------------------------------
+    private fun extractCardShelfTracks(root: JSONObject, genreLabel: String): List<Track> {
+        val out = mutableListOf<Track>()
+        collectObjectsByKey(root, "musicCardShelfRenderer") { card ->
+            val videoId = card.optJSONObject("title")
+                ?.optJSONArray("runs")
+                ?.let { runs ->
+                    (0 until runs.length()).firstNotNullOfOrNull { idx ->
+                        runs.optJSONObject(idx)
+                            ?.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("watchEndpoint")
+                            ?.optString("videoId")
+                            ?.takeIf { it.length == 11 }
+                    }
+                }
+                ?: card.optJSONObject("onTap")
+                    ?.optJSONObject("watchEndpoint")
+                    ?.optString("videoId")
+                    ?.takeIf { it.length == 11 }
+                ?: return@collectObjectsByKey
+
+            val title = extractRunsText(card.optJSONObject("title")).ifBlank { return@collectObjectsByKey }
+            val subtitle = extractRunsText(card.optJSONObject("subtitle"))
+            val parts = subtitle.split("•").map { it.trim() }.filter { it.isNotBlank() }
+
+            var durationSec = 0
+            var playCount = 0L
+            for (p in parts) {
+                if (durationSec <= 0) {
+                    val d = parseDurationText(p)
+                    if (d > 0) durationSec = d
+                }
+                if (playCount <= 0L) {
+                    val c = parseCompactPlayCount(p)
+                    if (c > 0L) playCount = c
+                }
+            }
+
+            val artistPart = parts.firstOrNull { part ->
+                val lower = part.lowercase()
+                lower != "song" && lower != "video" && !part.contains(":") &&
+                    !lower.contains("plays") && !lower.contains("views")
+            } ?: parts.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
+
+            val art = extractBestThumbnail(card)
+            out.add(
+                Track(
+                    id = videoId,
+                    title = title,
+                    artistId = "",
+                    artistName = artistPart,
+                    artworkUrl = art,
+                    streamUrl = "yt://$videoId",
+                    durationSeconds = durationSec,
+                    genre = genreLabel,
+                    playCount = playCount,
+                    isLocal = false,
+                    source = TrackSource.YOUTUBE_MUSIC
+                )
+            )
+        }
+        return out
+    }
+
     private fun extractResponsiveTracks(root: JSONObject, genreLabel: String): List<Track> {
         val out = mutableListOf<Track>()
         collectObjectsByKey(root, "musicResponsiveListItemRenderer") { item ->
@@ -769,14 +854,39 @@ object YouTubeMusicInnerTubeClient {
             val fixedDurText = if (fixedCols != null) extractFlexColumnText(fixedCols, 0) else ""
 
             val parts = metaText.split("•").map { it.trim() }.filter { it.isNotBlank() }
+            // Filter out non-music Podcast / Episode items from unfiltered YouTube Music search
+            if (parts.any { it.equals("Episode", ignoreCase = true) || it.equals("Podcast", ignoreCase = true) }) {
+                return@collectObjectsByKey
+            }
+            // Also inspect additional flexColumns (col 2, col 3) where YouTube Music puts play/view counts!
+            val allMetaParts = buildList {
+                addAll(parts)
+                for (c in 2 until cols.length()) {
+                    val extraText = extractFlexColumnText(cols, c)
+                    if (extraText.isNotBlank()) {
+                        addAll(extraText.split("•").map { it.trim() }.filter { it.isNotBlank() })
+                    }
+                }
+            }
+
             var durationSec = parseDurationText(fixedDurText)
             if (durationSec <= 0) {
-                for (p in parts.reversed()) {
+                for (p in allMetaParts.reversed()) {
                     val parsed = parseDurationText(p)
                     if (parsed > 0) {
                         durationSec = parsed
                         break
                     }
+                }
+            }
+
+            // Parse play/view count across all flexColumns (e.g. "4.2B plays", "850M views", "120K plays")
+            var playCount = 0L
+            for (p in allMetaParts) {
+                val parsedCount = parseCompactPlayCount(p)
+                if (parsedCount > 0L) {
+                    playCount = parsedCount
+                    break
                 }
             }
 
@@ -799,12 +909,28 @@ object YouTubeMusicInnerTubeClient {
                     streamUrl = "yt://$videoId",
                     durationSeconds = durationSec,
                     genre = genreLabel,
+                    playCount = playCount,
                     isLocal = false,
                     source = TrackSource.YOUTUBE_MUSIC
                 )
             )
         }
         return out
+    }
+
+    private val compactCountRegex = Regex("""(\d+(?:\.\d+)?)\s*([kmbKMB])?\s*(?:plays?|views?)""")
+
+    private fun parseCompactPlayCount(raw: String): Long {
+        val m = compactCountRegex.find(raw.lowercase()) ?: return 0L
+        val num = m.groupValues.getOrNull(1)?.toDoubleOrNull() ?: return 0L
+        val suffix = m.groupValues.getOrNull(2).orEmpty().lowercase()
+        val mult = when (suffix) {
+            "b" -> 1_000_000_000.0
+            "m" -> 1_000_000.0
+            "k" -> 1_000.0
+            else -> 1.0
+        }
+        return (num * mult).toLong().coerceAtLeast(0L)
     }
 
     private fun extractTwoRowPlaylists(root: JSONObject): List<RemotePlaylist> {

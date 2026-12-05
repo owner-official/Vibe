@@ -228,7 +228,9 @@ data class UserPreferences(
     val eqPreset: EqualizerPreset = EqualizerPreset.FLAT,
     val pauseListenHistory: Boolean = false,
     val pauseSearchHistory: Boolean = false,
-    val autoplayNext: Boolean = true
+    val autoplayNext: Boolean = true,
+    val ownerName: String = "Owner",
+    val ownerTagline: String = "Pure vibes · Studio sound"
 )
 
 data class PlaybackState(

@@ -1,6 +1,6 @@
 {
-  "name": "Sonora",
-  "description": "A privacy-first, LibreTube-inspired Android music streaming app with Material You & AMOLED themes, real audio streaming, local file playback, subscriptions, playlists, queue, sleep timer, and equalizer.",
+  "name": "Owner's Vibe",
+  "description": "Owner's Vibe — a sleek, cover-adaptive Android music streaming app with high-definition full-length audio, smart search, synced lyrics, custom playlists, 5-band EQ, sleep timer, and personal owner hub.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

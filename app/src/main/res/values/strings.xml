@@ -1,7 +1,8 @@
 <resources>
-    <string name="app_name">Sonora</string>
+    <string name="app_name">Owner\'s Vibe</string>
     <string name="nav_home">Home</string>
     <string name="nav_trends">Trends</string>
+    <string name="nav_owner">Owner</string>
     <string name="nav_subscriptions">Subscriptions</string>
     <string name="nav_library">Library</string>
     <string name="action_search">Search</string>
@@ -49,5 +50,5 @@
     <string name="cd_close_player">Close player</string>
     <string name="cd_minimize_player">Minimize player</string>
     <string name="cd_album_art">Album artwork</string>
-    <string name="notification_channel_playback">Music Playback</string>
+    <string name="notification_channel_playback">Owner\'s Vibe Playback</string>
 </resources>

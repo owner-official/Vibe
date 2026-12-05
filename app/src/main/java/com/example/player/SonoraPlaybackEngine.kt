@@ -65,6 +65,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var sponsorBlockEnabled: Boolean = true
     private var radioAutoplayEnabled: Boolean = true
     private var originalQueue: List<Track> = emptyList()
+    private val radioAppendedTrackIds = mutableSetOf<String>()
     private var currentAttemptStage: Int = 0
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
@@ -140,14 +141,23 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
                 Player.STATE_ENDED -> {
                     _state.update { it.copy(isBuffering = false, isPlaying = false) }
-                    if (_state.value.sleepTimerEndOfTrack) {
-                        cancelSleepTimer()
-                        exoPlayer.pause()
-                    } else if (_state.value.repeatMode == RepeatMode.ONE) {
-                        exoPlayer.seekTo(0L)
-                        exoPlayer.play()
-                    } else if (autoplayNext) {
-                        skipNext(fromAutoAdvance = true)
+                    val cur = _state.value
+                    when {
+                        cur.sleepTimerEndOfTrack -> {
+                            cancelSleepTimer()
+                            exoPlayer.pause()
+                        }
+                        cur.repeatMode == RepeatMode.ONE -> {
+                            exoPlayer.seekTo(0L)
+                            exoPlayer.play()
+                        }
+                        cur.repeatMode == RepeatMode.ALL -> {
+                            // Strictly loop the active playlist/queue without fetching external tracks
+                            skipNext(fromAutoAdvance = true)
+                        }
+                        autoplayNext -> {
+                            skipNext(fromAutoAdvance = true)
+                        }
                     }
                 }
                 Player.STATE_IDLE -> {
@@ -245,6 +255,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         shuffle: Boolean = false
     ) {
         if (tracks.isEmpty()) return
+        radioAppendJob?.cancel()
+        radioAppendedTrackIds.clear()
         originalQueue = tracks
         val safeStart = startIndex.coerceIn(0, tracks.lastIndex)
         val queueToUse = if (shuffle) {
@@ -295,7 +307,22 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             playSingleTrack(track)
             return
         }
+        radioAppendedTrackIds.remove(track.id)
+        originalQueue = originalQueue + track
         _state.update { it.copy(queue = cur.queue + track) }
+    }
+
+    /**
+     * If the user adds a song to a local playlist while that same playlist is currently playing,
+     * include the new track directly in the active playlist loop (without triggering radio fetch).
+     */
+    fun appendTrackIfPlayingSource(playlistName: String, track: Track) {
+        val cur = _state.value
+        if (cur.queue.isEmpty() || !cur.playbackSourceLabel.equals(playlistName, ignoreCase = true)) return
+        if (cur.queue.any { it.id == track.id }) return
+        radioAppendedTrackIds.remove(track.id)
+        originalQueue = originalQueue + track
+        _state.update { it.copy(queue = it.queue + track) }
     }
 
     fun removeFromQueue(index: Int) {
@@ -420,10 +447,33 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     fun cycleRepeatMode() {
-        val next = when (_state.value.repeatMode) {
+        val cur = _state.value
+        val next = when (cur.repeatMode) {
             RepeatMode.OFF -> RepeatMode.ALL
             RepeatMode.ALL -> RepeatMode.ONE
             RepeatMode.ONE -> RepeatMode.OFF
+        }
+        if (next == RepeatMode.ALL || next == RepeatMode.ONE) {
+            // Cancel any in-flight upcoming radio fetch and strip previously auto-appended radio tracks
+            // so Repeat All strictly loops ONLY the user's playlist/queue tracks.
+            radioAppendJob?.cancel()
+            if (radioAppendedTrackIds.isNotEmpty()) {
+                val activeTrackId = cur.currentTrack?.id
+                val cleanedQueue = cur.queue.filter { t ->
+                    t.id !in radioAppendedTrackIds || t.id == activeTrackId
+                }.ifEmpty { cur.queue }
+                radioAppendedTrackIds.clear()
+                val newIdx = cleanedQueue.indexOfFirst { it.id == activeTrackId }
+                    .takeIf { it >= 0 } ?: cur.currentIndex.coerceIn(0, cleanedQueue.lastIndex.coerceAtLeast(0))
+                _state.update {
+                    it.copy(
+                        repeatMode = next,
+                        queue = cleanedQueue,
+                        currentIndex = newIdx
+                    )
+                }
+                return
+            }
         }
         _state.update { it.copy(repeatMode = next) }
     }
@@ -509,10 +559,18 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private fun appendRelatedToQueueIfMissing(candidates: List<Track>) {
         if (candidates.isEmpty()) return
+        // Strict guard: NEVER inject external upcoming tracks when Repeat All or Repeat One is active
+        if (_state.value.repeatMode != RepeatMode.OFF) return
         _state.update { cur ->
+            if (cur.repeatMode != RepeatMode.OFF) return@update cur
             val existingIds = cur.queue.map { it.id }.toSet()
             val fresh = candidates.filter { it.id !in existingIds }.take(10)
-            if (fresh.isEmpty()) cur else cur.copy(queue = cur.queue + fresh)
+            if (fresh.isEmpty()) {
+                cur
+            } else {
+                fresh.forEach { radioAppendedTrackIds.add(it.id) }
+                cur.copy(queue = cur.queue + fresh)
+            }
         }
     }
 
@@ -610,26 +668,40 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 )
             }
 
-            // Auto-Radio: keep queue populated when near the end of PlayingQueue
-            if (radioAutoplayEnabled && _state.value.currentIndex >= _state.value.queue.lastIndex) {
+            // Auto-Radio: ONLY populate upcoming related tracks when Repeat mode is OFF.
+            // When Repeat All or Repeat One is active, strictly repeat the active playlist/queue only!
+            val stateSnapshot = _state.value
+            if (radioAutoplayEnabled &&
+                stateSnapshot.repeatMode == RepeatMode.OFF &&
+                stateSnapshot.currentIndex >= stateSnapshot.queue.lastIndex
+            ) {
                 if (resolved.relatedTracks.isNotEmpty()) {
                     appendRelatedToQueueIfMissing(resolved.relatedTracks)
                 } else if (!isRecovery) {
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
                         val fetched = runCatching { relatedTracksResolver?.invoke(track) }.getOrNull().orEmpty()
-                        appendRelatedToQueueIfMissing(fetched)
+                        if (_state.value.repeatMode == RepeatMode.OFF) {
+                            appendRelatedToQueueIfMissing(fetched)
+                        }
                     }
                 }
             }
 
             ensureMediaSessionConnected()
 
+            val artistLine = if (track.artistName.isNotBlank()) {
+                "${track.artistName} • Streaming from Owner Vibe"
+            } else {
+                "Streaming from Owner Vibe"
+            }
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setDisplayTitle(track.title)
-                .setArtist(track.artistName)
-                .setAlbumTitle(track.genre.ifBlank { "Sonora" })
+                .setArtist(artistLine)
+                .setSubtitle("Streaming from Owner Vibe")
+                .setAlbumTitle("Streaming from Owner Vibe")
+                .setStation("Streaming from Owner Vibe")
                 .apply {
                     track.artworkUrl?.takeIf { it.startsWith("http") }?.let { setArtworkUri(Uri.parse(it)) }
                 }

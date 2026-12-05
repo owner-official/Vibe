@@ -119,7 +119,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Sonora Audio · ${preferences.audioQuality.label}",
+                        text = "Owner's Vibe Audio · ${preferences.audioQuality.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -426,7 +426,7 @@ fun SettingsScreen(
         // 5. App Info Footer
         item(key = "section_build_info") {
             SettingsSectionCard(
-                title = "Sonora Engine",
+                title = "Owner's Vibe Engine",
                 icon = Icons.Rounded.Bolt
             ) {
                 Row(
@@ -436,7 +436,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Sonora v${BuildConfig.VERSION_NAME}",
+                            text = "Owner's Vibe v${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )

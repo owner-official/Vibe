@@ -23,6 +23,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Sonora"
+rootProject.name = "Owner's Vibe"
 
 include(":app")

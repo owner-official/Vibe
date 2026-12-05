@@ -59,6 +59,7 @@ fun TrendsScreen(
     onRetry: () -> Unit,
     onPlayTrackList: (List<Track>, Int, String, Boolean) -> Unit,
     onTrackMoreClick: (Track) -> Unit,
+    onLoadMore: () -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     val timeOptions = listOf(
@@ -246,7 +247,8 @@ fun TrendsScreen(
                 }
             }
         } else {
-            itemsIndexed(state.tracks, key = { _, t -> "chart_${t.id}" }) { index, track ->
+            val visibleTracks = state.tracks.take(state.visibleTrackCount)
+            itemsIndexed(visibleTracks, key = { _, t -> "chart_${t.id}" }) { index, track ->
                 TrackListRow(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
@@ -258,6 +260,14 @@ fun TrendsScreen(
                     onMoreClick = { onTrackMoreClick(track) },
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
+            }
+            if (state.tracks.size > state.visibleTrackCount) {
+                item(key = "trends_load_more") {
+                    LoadMoreSongsButton(
+                        isLoading = false,
+                        onClick = onLoadMore
+                    )
+                }
             }
         }
     }

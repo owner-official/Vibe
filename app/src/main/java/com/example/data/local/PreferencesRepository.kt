@@ -39,6 +39,8 @@ class PreferencesRepository(private val context: Context) {
         val PAUSE_LISTEN_HISTORY = booleanPreferencesKey("pause_listen_history")
         val PAUSE_SEARCH_HISTORY = booleanPreferencesKey("pause_search_history")
         val AUTOPLAY_NEXT = booleanPreferencesKey("autoplay_next")
+        val OWNER_NAME = stringPreferencesKey("owner_name")
+        val OWNER_TAGLINE = stringPreferencesKey("owner_tagline")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -69,7 +71,9 @@ class PreferencesRepository(private val context: Context) {
             } ?: EqualizerPreset.FLAT,
             pauseListenHistory = prefs[Keys.PAUSE_LISTEN_HISTORY] ?: false,
             pauseSearchHistory = prefs[Keys.PAUSE_SEARCH_HISTORY] ?: false,
-            autoplayNext = prefs[Keys.AUTOPLAY_NEXT] ?: true
+            autoplayNext = prefs[Keys.AUTOPLAY_NEXT] ?: true,
+            ownerName = prefs[Keys.OWNER_NAME]?.takeIf { it.isNotBlank() } ?: "Owner",
+            ownerTagline = prefs[Keys.OWNER_TAGLINE]?.takeIf { it.isNotBlank() } ?: "Pure vibes · Studio sound"
         )
     }
 
@@ -140,5 +144,12 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAutoplayNext(enabled: Boolean) {
         context.sonoraDataStore.edit { it[Keys.AUTOPLAY_NEXT] = enabled }
+    }
+
+    suspend fun setOwnerProfile(name: String, tagline: String) {
+        context.sonoraDataStore.edit {
+            it[Keys.OWNER_NAME] = name.trim().ifBlank { "Owner" }
+            it[Keys.OWNER_TAGLINE] = tagline.trim().ifBlank { "Pure vibes · Studio sound" }
+        }
     }
 }

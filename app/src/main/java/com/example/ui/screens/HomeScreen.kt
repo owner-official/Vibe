@@ -78,6 +78,7 @@ fun HomeScreen(
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onImportLocalAudio: () -> Unit,
+    onLoadMoreTrending: () -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     LazyColumn(
@@ -125,26 +126,25 @@ fun HomeScreen(
 
         // Featured Hero Banner (Editorial Studio Card)
         item(key = "hero_banner") {
-            val heroShape = RoundedCornerShape(26.dp)
+            val heroShape = RoundedCornerShape(24.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .height(216.dp)
+                    .height(210.dp)
                     .shadow(
-                        elevation = 18.dp,
+                        elevation = 14.dp,
                         shape = heroShape,
-                        ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                        ambientColor = Color.Black.copy(alpha = 0.45f),
+                        spotColor = Color.Black.copy(alpha = 0.55f)
                     )
                     .clip(heroShape)
                     .border(
-                        width = 1.dp,
-                        brush = Brush.linearGradient(
+                        width = 0.75.dp,
+                        brush = Brush.verticalGradient(
                             colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                                Color.White.copy(alpha = 0.12f),
-                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+                                Color.White.copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.04f)
                             )
                         ),
                         shape = heroShape
@@ -338,7 +338,8 @@ fun HomeScreen(
                     onActionClick = onOpenTrendsTab
                 )
             }
-            itemsIndexed(state.trendingTracks.take(10), key = { _, t -> "home_trend_${t.id}" }) { index, track ->
+            val visibleTrending = state.trendingTracks.take(state.visibleTrendingCount)
+            itemsIndexed(visibleTrending, key = { _, t -> "home_trend_${t.id}" }) { index, track ->
                 TrackListRow(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
@@ -350,6 +351,14 @@ fun HomeScreen(
                     onMoreClick = { onTrackMoreClick(track) },
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
+            }
+            if (state.trendingTracks.size > state.visibleTrendingCount) {
+                item(key = "home_load_more") {
+                    LoadMoreSongsButton(
+                        isLoading = false,
+                        onClick = onLoadMoreTrending
+                    )
+                }
             }
         }
 
