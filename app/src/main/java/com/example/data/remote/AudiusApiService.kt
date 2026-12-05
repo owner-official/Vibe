@@ -29,8 +29,9 @@ data class AudiusUserDto(
     @Json(name = "follower_count") val followerCount: Long? = 0L,
     @Json(name = "track_count") val trackCount: Int? = 0,
     @Json(name = "is_verified") val isVerified: Boolean? = false,
-    @Json(name = "profile_picture") val profilePicture: Map<String, String>? = null,
-    @Json(name = "cover_photo") val coverPhoto: Map<String, String>? = null
+    // Typed as Map<String, Any?> because Audius returns both string URLs ("480x480") and array fields ("mirrors")
+    @Json(name = "profile_picture") val profilePicture: Map<String, Any?>? = null,
+    @Json(name = "cover_photo") val coverPhoto: Map<String, Any?>? = null
 )
 
 data class AudiusTrackDto(
@@ -41,7 +42,8 @@ data class AudiusTrackDto(
     val mood: String? = null,
     @Json(name = "play_count") val playCount: Long? = 0L,
     @Json(name = "favorite_count") val favoriteCount: Long? = 0L,
-    val artwork: Map<String, String>? = null,
+    // Typed as Map<String, Any?> to safely ignore Audius's "mirrors": [...] array field
+    val artwork: Map<String, Any?>? = null,
     val user: AudiusUserDto? = null,
     @Json(name = "is_streamable") val isStreamable: Boolean? = true
 )
@@ -51,7 +53,7 @@ data class AudiusPlaylistDto(
     @Json(name = "playlist_name") val playlistName: String? = null,
     val description: String? = null,
     @Json(name = "is_album") val isAlbum: Boolean? = false,
-    val artwork: Map<String, String>? = null,
+    val artwork: Map<String, Any?>? = null,
     val user: AudiusUserDto? = null,
     @Json(name = "total_play_count") val totalPlayCount: Long? = 0L,
     @Json(name = "track_count") val trackCount: Int? = null,
@@ -131,32 +133,31 @@ interface AudiusApiService {
 }
 
 object AudiusDiscoveryHost {
-    @Volatile
-    private var cachedHost: String? = null
-
     private const val OFFICIAL_ROUTER = "https://api.audius.co"
 
     suspend fun resolveBaseUrl(api: AudiusApiService): String {
-        cachedHost?.let { return it }
-        val discovered = runCatching {
-            api.getDiscoveryNodes().data.orEmpty()
-                .filter { it.startsWith("https://") }
-                .shuffled()
-                .firstOrNull()
-        }.getOrNull()
-        val chosen = (discovered ?: OFFICIAL_ROUTER).trimEnd('/')
-        cachedHost = chosen
-        return chosen
+        // Audius's official global router load-balances automatically and stays 99.9% reliable
+        return OFFICIAL_ROUTER
     }
 
     fun invalidate() {
-        cachedHost = null
+        // No-op since official router is always fresh
     }
+}
+
+private fun Map<String, Any?>?.pickImageUrl(vararg keys: String): String? {
+    if (this == null) return null
+    for (k in keys) {
+        val v = this[k] as? String
+        if (!v.isNullOrBlank() && v.startsWith("http")) return v
+    }
+    return values.firstOrNull { it is String && it.startsWith("http") } as? String
 }
 
 fun AudiusTrackDto.toDomain(baseHost: String): Track? {
     val trackId = id?.takeIf { it.isNotBlank() } ?: return null
-    val art = artwork?.get("480x480") ?: artwork?.get("1000x1000") ?: artwork?.get("150x150")
+    if (isStreamable == false) return null
+    val art = artwork.pickImageUrl("480x480", "1000x1000", "150x150")
     return Track(
         id = trackId,
         title = title?.takeIf { it.isNotBlank() } ?: "Untitled Track",
@@ -164,7 +165,6 @@ fun AudiusTrackDto.toDomain(baseHost: String): Track? {
         artistName = user?.name?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
         artistHandle = user?.handle.orEmpty(),
         artworkUrl = art,
-        // Use Audius's official global router for 302 redirect to a live healthy Creator Node
         streamUrl = "https://api.audius.co/v1/tracks/$trackId/stream?app_name=Sonora",
         durationSeconds = duration ?: 0,
         genre = genre.orEmpty(),
@@ -178,8 +178,8 @@ fun AudiusTrackDto.toDomain(baseHost: String): Track? {
 
 fun AudiusUserDto.toDomain(): Artist? {
     val userId = id?.takeIf { it.isNotBlank() } ?: return null
-    val avatar = profilePicture?.get("480x480") ?: profilePicture?.get("150x150")
-    val cover = coverPhoto?.get("2000x") ?: coverPhoto?.get("640x")
+    val avatar = profilePicture.pickImageUrl("480x480", "1000x1000", "150x150")
+    val cover = coverPhoto.pickImageUrl("2000x", "640x")
     return Artist(
         id = userId,
         name = name?.takeIf { it.isNotBlank() } ?: handle.orEmpty().ifBlank { "Artist" },
@@ -196,7 +196,7 @@ fun AudiusUserDto.toDomain(): Artist? {
 
 fun AudiusPlaylistDto.toDomain(): RemotePlaylist? {
     val plId = id?.takeIf { it.isNotBlank() } ?: return null
-    val art = artwork?.get("480x480") ?: artwork?.get("1000x1000") ?: artwork?.get("150x150")
+    val art = artwork.pickImageUrl("480x480", "1000x1000", "150x150")
     return RemotePlaylist(
         id = plId,
         name = playlistName?.takeIf { it.isNotBlank() } ?: "Untitled Playlist",

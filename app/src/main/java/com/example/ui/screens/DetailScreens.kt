@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,15 +22,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,10 +51,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -99,7 +102,7 @@ fun ArtistDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(226.dp)
             ) {
                 ArtworkImage(
                     url = artist?.coverUrl ?: artist?.avatarUrl,
@@ -125,14 +128,15 @@ fun ArtistDetailScreen(
                     onClick = onBack,
                     modifier = Modifier
                         .statusBarsPadding()
-                        .padding(8.dp)
+                        .padding(10.dp)
                         .size(48.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .border(0.8.dp, Color.White.copy(alpha = 0.2f), CircleShape)
                         .testTag("artist_back_button")
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
+                        Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(R.string.cd_back),
                         tint = Color.White
                     )
@@ -147,7 +151,10 @@ fun ArtistDetailScreen(
                     ArtworkImage(
                         url = artist?.avatarUrl,
                         contentDescription = artist?.name,
-                        modifier = Modifier.size(76.dp),
+                        modifier = Modifier
+                            .size(80.dp)
+                            .shadow(12.dp, CircleShape)
+                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), CircleShape),
                         shape = CircleShape
                     )
                     Spacer(Modifier.width(14.dp))
@@ -155,7 +162,7 @@ fun ArtistDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = artist?.name ?: "Loading…",
-                                style = MaterialTheme.typography.headlineSmall,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -164,7 +171,7 @@ fun ArtistDetailScreen(
                             if (artist?.isVerified == true) {
                                 Spacer(Modifier.width(6.dp))
                                 Icon(
-                                    Icons.Filled.Verified,
+                                    Icons.Rounded.Verified,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.secondary,
                                     modifier = Modifier.size(20.dp)
@@ -186,7 +193,7 @@ fun ArtistDetailScreen(
         // Subscribe + Group + Play actions
         if (artist != null) {
             item(key = "artist_actions") {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     if (artist.bio.isNotBlank()) {
                         Text(
                             text = artist.bio,
@@ -205,19 +212,21 @@ fun ArtistDetailScreen(
                         if (isSubscribed) {
                             OutlinedButton(
                                 onClick = { onToggleSubscribe(artist) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(46.dp)
                                     .testTag("artist_subscribe_button")
                             ) {
-                                Text(stringResource(R.string.action_subscribed))
+                                Text(stringResource(R.string.action_subscribed), fontWeight = FontWeight.SemiBold)
                             }
                             if (availableGroups.isNotEmpty()) {
                                 FilledTonalButton(
                                     onClick = { showGroupDialog = true },
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = CircleShape,
+                                    modifier = Modifier.height(46.dp)
                                 ) {
-                                    Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(currentGroup.ifBlank { "Group" })
                                 }
@@ -225,12 +234,13 @@ fun ArtistDetailScreen(
                         } else {
                             Button(
                                 onClick = { onToggleSubscribe(artist) },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(46.dp)
                                     .testTag("artist_subscribe_button")
                             ) {
-                                Text(stringResource(R.string.action_subscribe))
+                                Text(stringResource(R.string.action_subscribe), fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -243,21 +253,25 @@ fun ArtistDetailScreen(
                         ) {
                             Button(
                                 onClick = { onPlayTrackList(state.tracks, 0, artist.name, false) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
                             ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_play_all))
+                                Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold)
                             }
                             FilledTonalButton(
                                 onClick = { onPlayTrackList(state.tracks, 0, "${artist.name} · Shuffle", true) },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.weight(1f)
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
                             ) {
-                                Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_shuffle))
+                                Text(stringResource(R.string.action_shuffle), fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -393,7 +407,11 @@ fun PlaylistDetailScreen(
                         .size(48.dp)
                         .testTag("playlist_back_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                    Icon(
+                        Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -405,7 +423,7 @@ fun PlaylistDetailScreen(
                                 .testTag("playlist_bookmark_button")
                         ) {
                             Icon(
-                                imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                                 contentDescription = "Bookmark playlist",
                                 tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
@@ -413,7 +431,7 @@ fun PlaylistDetailScreen(
                     }
                     if (state.isSpecialLibraryType == "HISTORY" && resolvedTracks.isNotEmpty() && onClearHistory != null) {
                         TextButton(onClick = onClearHistory) {
-                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(stringResource(R.string.action_clear))
                         }
@@ -421,10 +439,10 @@ fun PlaylistDetailScreen(
                     if (state.isSpecialLibraryType == "LOCAL_AUDIO" && onImportLocalAudio != null) {
                         FilledTonalButton(
                             onClick = onImportLocalAudio,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = CircleShape,
                             modifier = Modifier.padding(end = 8.dp)
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Import")
                         }
@@ -433,35 +451,70 @@ fun PlaylistDetailScreen(
             }
         }
 
-        // Playlist Cover & Meta
+        // Elevated Playlist Hero Card
         item(key = "pl_header") {
-            Row(
+            val heroShape = RoundedCornerShape(24.dp)
+            Surface(
+                shape = heroShape,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        ),
+                        heroShape
+                    )
             ) {
-                ArtworkImage(
-                    url = state.artworkUrl ?: resolvedTracks.firstOrNull()?.artworkUrl,
-                    contentDescription = state.title,
-                    modifier = Modifier.size(110.dp),
-                    shape = RoundedCornerShape(20.dp)
-                )
-                Spacer(Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "${resolvedTracks.size} tracks · ${state.subtitle}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                        .padding(16.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ArtworkImage(
+                            url = state.artworkUrl ?: resolvedTracks.firstOrNull()?.artworkUrl,
+                            contentDescription = state.title,
+                            modifier = Modifier
+                                .size(112.dp)
+                                .shadow(12.dp, RoundedCornerShape(18.dp))
+                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp)),
+                            shape = RoundedCornerShape(18.dp)
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.title,
+                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "${resolvedTracks.size} tracks · ${state.subtitle}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -477,25 +530,27 @@ fun PlaylistDetailScreen(
                 ) {
                     Button(
                         onClick = { onPlayTrackList(resolvedTracks, 0, state.title, false) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .height(48.dp)
                             .testTag("playlist_play_all")
                     ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_play_all))
+                        Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold)
                     }
                     FilledTonalButton(
                         onClick = { onPlayTrackList(resolvedTracks, 0, "${state.title} · Shuffle", true) },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
+                            .height(48.dp)
                             .testTag("playlist_shuffle_all")
                     ) {
-                        Icon(Icons.Filled.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_shuffle))
+                        Text(stringResource(R.string.action_shuffle), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }

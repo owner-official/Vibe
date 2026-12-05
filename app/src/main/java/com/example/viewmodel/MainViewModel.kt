@@ -57,14 +57,24 @@ data class TrendsUiState(
 )
 
 enum class SearchFilter(val label: String) {
+    ALL("All"),
     TRACKS("Songs"),
     ARTISTS("Artists"),
     PLAYLISTS("Playlists")
 }
 
+enum class SearchRefinement(val label: String) {
+    TOP_MATCH("Top Match"),
+    FULL_SONGS("Full Songs"),
+    EXACT_TITLE("Title Match"),
+    LONGEST("Longest")
+}
+
 data class SearchUiState(
     val query: String = "",
-    val activeFilter: SearchFilter = SearchFilter.TRACKS,
+    val activeFilter: SearchFilter = SearchFilter.ALL,
+    val refinement: SearchRefinement = SearchRefinement.TOP_MATCH,
+    val suggestions: List<String> = emptyList(),
     val isLoading: Boolean = false,
     val hasSearched: Boolean = false,
     val tracks: List<Track> = emptyList(),
@@ -189,7 +199,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repository.recordListenHistory(track, preferences.value.pauseListenHistory)
             }
         }
-        playbackEngine.streamUrlResolver = { track, skipDirectYouTube ->
+        playbackEngine.streamUrlResolver = { track, attemptStage ->
             val currentPrefs = preferences.value
             repository.resolvePlayableStreamUrl(
                 track = track,
@@ -197,7 +207,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioQuality = currentPrefs.audioQuality,
                 audioFormat = currentPrefs.audioFormat,
                 proxyPipedStreams = currentPrefs.proxyPipedStreams,
-                skipDirectYouTube = skipDirectYouTube
+                attemptStage = attemptStage
             )
         }
         playbackEngine.sponsorBlockResolver = { track ->
@@ -284,17 +294,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Search ---
+    private var suggestionJob: kotlinx.coroutines.Job? = null
+    private var searchJob: kotlinx.coroutines.Job? = null
+
+    // --- Search (Unified Multi-API + Live Suggestions + Refinement) ---
     fun onSearchQueryChanged(query: String) {
-        _searchState.update { it.copy(query = query) }
+        _searchState.update {
+            it.copy(
+                query = query,
+                hasSearched = if (query.isBlank()) false else it.hasSearched,
+                suggestions = if (query.trim().length < 2) emptyList() else it.suggestions
+            )
+        }
+        suggestionJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.length >= 2) {
+            suggestionJob = viewModelScope.launch {
+                kotlinx.coroutines.delay(240L)
+                val hits = repository.fetchSearchSuggestions(trimmed)
+                _searchState.update { cur ->
+                    if (cur.query.trim() == trimmed) cur.copy(suggestions = hits) else cur
+                }
+            }
+        }
     }
 
     fun onSearchFilterSelected(filter: SearchFilter) {
         _searchState.update { it.copy(activeFilter = filter) }
-        val q = _searchState.value.query.trim()
-        if (q.isNotBlank()) {
-            executeSearch(q, filter)
-        }
+    }
+
+    fun onSearchRefinementSelected(refinement: SearchRefinement) {
+        _searchState.update { it.copy(refinement = refinement) }
     }
 
     fun executeSearch(
@@ -303,43 +333,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val clean = query.trim()
         if (clean.isBlank()) return
-        viewModelScope.launch {
+        suggestionJob?.cancel()
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
             repository.saveSearchQuery(clean, prefs.pauseSearchHistory)
             _searchState.update {
-                it.copy(query = clean, activeFilter = filter, isLoading = true, hasSearched = true, errorMessage = null)
+                it.copy(
+                    query = clean,
+                    activeFilter = filter,
+                    suggestions = emptyList(),
+                    isLoading = true,
+                    hasSearched = true,
+                    errorMessage = null
+                )
             }
-            when (filter) {
-                SearchFilter.TRACKS -> {
-                    val res = repository.searchTracks(clean, prefs.streamSource, prefs.pipedInstanceUrl)
-                    _searchState.update {
-                        it.copy(
-                            isLoading = false,
-                            tracks = res.getOrDefault(emptyList()),
-                            errorMessage = res.exceptionOrNull()?.localizedMessage
-                        )
-                    }
-                }
-                SearchFilter.ARTISTS -> {
-                    val res = repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl)
-                    _searchState.update {
-                        it.copy(
-                            isLoading = false,
-                            artists = res.getOrDefault(emptyList()),
-                            errorMessage = res.exceptionOrNull()?.localizedMessage
-                        )
-                    }
-                }
-                SearchFilter.PLAYLISTS -> {
-                    val res = repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl)
-                    _searchState.update {
-                        it.copy(
-                            isLoading = false,
-                            playlists = res.getOrDefault(emptyList()),
-                            errorMessage = res.exceptionOrNull()?.localizedMessage
-                        )
-                    }
-                }
+            val tracksDeferred = async { repository.searchTracks(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
+            val artistsDeferred = async { repository.searchArtists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
+            val playlistsDeferred = async { repository.searchPlaylists(clean, prefs.streamSource, prefs.pipedInstanceUrl) }
+
+            val tracksRes = tracksDeferred.await()
+            val artistsRes = artistsDeferred.await()
+            val playlistsRes = playlistsDeferred.await()
+
+            val tracks = tracksRes.getOrDefault(emptyList())
+            val artists = artistsRes.getOrDefault(emptyList())
+            val playlists = playlistsRes.getOrDefault(emptyList())
+
+            val err = if (tracks.isEmpty() && artists.isEmpty() && playlists.isEmpty()) {
+                tracksRes.exceptionOrNull()?.localizedMessage
+            } else null
+
+            _searchState.update {
+                it.copy(
+                    isLoading = false,
+                    tracks = tracks,
+                    artists = artists,
+                    playlists = playlists,
+                    errorMessage = err
+                )
             }
         }
     }
@@ -455,7 +487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 isLoading = true,
                 artist = if (fallbackName.isNotBlank()) Artist(id = artistId, name = fallbackName, source = source) else null
             )
-            val res = repository.fetchArtistDetail(artistId, source, prefs.pipedInstanceUrl)
+            val res = repository.fetchArtistDetail(artistId, source, prefs.pipedInstanceUrl, fallbackName)
             res.onSuccess { (artist, tracks) ->
                 _artistDetailState.value = ArtistDetailUiState(
                     isLoading = false,
@@ -631,12 +663,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: AppThemeMode) { viewModelScope.launch { preferencesRepo.setThemeMode(mode) } }
     fun setAmoledBlack(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setAmoledBlack(enabled) } }
     fun setDynamicColor(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setDynamicColor(enabled) } }
+    fun setCoverAdaptiveTheme(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setCoverAdaptiveTheme(enabled) } }
     fun setStreamSource(mode: StreamSourceMode) {
         viewModelScope.launch {
             preferencesRepo.setStreamSource(mode)
             loadHomeFeed(_homeState.value.selectedGenre)
             loadTrendsFeed(_trendsState.value.selectedGenre, _trendsState.value.selectedTime)
-            _snackbarMessages.tryEmit("Switched source to ${mode.label}")
         }
     }
 

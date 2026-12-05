@@ -25,7 +25,8 @@ class PreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val AMOLED_BLACK = booleanPreferencesKey("amoled_black")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
-        val STREAM_SOURCE = stringPreferencesKey("stream_source")
+        val COVER_ADAPTIVE_THEME = booleanPreferencesKey("cover_adaptive_theme")
+        val STREAM_SOURCE = stringPreferencesKey("stream_source_v2")
         val PIPED_INSTANCE_URL = stringPreferencesKey("piped_instance_url")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
         val AUDIO_FORMAT = stringPreferencesKey("audio_format")
@@ -47,9 +48,10 @@ class PreferencesRepository(private val context: Context) {
             } ?: AppThemeMode.DARK,
             amoledBlack = prefs[Keys.AMOLED_BLACK] ?: false,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false,
+            coverAdaptiveTheme = prefs[Keys.COVER_ADAPTIVE_THEME] ?: true,
             streamSource = prefs[Keys.STREAM_SOURCE]?.let {
                 runCatching { StreamSourceMode.valueOf(it) }.getOrNull()
-            } ?: StreamSourceMode.SAAVN_HD,
+            } ?: StreamSourceMode.YOUTUBE_MUSIC,
             pipedInstanceUrl = prefs[Keys.PIPED_INSTANCE_URL] ?: "https://pipedapi.kavin.rocks",
             audioQuality = prefs[Keys.AUDIO_QUALITY]?.let {
                 runCatching { AudioQualityPreference.valueOf(it) }.getOrNull()
@@ -81,6 +83,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setDynamicColor(enabled: Boolean) {
         context.sonoraDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+    }
+
+    suspend fun setCoverAdaptiveTheme(enabled: Boolean) {
+        context.sonoraDataStore.edit { it[Keys.COVER_ADAPTIVE_THEME] = enabled }
     }
 
     suspend fun setStreamSource(source: StreamSourceMode) {

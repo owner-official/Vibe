@@ -1,6 +1,7 @@
 package com.example.model
 
 enum class TrackSource {
+    YOUTUBE_MUSIC,
     SAAVN_HD,
     LIBRETUBE_LOCAL,
     PIPED,
@@ -9,6 +10,10 @@ enum class TrackSource {
 }
 
 enum class StreamSourceMode(val label: String, val subtitle: String) {
+    YOUTUBE_MUSIC(
+        "YouTube Music (InnerTube HD)",
+        "Official YouTube Music charts, search & full-length songs via multi-client InnerTube + NewPipe"
+    ),
     SAAVN_HD(
         "JioSaavn HD (Free Full Songs)",
         "320kbps full-length mainstream songs, playlists & artists — zero keys, zero bot checks"
@@ -18,8 +23,8 @@ enum class StreamSourceMode(val label: String, val subtitle: String) {
         "Decentralized full-length electronic, hip-hop & indie music via api.audius.co"
     ),
     LIBRETUBE_LOCAL(
-        "LibreTube Local (Auto-Bypass)",
-        "Direct YouTube Music extraction with fast anti-bot bypass to Saavn HD & Audius"
+        "LibreTube Local (NewPipe)",
+        "Direct YouTube extraction via NewPipeExtractor with smart full-length fallback"
     ),
     PIPED(
         "Piped API Instance",
@@ -126,7 +131,9 @@ data class ResolvedAudioStream(
     val audioCodecLabel: String = "",
     val bitrateKbps: Int = 0,
     val relatedTracks: List<Track> = emptyList(),
-    val chapters: List<TrackChapter> = emptyList()
+    val chapters: List<TrackChapter> = emptyList(),
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val durationMs: Long = 0L
 )
 
 data class PipedInstanceInfo(
@@ -208,7 +215,8 @@ data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val amoledBlack: Boolean = false,
     val dynamicColor: Boolean = false,
-    val streamSource: StreamSourceMode = StreamSourceMode.SAAVN_HD,
+    val coverAdaptiveTheme: Boolean = true,
+    val streamSource: StreamSourceMode = StreamSourceMode.YOUTUBE_MUSIC,
     val pipedInstanceUrl: String = "https://pipedapi.kavin.rocks",
     val audioQuality: AudioQualityPreference = AudioQualityPreference.VERY_HIGH,
     val audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,

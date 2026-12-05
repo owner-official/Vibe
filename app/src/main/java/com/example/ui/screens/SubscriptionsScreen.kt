@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,10 +21,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -33,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,9 +43,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -91,7 +93,7 @@ fun SubscriptionsScreen(
             .testTag("subscriptions_screen"),
         contentPadding = bottomContentPadding
     ) {
-        // Subscription Groups Chip Row (LibreTube signature feature!)
+        // Subscription Groups Chip Row
         item(key = "sub_groups_bar") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -99,15 +101,27 @@ fun SubscriptionsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 item(key = "group_all") {
+                    val selected = feedState.selectedGroup == "All"
                     FilterChip(
-                        selected = feedState.selectedGroup == "All",
+                        selected = selected,
                         onClick = { onSelectGroup("All") },
-                        label = { Text("All (${subscribedArtists.size})") },
+                        label = {
+                            Text(
+                                "All (${subscribedArtists.size})",
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        ),
+                        shape = CircleShape
                     )
                 }
                 items(groups, key = { "grp_$it" }) { groupName ->
@@ -115,10 +129,15 @@ fun SubscriptionsScreen(
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectGroup(groupName) },
-                        label = { Text(groupName) },
+                        label = {
+                            Text(
+                                groupName,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        },
                         trailingIcon = {
                             Icon(
-                                imageVector = Icons.Filled.Close,
+                                imageVector = Icons.Rounded.Close,
                                 contentDescription = "Delete group $groupName",
                                 modifier = Modifier
                                     .size(16.dp)
@@ -126,51 +145,73 @@ fun SubscriptionsScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        ),
+                        shape = CircleShape
                     )
                 }
                 item(key = "add_group_btn") {
                     AssistChip(
                         onClick = { showCreateGroupDialog = true },
                         label = { Text("New group") },
-                        leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                        shape = RoundedCornerShape(12.dp),
+                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        shape = CircleShape,
                         modifier = Modifier.testTag("create_group_chip")
                     )
                 }
             }
         }
 
-        // Subscribed Artists Strip
+        // Subscribed Artists Strip Card
         if (filteredArtists.isNotEmpty()) {
             item(key = "subscribed_artists_row") {
-                Row(
+                val stripShape = RoundedCornerShape(20.dp)
+                Surface(
+                    shape = stripShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), stripShape)
                 ) {
-                    Text(
-                        text = "Following · ${filteredArtists.size}",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    IconButton(onClick = onRefreshFeed, modifier = Modifier.size(44.dp)) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh feed")
-                    }
-                }
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(filteredArtists, key = { "sub_${it.artistId}" }) { sub ->
-                        ArtistAvatarItem(
-                            artist = sub.toArtist(),
-                            onClick = { onOpenArtist(sub.toArtist()) }
-                        )
+                    Column(modifier = Modifier.padding(vertical = 10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Following · ${filteredArtists.size}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            IconButton(onClick = onRefreshFeed, modifier = Modifier.size(40.dp)) {
+                                Icon(
+                                    Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh feed",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredArtists, key = { "sub_${it.artistId}" }) { sub ->
+                                ArtistAvatarItem(
+                                    artist = sub.toArtist(),
+                                    onClick = { onOpenArtist(sub.toArtist()) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -222,63 +263,74 @@ fun SubscriptionsScreen(
             }
             items(feedState.discoverArtists, key = { "disc_${it.id}" }) { artist ->
                 val isSubscribed = subscribedArtistIds.contains(artist.id)
-                Row(
+                val cardShape = RoundedCornerShape(16.dp)
+                Surface(
+                    onClick = { onOpenArtist(artist) },
+                    shape = cardShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable { onOpenArtist(artist) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), cardShape)
                 ) {
-                    ArtworkImage(
-                        url = artist.avatarUrl,
-                        contentDescription = artist.name,
-                        modifier = Modifier.size(52.dp),
-                        shape = CircleShape
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = artist.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (artist.isVerified) {
-                                Spacer(Modifier.width(4.dp))
-                                Icon(
-                                    Icons.Filled.Verified,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "${formatCompactCount(artist.followerCount)} followers · ${artist.trackCount} tracks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ArtworkImage(
+                            url = artist.avatarUrl,
+                            contentDescription = artist.name,
+                            modifier = Modifier
+                                .size(52.dp)
+                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                            shape = CircleShape
                         )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    if (isSubscribed) {
-                        OutlinedButton(
-                            onClick = { onToggleSubscribe(artist) },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text(stringResource(R.string.action_subscribed), style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = artist.name,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (artist.isVerified) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(
+                                        Icons.Rounded.Verified,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${formatCompactCount(artist.followerCount)} followers · ${artist.trackCount} tracks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    } else {
-                        FilledTonalButton(
-                            onClick = { onToggleSubscribe(artist) },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("subscribe_btn_${artist.id}")
-                        ) {
-                            Text(stringResource(R.string.action_subscribe), style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(8.dp))
+                        if (isSubscribed) {
+                            OutlinedButton(
+                                onClick = { onToggleSubscribe(artist) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(stringResource(R.string.action_subscribed), style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { onToggleSubscribe(artist) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("subscribe_btn_${artist.id}")
+                            ) {
+                                Text(stringResource(R.string.action_subscribe), style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }

@@ -26,6 +26,7 @@ import com.example.data.remote.LibreTubeAuxiliaryApi
 import com.example.data.remote.LibreTubeLocalExtractor
 import com.example.data.remote.PipedApiService
 import com.example.data.remote.SaavnApiClient
+import com.example.data.remote.YouTubeMusicInnerTubeClient
 import com.example.data.remote.toDomain
 import com.example.data.remote.toPipedArtist
 import com.example.data.remote.toPipedPlaylist
@@ -42,11 +43,15 @@ import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.TrackSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val REPO_TAG = "MusicRepository"
+private const val ENGINE_TIMEOUT_MS = 7_500L
 
 class MusicRepository(
     private val context: Context,
@@ -78,12 +83,13 @@ class MusicRepository(
             url = "$host/v1/tracks/trending",
             genre = genreParam,
             time = time,
-            limit = 30
+            limit = 24
         )
         return response.data.orEmpty().mapNotNull { it.toDomain(host) }
+            .filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
     }
 
-    // --- Public Piped Instances Registry (LibreTube official instances API) ---
+    // --- Public Piped Instances Registry ---
     suspend fun fetchPublicPipedInstances(): Result<List<PipedInstanceInfo>> = withContext(Dispatchers.IO) {
         runCatching {
             pipedApi.getPublicInstances()
@@ -92,7 +98,16 @@ class MusicRepository(
         }
     }
 
-    // --- Unified Music Fetching (JioSaavn HD + Audius + LibreTube Local + Piped with Smart Fallback) ---
+    // --- Live Autocomplete Suggestions ---
+    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(2_500L) {
+            YouTubeMusicInnerTubeClient.fetchSearchSuggestions(query)
+        }.orEmpty()
+    }
+
+    // =========================================================================
+    // Unified Multi-API Blended Fetching (Mixes all working APIs seamlessly)
+    // =========================================================================
     suspend fun fetchTrendingTracks(
         sourceMode: StreamSourceMode,
         pipedBaseUrl: String,
@@ -100,71 +115,37 @@ class MusicRepository(
         time: String? = "week"
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }
-                        .onFailure { Log.w(REPO_TAG, "Saavn HD trending failed, trying Audius", it) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty { runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList()) }
-                        .ifEmpty { BotBypassAudioResolver.fetchFallbackTrendingTracks(genre ?: "Trending") }
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
 
-                StreamSourceMode.LIBRETUBE_LOCAL -> {
-                    val primary = runCatching {
+                val ytm = ytmJob.await()
+                val saavn = saavnJob.await()
+                val audius = audiusJob.await()
+
+                val primaryMix = interleaveAndDedupeTracks(
+                    listOf(saavn, audius, ytm)
+                )
+                if (primaryMix.isNotEmpty()) {
+                    primaryMix.take(36)
+                } else {
+                    val localFallback = runCatching {
                         LibreTubeLocalExtractor.fetchTrendingTracks(genre, time)
-                    }.onFailure {
-                        Log.w(REPO_TAG, "LibreTube Local trending failed, trying Saavn HD fallback", it)
                     }.getOrDefault(emptyList())
-
-                    primary
-                        .ifEmpty { runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList()) }
-                        .ifEmpty { runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList()) }
-                        .ifEmpty { BotBypassAudioResolver.fetchFallbackTrendingTracks(genre ?: "Trending") }
-                }
-
-                StreamSourceMode.PIPED -> {
-                    val base = pipedBaseUrl.trimEnd('/')
-                    val pipedResult = runCatching {
-                        if (!genre.isNullOrBlank() && genre != "All") {
-                            pipedApi.search("$base/search", query = "$genre music hits", filter = "music_songs")
-                                .items.orEmpty().mapNotNull { it.toPipedTrack() }
-                        } else {
-                            pipedApi.getTrending("$base/trending").mapNotNull { it.toPipedTrack() }
-                        }
-                    }.onFailure {
-                        Log.w(REPO_TAG, "Piped trending failed, falling back to Saavn HD", it)
-                    }.getOrDefault(emptyList())
-
-                    pipedResult
-                        .ifEmpty {
-                            runCatching { LibreTubeLocalExtractor.fetchTrendingTracks(genre, time) }
-                                .getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            BotBypassAudioResolver.fetchFallbackTrendingTracks(genre ?: "Trending")
-                        }
-                }
-
-                StreamSourceMode.AUDIUS -> {
-                    runCatching { fetchAudiusTrending(genre, time) }
-                        .recoverCatching {
-                            AudiusDiscoveryHost.invalidate()
-                            fetchAudiusTrending(genre, time)
-                        }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }
-                                .getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            BotBypassAudioResolver.fetchFallbackTrendingTracks(genre ?: "Trending")
-                        }
+                    dedupeTracks(localFallback).take(30)
                 }
             }
         }
@@ -172,134 +153,112 @@ class MusicRepository(
 
     suspend fun fetchUndergroundTracks(sourceMode: StreamSourceMode): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.fetchUndergroundTracks() }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching {
-                                val host = audiusHost()
-                                audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 20)
-                                    .data.orEmpty().mapNotNull { it.toDomain(host) }
-                            }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks("indie chill", "Underground") }
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.LIBRETUBE_LOCAL, StreamSourceMode.PIPED -> {
-                    runCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            runCatching {
-                                val host = audiusHost()
-                                audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 20)
-                                    .data.orEmpty().mapNotNull { it.toDomain(host) }
-                            }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks("indie chill", "Underground") }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.AUDIUS -> {
-                    runCatching {
-                        val host = audiusHost()
-                        audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 20)
-                            .data.orEmpty().mapNotNull { it.toDomain(host) }
-                    }.getOrDefault(emptyList())
-                        .ifEmpty { runCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList()) }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks("indie chill", "Underground") }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching {
+                            val host = audiusHost()
+                            audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 16)
+                                .data.orEmpty().mapNotNull { it.toDomain(host) }
+                                .filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
+
+                val blended = interleaveAndDedupeTracks(
+                    listOf(audiusJob.await(), saavnJob.await(), ytmJob.await())
+                )
+                blended.ifEmpty {
+                    runCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                }.take(24)
             }
         }
     }
 
     suspend fun fetchTrendingPlaylists(sourceMode: StreamSourceMode, time: String = "week"): Result<List<RemotePlaylist>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.fetchTrendingPlaylists() }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching {
                             val host = audiusHost()
-                            audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 15)
+                            audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 12)
                                 .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.LIBRETUBE_LOCAL, StreamSourceMode.PIPED -> {
-                    runCatching { LibreTubeLocalExtractor.fetchTrendingPlaylists() }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            val host = audiusHost()
-                            audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 15)
-                                .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
-                }
-                StreamSourceMode.AUDIUS -> {
-                    val host = audiusHost()
-                    audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 15)
-                        .data.orEmpty().mapNotNull { it.toDomain() }
-                        .ifEmpty { runCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList()) }
-                }
+
+                val blended = interleaveAndDedupePlaylists(
+                    listOf(saavnJob.await(), ytmJob.await(), audiusJob.await())
+                )
+                blended.ifEmpty {
+                    runCatching { LibreTubeLocalExtractor.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                }.take(18)
             }
         }
     }
 
+    // =========================================================================
+    // Refined Multi-API Search Engine (Parallel + Relevance Ranked + Deduped)
+    // =========================================================================
     suspend fun searchTracks(
         query: String,
         sourceMode: StreamSourceMode,
         pipedBaseUrl: String
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.searchTracks(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching {
-                                val host = audiusHost()
-                                audiusApi.searchTracks("$host/v1/tracks/search", query = query, limit = 30)
-                                    .data.orEmpty().mapNotNull { it.toDomain(host) }
-                            }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks(query) }
+            val cleanQuery = query.trim()
+            if (cleanQuery.isBlank()) return@runCatching emptyList()
+
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.searchTracks(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.LIBRETUBE_LOCAL -> {
-                    runCatching { LibreTubeLocalExtractor.searchTracks(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
-                            runCatching { SaavnApiClient.searchTracks(query) }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty {
-                            runCatching {
-                                val host = audiusHost()
-                                audiusApi.searchTracks("$host/v1/tracks/search", query = query, limit = 30)
-                                    .data.orEmpty().mapNotNull { it.toDomain(host) }
-                            }.getOrDefault(emptyList())
-                        }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks(query) }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.searchTracks(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.PIPED -> {
-                    val base = pipedBaseUrl.trimEnd('/')
-                    runCatching {
-                        pipedApi.search("$base/search", query = query, filter = "music_songs")
-                            .items.orEmpty().mapNotNull { it.toPipedTrack() }
-                    }.getOrDefault(emptyList())
-                        .ifEmpty { runCatching { LibreTubeLocalExtractor.searchTracks(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty { runCatching { SaavnApiClient.searchTracks(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks(query) }
+                val newpipeJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { LibreTubeLocalExtractor.searchTracks(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.AUDIUS -> {
-                    runCatching {
-                        val host = audiusHost()
-                        audiusApi.searchTracks("$host/v1/tracks/search", query = query, limit = 30)
-                            .data.orEmpty().mapNotNull { it.toDomain(host) }
-                    }.getOrDefault(emptyList())
-                        .ifEmpty { runCatching { SaavnApiClient.searchTracks(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty { BotBypassAudioResolver.searchFallbackTracks(query) }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching {
+                            val host = audiusHost()
+                            audiusApi.searchTracks("$host/v1/tracks/search", query = cleanQuery, limit = 18)
+                                .data.orEmpty().mapNotNull { it.toDomain(host) }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
+
+                val combined = ytmJob.await() + saavnJob.await() + newpipeJob.await() + audiusJob.await()
+                val deduped = dedupeTracks(combined)
+                rankTracksByRelevance(deduped, cleanQuery).take(45)
             }
         }
     }
@@ -310,41 +269,33 @@ class MusicRepository(
         pipedBaseUrl: String
     ): Result<List<Artist>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.searchArtists(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
+            val cleanQuery = query.trim()
+            if (cleanQuery.isBlank()) return@runCatching emptyList()
+
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching {
                             val host = audiusHost()
-                            audiusApi.searchUsers("$host/v1/users/search", query = query, limit = 20)
+                            audiusApi.searchUsers("$host/v1/users/search", query = cleanQuery, limit = 12)
                                 .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.LIBRETUBE_LOCAL -> {
-                    runCatching { LibreTubeLocalExtractor.searchArtists(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty { runCatching { SaavnApiClient.searchArtists(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty {
-                            val host = audiusHost()
-                            audiusApi.searchUsers("$host/v1/users/search", query = query, limit = 20)
-                                .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
-                }
-                StreamSourceMode.PIPED -> {
-                    val base = pipedBaseUrl.trimEnd('/')
-                    runCatching {
-                        pipedApi.search("$base/search", query = query, filter = "channels")
-                            .items.orEmpty().mapNotNull { it.toPipedArtist() }
-                    }.getOrDefault(emptyList())
-                        .ifEmpty { runCatching { LibreTubeLocalExtractor.searchArtists(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty { SaavnApiClient.searchArtists(query) }
-                }
-                StreamSourceMode.AUDIUS -> {
-                    val host = audiusHost()
-                    audiusApi.searchUsers("$host/v1/users/search", query = query, limit = 20)
-                        .data.orEmpty().mapNotNull { it.toDomain() }
-                        .ifEmpty { SaavnApiClient.searchArtists(query) }
-                }
+
+                val combined = ytmJob.await() + saavnJob.await() + audiusJob.await()
+                val deduped = dedupeArtists(combined)
+                rankArtistsByRelevance(deduped, cleanQuery).take(24)
             }
         }
     }
@@ -355,102 +306,274 @@ class MusicRepository(
         pipedBaseUrl: String
     ): Result<List<RemotePlaylist>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (sourceMode) {
-                StreamSourceMode.SAAVN_HD -> {
-                    runCatching { SaavnApiClient.searchPlaylists(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty {
+            val cleanQuery = query.trim()
+            if (cleanQuery.isBlank()) return@runCatching emptyList()
+
+            coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { YouTubeMusicInnerTubeClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val saavnJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching { SaavnApiClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val audiusJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runCatching {
                             val host = audiusHost()
-                            audiusApi.searchPlaylists("$host/v1/playlists/search", query = query, limit = 20)
+                            audiusApi.searchPlaylists("$host/v1/playlists/search", query = cleanQuery, limit = 12)
                                 .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
                 }
-                StreamSourceMode.LIBRETUBE_LOCAL -> {
-                    runCatching { LibreTubeLocalExtractor.searchPlaylists(query) }
-                        .getOrDefault(emptyList())
-                        .ifEmpty { runCatching { SaavnApiClient.searchPlaylists(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty {
-                            val host = audiusHost()
-                            audiusApi.searchPlaylists("$host/v1/playlists/search", query = query, limit = 20)
-                                .data.orEmpty().mapNotNull { it.toDomain() }
-                        }
-                }
-                StreamSourceMode.PIPED -> {
-                    val base = pipedBaseUrl.trimEnd('/')
-                    runCatching {
-                        pipedApi.search("$base/search", query = query, filter = "playlists")
-                            .items.orEmpty().mapNotNull { it.toPipedPlaylist() }
-                    }.getOrDefault(emptyList())
-                        .ifEmpty { runCatching { LibreTubeLocalExtractor.searchPlaylists(query) }.getOrDefault(emptyList()) }
-                        .ifEmpty { SaavnApiClient.searchPlaylists(query) }
-                }
-                StreamSourceMode.AUDIUS -> {
-                    val host = audiusHost()
-                    audiusApi.searchPlaylists("$host/v1/playlists/search", query = query, limit = 20)
-                        .data.orEmpty().mapNotNull { it.toDomain() }
-                        .ifEmpty { SaavnApiClient.searchPlaylists(query) }
-                }
+
+                val combined = ytmJob.await() + saavnJob.await() + audiusJob.await()
+                val deduped = dedupePlaylists(combined)
+                rankPlaylistsByRelevance(deduped, cleanQuery).take(24)
             }
+        }
+    }
+
+    // --- Smart Deduplication & Relevance Scoring Helpers ---
+    private fun normalizeKey(text: String): String {
+        return BotBypassAudioResolver.cleanMusicTitle(text)
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    private fun dedupeTracks(tracks: List<Track>): List<Track> {
+        val byKey = LinkedHashMap<String, Track>()
+        for (t in tracks) {
+            val cleanTitle = normalizeKey(t.title)
+            val cleanArtist = normalizeKey(BotBypassAudioResolver.cleanArtistName(t.artistName))
+                .split(" ").firstOrNull().orEmpty()
+            val key = if (cleanTitle.isNotBlank()) "$cleanTitle|$cleanArtist" else t.id
+            val existing = byKey[key]
+            if (existing == null || trackQualityScore(t) > trackQualityScore(existing)) {
+                byKey[key] = t
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    private fun trackQualityScore(t: Track): Int {
+        var score = 0
+        if (!t.artworkUrl.isNullOrBlank()) score += 30
+        if (t.artworkUrl?.contains("500x500") == true || t.artworkUrl?.contains("w544") == true) score += 12
+        if (t.durationSeconds in 95..900) score += 42
+        else if (t.durationSeconds > 900) score += 10
+        else if (t.durationSeconds in 1..94) score -= 35
+        if (t.source == TrackSource.SAAVN_HD) score += 20
+        else if (t.source == TrackSource.AUDIUS) score += 14
+        else if (t.source == TrackSource.YOUTUBE_MUSIC) score += 10
+        return score
+    }
+
+    private fun interleaveAndDedupeTracks(buckets: List<List<Track>>): List<Track> {
+        val nonEmpty = buckets.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return emptyList()
+        val maxLen = nonEmpty.maxOf { it.size }
+        val interleaved = ArrayList<Track>(nonEmpty.sumOf { it.size })
+        for (i in 0 until maxLen) {
+            for (b in nonEmpty) {
+                if (i < b.size) interleaved.add(b[i])
+            }
+        }
+        return dedupeTracks(interleaved)
+    }
+
+    private fun rankTracksByRelevance(tracks: List<Track>, query: String): List<Track> {
+        val qNorm = query.lowercase().replace(Regex("[^a-z0-9]+"), " ").trim()
+        val qTokens = qNorm.split(" ").filter { it.length >= 2 }
+        return tracks.sortedByDescending { t ->
+            val titleNorm = BotBypassAudioResolver.cleanMusicTitle(t.title).lowercase()
+            val artistNorm = BotBypassAudioResolver.cleanArtistName(t.artistName).lowercase()
+            val combinedText = "$titleNorm $artistNorm"
+            var score = 0.0
+
+            if (titleNorm == qNorm) score += 120.0
+            else if (titleNorm.startsWith(qNorm)) score += 75.0
+            else if (titleNorm.contains(qNorm)) score += 50.0
+
+            if (artistNorm == qNorm) score += 70.0
+            else if (artistNorm.startsWith(qNorm)) score += 45.0
+            else if (artistNorm.contains(qNorm)) score += 30.0
+
+            if (qTokens.isNotEmpty()) {
+                val matchedCount = qTokens.count { combinedText.contains(it) }
+                score += (matchedCount.toDouble() / qTokens.size) * 55.0
+                if (matchedCount == qTokens.size) score += 25.0
+            }
+
+            // Favor full-length songs & crisp artwork
+            if (t.durationSeconds >= 95) score += 28.0
+            else if (t.durationSeconds in 1..94) score -= 45.0
+
+            if (!t.artworkUrl.isNullOrBlank()) score += 16.0
+            if (t.playCount > 100_000L) score += 8.0
+            score
+        }
+    }
+
+    private fun dedupeArtists(artists: List<Artist>): List<Artist> {
+        val byKey = LinkedHashMap<String, Artist>()
+        for (a in artists) {
+            val key = BotBypassAudioResolver.cleanArtistName(a.name).lowercase().replace(Regex("[^a-z0-9]+"), "")
+                .ifBlank { a.id }
+            val existing = byKey[key]
+            if (existing == null ||
+                (!a.avatarUrl.isNullOrBlank() && existing.avatarUrl.isNullOrBlank()) ||
+                a.followerCount > existing.followerCount
+            ) {
+                byKey[key] = a
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    private fun rankArtistsByRelevance(artists: List<Artist>, query: String): List<Artist> {
+        val qNorm = query.lowercase().trim()
+        return artists.sortedByDescending { a ->
+            val n = a.name.lowercase()
+            var s = 0.0
+            if (n == qNorm) s += 100.0
+            else if (n.startsWith(qNorm)) s += 65.0
+            else if (n.contains(qNorm)) s += 35.0
+            if (!a.avatarUrl.isNullOrBlank()) s += 20.0
+            if (a.isVerified) s += 10.0
+            s
+        }
+    }
+
+    private fun dedupePlaylists(playlists: List<RemotePlaylist>): List<RemotePlaylist> {
+        val byKey = LinkedHashMap<String, RemotePlaylist>()
+        for (p in playlists) {
+            val key = p.name.lowercase().replace(Regex("[^a-z0-9]+"), "").ifBlank { p.id }
+            val existing = byKey[key]
+            if (existing == null || (!p.artworkUrl.isNullOrBlank() && existing.artworkUrl.isNullOrBlank())) {
+                byKey[key] = p
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    private fun interleaveAndDedupePlaylists(buckets: List<List<RemotePlaylist>>): List<RemotePlaylist> {
+        val nonEmpty = buckets.filter { it.isNotEmpty() }
+        if (nonEmpty.isEmpty()) return emptyList()
+        val maxLen = nonEmpty.maxOf { it.size }
+        val interleaved = ArrayList<RemotePlaylist>()
+        for (i in 0 until maxLen) {
+            for (b in nonEmpty) {
+                if (i < b.size) interleaved.add(b[i])
+            }
+        }
+        return dedupePlaylists(interleaved)
+    }
+
+    private fun rankPlaylistsByRelevance(playlists: List<RemotePlaylist>, query: String): List<RemotePlaylist> {
+        val qNorm = query.lowercase().trim()
+        return playlists.sortedByDescending { p ->
+            val n = p.name.lowercase()
+            var s = 0.0
+            if (n == qNorm) s += 90.0
+            else if (n.startsWith(qNorm)) s += 55.0
+            else if (n.contains(qNorm)) s += 30.0
+            if (!p.artworkUrl.isNullOrBlank()) s += 20.0
+            if (p.trackCount > 0) s += 8.0
+            s
         }
     }
 
     suspend fun fetchArtistDetail(
         artistId: String,
         source: TrackSource,
-        pipedBaseUrl: String
+        pipedBaseUrl: String,
+        fallbackName: String = ""
     ): Result<Pair<Artist, List<Track>>> = withContext(Dispatchers.IO) {
         runCatching {
-            when (source) {
-                TrackSource.SAAVN_HD -> SaavnApiClient.fetchArtistDetail(artistId)
-                TrackSource.LIBRETUBE_LOCAL -> {
-                    runCatching { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
-                        .getOrElse {
-                            val cleanId = artistId.trimEnd('/').substringAfterLast("/").substringBefore("?")
-                            val base = pipedBaseUrl.trimEnd('/')
-                            val channel = pipedApi.getChannel("$base/channel/$cleanId")
+            val primaryResult = runCatching {
+                when (source) {
+                    TrackSource.YOUTUBE_MUSIC -> {
+                        runCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
+                            .getOrElse { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
+                    }
+                    TrackSource.SAAVN_HD -> SaavnApiClient.fetchArtistDetail(artistId)
+                    TrackSource.LIBRETUBE_LOCAL -> {
+                        runCatching { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
+                            .getOrElse {
+                                runCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
+                                    .getOrElse {
+                                        val cleanId = artistId.trimEnd('/').substringAfterLast("/").substringBefore("?")
+                                        val base = pipedBaseUrl.trimEnd('/')
+                                        val channel = pipedApi.getChannel("$base/channel/$cleanId")
+                                        val artist = Artist(
+                                            id = artistId,
+                                            name = channel.name ?: fallbackName.ifBlank { "Artist" },
+                                            avatarUrl = channel.avatarUrl,
+                                            coverUrl = channel.bannerUrl,
+                                            bio = channel.description.orEmpty(),
+                                            followerCount = channel.subscriberCount ?: 0L,
+                                            isVerified = channel.verified == true,
+                                            source = TrackSource.LIBRETUBE_LOCAL
+                                        )
+                                        val tracks = channel.relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }
+                                        artist to tracks
+                                    }
+                            }
+                    }
+                    TrackSource.PIPED -> {
+                        val base = pipedBaseUrl.trimEnd('/')
+                        runCatching {
+                            val channel = pipedApi.getChannel("$base/channel/$artistId")
                             val artist = Artist(
                                 id = artistId,
-                                name = channel.name ?: "Artist",
+                                name = channel.name ?: fallbackName.ifBlank { "Artist" },
                                 avatarUrl = channel.avatarUrl,
                                 coverUrl = channel.bannerUrl,
                                 bio = channel.description.orEmpty(),
                                 followerCount = channel.subscriberCount ?: 0L,
                                 isVerified = channel.verified == true,
-                                source = TrackSource.LIBRETUBE_LOCAL
+                                source = TrackSource.PIPED
                             )
                             val tracks = channel.relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }
                             artist to tracks
+                        }.getOrElse {
+                            YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName)
                         }
-                }
-                TrackSource.PIPED -> {
-                    val base = pipedBaseUrl.trimEnd('/')
-                    runCatching {
-                        val channel = pipedApi.getChannel("$base/channel/$artistId")
-                        val artist = Artist(
-                            id = artistId,
-                            name = channel.name ?: "Artist",
-                            avatarUrl = channel.avatarUrl,
-                            coverUrl = channel.bannerUrl,
-                            bio = channel.description.orEmpty(),
-                            followerCount = channel.subscriberCount ?: 0L,
-                            isVerified = channel.verified == true,
-                            source = TrackSource.PIPED
-                        )
-                        val tracks = channel.relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }
-                        artist to tracks
-                    }.getOrElse {
-                        LibreTubeLocalExtractor.fetchArtistDetail(artistId)
+                    }
+                    TrackSource.AUDIUS, TrackSource.LOCAL -> {
+                        val host = audiusHost()
+                        val user = audiusApi.getUser("$host/v1/users/$artistId").data?.toDomain()
+                            ?: Artist(id = artistId, name = fallbackName.ifBlank { "Artist" })
+                        val tracks = audiusApi.getUserTracks("$host/v1/users/$artistId/tracks")
+                            .data.orEmpty().mapNotNull { it.toDomain(host) }
+                        user to tracks
                     }
                 }
-                TrackSource.AUDIUS, TrackSource.LOCAL -> {
-                    val host = audiusHost()
-                    val user = audiusApi.getUser("$host/v1/users/$artistId").data?.toDomain()
-                        ?: Artist(id = artistId, name = "Artist")
-                    val tracks = audiusApi.getUserTracks("$host/v1/users/$artistId/tracks")
-                        .data.orEmpty().mapNotNull { it.toDomain(host) }
-                    user to tracks
-                }
+            }.getOrNull()
+
+            if (primaryResult != null && primaryResult.second.isNotEmpty()) {
+                return@runCatching primaryResult
             }
+
+            // Cross-API resilience: if primary artist tracks came back empty, search by artist name
+            val lookupName = primaryResult?.first?.name?.takeIf { it.isNotBlank() && it != "Artist" }
+                ?: fallbackName.ifBlank { artistId }
+            val fallbackTracks = searchTracks(lookupName, StreamSourceMode.YOUTUBE_MUSIC, pipedBaseUrl)
+                .getOrDefault(emptyList())
+                .take(20)
+            val resolvedArtist = primaryResult?.first ?: Artist(
+                id = artistId,
+                name = lookupName,
+                avatarUrl = fallbackTracks.firstOrNull()?.artworkUrl,
+                isVerified = true,
+                source = source
+            )
+            resolvedArtist to fallbackTracks
         }
     }
 
@@ -461,15 +584,24 @@ class MusicRepository(
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
         runCatching {
             when (source) {
+                TrackSource.YOUTUBE_MUSIC -> {
+                    runCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }
+                        .getOrDefault(emptyList())
+                        .ifEmpty { runCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
+                }
                 TrackSource.SAAVN_HD -> SaavnApiClient.fetchPlaylistTracks(playlistId)
-                TrackSource.LIBRETUBE_LOCAL -> LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId)
+                TrackSource.LIBRETUBE_LOCAL -> {
+                    runCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }
+                        .getOrDefault(emptyList())
+                        .ifEmpty { runCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
+                }
                 TrackSource.PIPED -> {
                     val base = pipedBaseUrl.trimEnd('/')
                     runCatching {
                         pipedApi.getPlaylist("$base/playlists/$playlistId")
                             .relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }
                     }.getOrElse {
-                        LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId)
+                        YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId)
                     }
                 }
                 TrackSource.AUDIUS, TrackSource.LOCAL -> {
@@ -487,7 +619,7 @@ class MusicRepository(
         audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true,
-        skipDirectYouTube: Boolean = false
+        attemptStage: Int = 0
     ): ResolvedAudioStream = withContext(Dispatchers.IO) {
         BotBypassAudioResolver.resolveStream(
             track = track,
@@ -497,7 +629,7 @@ class MusicRepository(
             audioQuality = audioQuality,
             audioFormat = audioFormat,
             proxyPipedStreams = proxyPipedStreams,
-            skipDirectYouTube = skipDirectYouTube
+            attemptStage = attemptStage
         )
     }
 

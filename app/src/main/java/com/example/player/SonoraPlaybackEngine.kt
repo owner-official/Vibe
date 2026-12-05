@@ -16,9 +16,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.data.remote.NetworkModule
+import java.util.concurrent.atomic.AtomicReference
 import com.example.model.EqualizerPreset
 import com.example.model.PlaybackState
 import com.example.model.RepeatMode
@@ -49,7 +51,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     var onTrackStarted: ((Track) -> Unit)? = null
     var onStreamFallbackNotice: ((String) -> Unit)? = null
-    var streamUrlResolver: (suspend (Track, Boolean) -> ResolvedAudioStream)? = null
+    var streamUrlResolver: (suspend (Track, Int) -> ResolvedAudioStream)? = null
     var sponsorBlockResolver: (suspend (Track) -> List<SponsorSegment>)? = null
     var lyricsResolver: (suspend (Track) -> TrackLyrics?)? = null
     var relatedTracksResolver: (suspend (Track) -> List<Track>)? = null
@@ -63,22 +65,46 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var sponsorBlockEnabled: Boolean = true
     private var radioAutoplayEnabled: Boolean = true
     private var originalQueue: List<Track> = emptyList()
-    private var hasRetriedWithBypassForTrack: Boolean = false
+    private var currentAttemptStage: Int = 0
     private val skippedSegmentUuids = mutableSetOf<String>()
+    private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
     val exoPlayer: ExoPlayer by lazy {
-        val okHttpFactory = OkHttpDataSource.Factory(NetworkModule.rawHttpClient)
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-            )
+        val mediaHttpClient = NetworkModule.rawHttpClient.newBuilder()
+            .addInterceptor { chain ->
+                val original = chain.request()
+                val headers = activeStreamHeaders.get()
+                if (headers.isEmpty()) {
+                    chain.proceed(original)
+                } else {
+                    val builder = original.newBuilder()
+                    headers.forEach { (k, v) ->
+                        if (v.isNotBlank()) builder.header(k, v)
+                    }
+                    chain.proceed(builder.build())
+                }
+            }
+            .build()
+
+        val okHttpFactory = OkHttpDataSource.Factory(mediaHttpClient)
         val dataSourceFactory = DefaultDataSource.Factory(appContext, okHttpFactory)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000, // minBufferMs
+                60_000, // maxBufferMs (reduces rapid range hits on googlevideo.com)
+                1_500,  // bufferForPlaybackMs
+                3_000   // bufferForPlaybackAfterRebufferMs
+            )
+            .build()
+
         ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -135,17 +161,23 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            Log.w("SonoraPlayer", "Playback error: ${error.errorCodeName} - ${error.message}", error)
+            Log.w("SonoraPlayer", "Playback error (stage $currentAttemptStage): ${error.errorCodeName} - ${error.message}", error)
             val current = _state.value.currentTrack
             val activeIdx = _state.value.currentIndex
             if (current != null &&
                 current.source != TrackSource.LOCAL &&
-                !hasRetriedWithBypassForTrack &&
+                currentAttemptStage < 2 &&
                 activeIdx in _state.value.queue.indices
             ) {
-                hasRetriedWithBypassForTrack = true
-                Log.i("SonoraPlayer", "Auto-retrying '${current.title}' via anti-bot bypass route")
-                loadAndPlayIndex(activeIdx, skipDirectYouTube = true)
+                val savedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val nextStage = currentAttemptStage + 1
+                currentAttemptStage = nextStage
+                Log.i("SonoraPlayer", "Recovering '${current.title}' via stage $nextStage at ${savedPosMs}ms")
+                loadAndPlayIndex(
+                    index = activeIdx,
+                    attemptStage = nextStage,
+                    resumePositionMs = savedPosMs
+                )
                 return
             }
             _state.update {
@@ -484,12 +516,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
-    private fun loadAndPlayIndex(index: Int, skipDirectYouTube: Boolean = false) {
+    private fun loadAndPlayIndex(
+        index: Int,
+        attemptStage: Int = 0,
+        resumePositionMs: Long = 0L
+    ) {
         val track = _state.value.queue.getOrNull(index) ?: return
+        val isRecovery = attemptStage > 0
         playJob?.cancel()
-        auxJob?.cancel()
-        if (!skipDirectYouTube) {
-            hasRetriedWithBypassForTrack = false
+        if (!isRecovery) {
+            auxJob?.cancel()
+            currentAttemptStage = 0
             skippedSegmentUuids.clear()
         }
         _state.update {
@@ -497,18 +534,18 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 currentTrack = track,
                 currentIndex = index,
                 isBuffering = true,
-                positionMs = 0L,
-                durationMs = track.durationSeconds * 1000L,
-                activeStreamEngine = if (skipDirectYouTube) "Switching stream route…" else "",
-                audioCodecBadge = "",
-                sponsorSegments = if (skipDirectYouTube) it.sponsorSegments else emptyList(),
-                chapters = emptyList(),
-                lyrics = if (skipDirectYouTube) it.lyrics else null,
-                isLoadingLyrics = !skipDirectYouTube,
+                positionMs = if (isRecovery) resumePositionMs else 0L,
+                durationMs = if (isRecovery && it.durationMs > 0L) it.durationMs else track.durationSeconds * 1000L,
+                activeStreamEngine = "",
+                audioCodecBadge = if (isRecovery) it.audioCodecBadge else "",
+                sponsorSegments = if (isRecovery) it.sponsorSegments else emptyList(),
+                chapters = if (isRecovery) it.chapters else emptyList(),
+                lyrics = if (isRecovery) it.lyrics else null,
+                isLoadingLyrics = !isRecovery,
                 errorMessage = null
             )
         }
-        if (!skipDirectYouTube) {
+        if (!isRecovery) {
             onTrackStarted?.invoke(track)
             // Fetch LibreTube SponsorBlock segments & LRCLIB lyrics concurrently
             auxJob = scope.launch {
@@ -530,7 +567,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
         playJob = scope.launch {
             val resolved = runCatching {
-                streamUrlResolver?.invoke(track, skipDirectYouTube)
+                streamUrlResolver?.invoke(track, attemptStage)
                     ?: ResolvedAudioStream(url = track.streamUrl, resolvedVia = "Direct")
             }.getOrElse { err ->
                 val cleanErr = err.message
@@ -548,6 +585,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 return@launch
             }
 
+            // Bind exact per-stream HTTP headers (matched User-Agent + X-Goog-Visitor-Id) before ExoPlayer connects
+            activeStreamHeaders.set(resolved.requestHeaders)
+
             val codecBadge = buildString {
                 if (resolved.audioCodecLabel.isNotBlank()) append(resolved.audioCodecLabel)
                 if (resolved.bitrateKbps > 0) {
@@ -556,19 +596,25 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
             }
 
-            _state.update {
-                it.copy(
-                    activeStreamEngine = resolved.resolvedVia,
+            _state.update { cur ->
+                val bestDur = when {
+                    resolved.durationMs > 0L -> resolved.durationMs
+                    cur.durationMs > 0L -> cur.durationMs
+                    else -> track.durationSeconds * 1000L
+                }
+                cur.copy(
+                    activeStreamEngine = "",
                     audioCodecBadge = codecBadge,
-                    chapters = resolved.chapters
+                    durationMs = bestDur,
+                    chapters = if (resolved.chapters.isNotEmpty()) resolved.chapters else cur.chapters
                 )
             }
 
-            // LibreTube Auto-Radio: keep queue populated when near the end of PlayingQueue
+            // Auto-Radio: keep queue populated when near the end of PlayingQueue
             if (radioAutoplayEnabled && _state.value.currentIndex >= _state.value.queue.lastIndex) {
                 if (resolved.relatedTracks.isNotEmpty()) {
                     appendRelatedToQueueIfMissing(resolved.relatedTracks)
-                } else if (!skipDirectYouTube) {
+                } else if (!isRecovery) {
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
                         val fetched = runCatching { relatedTracksResolver?.invoke(track) }.getOrNull().orEmpty()
@@ -577,17 +623,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
             }
 
-            if (skipDirectYouTube || resolved.isFallbackMatch) {
-                onStreamFallbackNotice?.invoke("Playing via ${resolved.resolvedVia}")
-            }
-
-            startMediaServiceSafely()
+            ensureMediaSessionConnected()
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
+                .setDisplayTitle(track.title)
                 .setArtist(track.artistName)
+                .setAlbumTitle(track.genre.ifBlank { "Sonora" })
                 .apply {
-                    track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) }
+                    track.artworkUrl?.takeIf { it.startsWith("http") }?.let { setArtworkUri(Uri.parse(it)) }
                 }
                 .build()
 
@@ -599,6 +643,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
             exoPlayer.stop()
             exoPlayer.setMediaItem(mediaItem)
+            if (resumePositionMs > 2_000L) {
+                exoPlayer.seekTo(resumePositionMs)
+            }
             exoPlayer.playbackParameters = PlaybackParameters(
                 _state.value.playbackSpeed,
                 _state.value.playbackPitch
@@ -608,10 +655,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
-    private fun startMediaServiceSafely() {
+    private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.MediaController>? = null
+
+    private fun ensureMediaSessionConnected() {
         runCatching {
-            val intent = Intent(appContext, SonoraPlaybackService::class.java)
-            appContext.startService(intent)
+            val existing = controllerFuture
+            if (existing == null || existing.isCancelled) {
+                val token = androidx.media3.session.SessionToken(
+                    appContext,
+                    android.content.ComponentName(appContext, SonoraPlaybackService::class.java)
+                )
+                controllerFuture = androidx.media3.session.MediaController.Builder(appContext, token).buildAsync()
+            }
+        }
+        runCatching {
+            appContext.startService(Intent(appContext, SonoraPlaybackService::class.java))
         }
     }
 

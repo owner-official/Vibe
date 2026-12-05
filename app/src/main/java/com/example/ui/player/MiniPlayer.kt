@@ -1,8 +1,21 @@
 package com.example.ui.player
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,236 +25,308 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.PlaybackState
 import com.example.ui.components.AnimatedSoundBars
 import com.example.ui.components.ArtworkImage
+import com.example.ui.theme.LocalCoverPalette
 
+/**
+ * Flagship Floating MiniPlayer Bar (Apple Music / Dynamix inspired):
+ * - Clean frosted dark surface subtly infused with the active album cover palette
+ * - Razor-thin top-lit specular glass hairline border (no garish neon borders)
+ * - Unobstructed, crisp rounded album artwork with realistic ambient shadow
+ * - Spacious high-contrast white transport controls + swipe gestures (up to expand,
+ *   left/right to skip tracks, down to dismiss)
+ * - Ultra-sleek edge-integrated bottom progress hairline
+ */
 @Composable
 fun MiniPlayerBar(
     playbackState: PlaybackState,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
-    val progress = if (playbackState.durationMs > 0L) {
+    val coverPalette = LocalCoverPalette.current
+
+    val rawProgress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val animatedProgress by animateFloatAsState(
+        targetValue = rawProgress,
+        animationSpec = tween(durationMillis = 260, easing = LinearEasing),
+        label = "mini_progress"
+    )
 
-    val shape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(20.dp)
+    val baseGlassColor = lerp(Color(0xFF171921), coverPalette.deepBackdrop, 0.56f).copy(alpha = 0.95f)
+    val accentWash = coverPalette.accent
+    val progressFill = lerp(Color.White, coverPalette.accent, 0.25f)
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 12.dp)
+            .shadow(
+                elevation = 18.dp,
+                shape = cardShape,
+                ambientColor = Color.Black.copy(alpha = 0.52f),
+                spotColor = Color.Black.copy(alpha = 0.68f)
+            )
+            .clip(cardShape)
             .border(
-                width = 1.dp,
-                brush = Brush.horizontalGradient(
+                width = 0.75.dp,
+                brush = Brush.verticalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.05f)
                     )
                 ),
-                shape = shape
+                shape = cardShape
             )
-            .clip(shape)
+            .pointerInput(track.id) {
+                var dragY = 0f
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        when {
+                            dragY < -36f -> onExpand()
+                            dragY > 68f -> onClose()
+                        }
+                        dragY = 0f
+                    },
+                    onVerticalDrag = { _, dragAmount ->
+                        dragY += dragAmount
+                    }
+                )
+            }
+            .pointerInput(track.id) {
+                var dragX = 0f
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        when {
+                            dragX < -65f -> onSkipNext()
+                            dragX > 65f -> onSkipPrevious()
+                        }
+                        dragX = 0f
+                    },
+                    onHorizontalDrag = { _, dragAmount ->
+                        dragX += dragAmount
+                    }
+                )
+            }
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar"),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 8.dp,
-        shadowElevation = 12.dp
+        shape = cardShape,
+        color = baseGlassColor,
+        contentColor = Color.White,
+        tonalElevation = 0.dp
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                            Color.Transparent,
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.08f)
+                .drawBehind {
+                    // Soft organic cover-art ambient light bleeding behind the album cover
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentWash.copy(alpha = 0.24f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.height * 0.65f, size.height * 0.5f),
+                            radius = size.width * 0.55f
                         )
                     )
-                )
+                }
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(modifier = Modifier.size(48.dp)) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Crisp, Unobstructed Rounded-Square Album Art
+                    val artShape = RoundedCornerShape(11.dp)
                     ArtworkImage(
                         url = track.artworkUrl,
                         contentDescription = track.title,
                         modifier = Modifier
-                            .size(48.dp)
-                            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp)),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    if (playbackState.isPlaying && !playbackState.isBuffering) {
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.Black.copy(alpha = 0.42f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AnimatedSoundBars(
-                                barColor = MaterialTheme.colorScheme.primary,
-                                barWidth = 3.dp,
-                                maxBarHeight = 16.dp
+                            .size(46.dp)
+                            .shadow(
+                                elevation = 8.dp,
+                                shape = artShape,
+                                ambientColor = Color.Black.copy(alpha = 0.5f),
+                                spotColor = Color.Black.copy(alpha = 0.6f)
                             )
-                        }
-                    }
-                }
+                            .border(0.5.dp, Color.White.copy(alpha = 0.14f), artShape),
+                        shape = artShape
+                    )
 
-                Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = track.title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (playbackState.audioCodecBadge.isNotBlank()) {
-                            Spacer(Modifier.width(6.dp))
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f),
-                                shape = RoundedCornerShape(5.dp)
-                            ) {
+                    // Editorial Two-Line Metadata (Never displays streaming API/source!)
+                    AnimatedContent(
+                        targetState = track,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        modifier = Modifier.weight(1f),
+                        label = "mini_track_fade"
+                    ) { active ->
+                        Column {
+                            Text(
+                                text = active.title,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.15).sp
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1600,
+                                    repeatDelayMillis = 2200
+                                )
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null) {
+                                    AnimatedSoundBars(
+                                        barColor = progressFill,
+                                        barWidth = 2.2.dp,
+                                        maxBarHeight = 10.dp
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 Text(
-                                    text = playbackState.audioCodecBadge.substringAfter("·").trim().ifBlank { playbackState.audioCodecBadge },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    text = when {
+                                        playbackState.errorMessage != null -> "Tap to retry playback"
+                                        playbackState.isBuffering -> "Loading audio…"
+                                        else -> active.artistName
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Normal
+                                    ),
+                                    color = if (playbackState.errorMessage != null) {
+                                        Color(0xFFFF8A9B)
+                                    } else {
+                                        Color.White.copy(alpha = 0.68f)
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = if (playbackState.errorMessage != null) {
-                            "Playback error · Tap to retry"
-                        } else {
-                            track.artistName
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (playbackState.errorMessage != null) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
 
-                Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(4.dp))
 
-                Surface(
-                    onClick = onTogglePlayPause,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier
-                        .size(40.dp)
-                        .testTag("mini_play_pause_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    // Crisp Borderless Play / Pause Button (48dp touch target)
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("mini_play_pause_button")
+                    ) {
                         if (playbackState.isBuffering) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.5.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
+                                strokeWidth = 2.2.dp,
+                                color = Color.White
                             )
                         } else {
-                            Icon(
-                                imageVector = if (playbackState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(R.string.cd_play_pause),
-                                modifier = Modifier.size(24.dp)
-                            )
+                            AnimatedContent(
+                                targetState = playbackState.isPlaying,
+                                transitionSpec = {
+                                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f)) togetherWith
+                                        (fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+                                },
+                                label = "mini_play_morph"
+                            ) { playing ->
+                                Icon(
+                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play_pause),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
+                    }
+
+                    // Crisp Borderless Skip Next Button (48dp touch target)
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("mini_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.cd_next_track),
+                            tint = Color.White.copy(alpha = 0.90f),
+                            modifier = Modifier.size(26.dp)
+                        )
                     }
                 }
 
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("mini_next_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SkipNext,
-                        contentDescription = stringResource(R.string.cd_next_track),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("mini_close_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.cd_close_player),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            if (playbackState.isBuffering) {
-                LinearProgressIndicator(
+                // Hairline Edge-Integrated Progress Line
+                Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            } else {
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
+                        .height(2.2.dp)
+                ) {
+                    val h = size.height
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.12f),
+                        topLeft = Offset.Zero,
+                        size = size
+                    )
+                    val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
+                    if (fillW > 0f) {
+                        drawRoundRect(
+                            color = progressFill,
+                            topLeft = Offset.Zero,
+                            size = Size(fillW, h),
+                            cornerRadius = CornerRadius(h / 2f, h / 2f)
+                        )
+                    }
+                }
             }
         }
     }

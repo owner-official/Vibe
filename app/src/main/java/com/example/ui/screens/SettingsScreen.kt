@@ -23,16 +23,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.HighQuality
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -42,21 +40,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -68,30 +59,21 @@ import com.example.model.AppThemeMode
 import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
-import com.example.model.PipedInstanceInfo
-import com.example.model.StreamSourceMode
 import com.example.model.UserPreferences
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     preferences: UserPreferences,
-    instanceTestStatus: String?,
-    pipedInstances: List<PipedInstanceInfo>,
-    isLoadingInstances: Boolean,
     onBack: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    onCoverAdaptiveThemeChange: (Boolean) -> Unit,
     onAmoledChange: (Boolean) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
-    onStreamSourceChange: (StreamSourceMode) -> Unit,
     onAudioQualityChange: (AudioQualityPreference) -> Unit,
     onAudioFormatChange: (AudioFormatPreference) -> Unit,
-    onProxyPipedChange: (Boolean) -> Unit,
     onSponsorBlockChange: (Boolean) -> Unit,
     onRadioAutoplayChange: (Boolean) -> Unit,
-    onSavePipedUrl: (String) -> Unit,
-    onTestPipedUrl: (String) -> Unit,
-    onRefreshPipedInstances: () -> Unit,
     onEqPresetChange: (EqualizerPreset) -> Unit,
     onAutoplayChange: (Boolean) -> Unit,
     onPauseListenHistoryChange: (Boolean) -> Unit,
@@ -101,9 +83,6 @@ fun SettingsScreen(
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     BackHandler(onBack = onBack)
-    var pipedUrlDraft by remember(preferences.pipedInstanceUrl) {
-        mutableStateOf(preferences.pipedInstanceUrl)
-    }
 
     LazyColumn(
         modifier = Modifier
@@ -126,16 +105,21 @@ fun SettingsScreen(
                         .size(48.dp)
                         .testTag("settings_back_button")
                 ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_back))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = stringResource(R.string.cd_back),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
                 Spacer(Modifier.width(4.dp))
                 Column {
                     Text(
                         text = stringResource(R.string.settings_title),
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "${preferences.streamSource.label} · ${preferences.audioQuality.badge}",
+                        text = "Sonora Audio · ${preferences.audioQuality.label}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -148,7 +132,7 @@ fun SettingsScreen(
             SettingsSectionCard(
                 title = "Audio Stream Quality",
                 subtitle = "Choose from 6 streaming bitrates — applies immediately to new playback",
-                icon = Icons.Filled.HighQuality
+                icon = Icons.Rounded.HighQuality
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AudioQualityPreference.entries.forEach { quality ->
@@ -162,6 +146,7 @@ fun SettingsScreen(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f)
                             },
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .border(
@@ -232,7 +217,7 @@ fun SettingsScreen(
                                     if (selected) {
                                         Spacer(Modifier.height(2.dp))
                                         Icon(
-                                            imageVector = Icons.Filled.CheckCircle,
+                                            imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = "Selected",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(18.dp)
@@ -245,7 +230,11 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text("Preferred Audio Codec", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Preferred Audio Codec",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -259,7 +248,8 @@ fun SettingsScreen(
                             label = { Text(fmt.label) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                labelColor = MaterialTheme.colorScheme.onSurface
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.testTag("audio_format_${fmt.name.lowercase()}")
@@ -269,145 +259,72 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Streaming Source & Piped Instance Switcher
-        item(key = "section_instance") {
+        // 2. Appearance (Dynamic Cover Blur Theme, Theme Mode, Pure Black AMOLED, Material You)
+        item(key = "section_appearance") {
             SettingsSectionCard(
-                title = stringResource(R.string.settings_instance),
-                subtitle = "Switch between free zero-key full-song APIs and LibreTube engines",
-                icon = Icons.Filled.CloudQueue
+                title = stringResource(R.string.settings_appearance),
+                subtitle = "Dynamic cover-art blur palette, AMOLED black, and surface depth",
+                icon = Icons.Rounded.Palette
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StreamSourceMode.entries.forEach { mode ->
-                        val selected = preferences.streamSource == mode
-                        val shape = RoundedCornerShape(14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(shape)
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)
-                                    else Color.Transparent
-                                )
-                                .border(
-                                    width = if (selected) 1.dp else 0.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else Color.Transparent,
-                                    shape = shape
-                                )
-                                .clickable { onStreamSourceChange(mode) }
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = selected,
-                                onClick = { onStreamSourceChange(mode) },
-                                modifier = Modifier.testTag("source_${mode.name.lowercase()}")
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    mode.label,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    mode.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = pipedUrlDraft,
-                    onValueChange = { pipedUrlDraft = it },
-                    label = { Text("Custom Piped API Instance URL") },
-                    placeholder = { Text("https://pipedapi.kavin.rocks") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("piped_url_input")
+                Text(
+                    "Theme Mode",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
+                Spacer(Modifier.height(8.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = preferences.themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = { Text(mode.label) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                labelColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
+                        )
+                    }
+                }
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = { onSavePipedUrl(pipedUrlDraft) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("save_piped_url_button")
-                    ) {
-                        Text(stringResource(R.string.action_save))
-                    }
-                    FilledTonalButton(
-                        onClick = { onTestPipedUrl(pipedUrlDraft) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("test_piped_url_button")
-                    ) {
-                        Text("Test instance")
-                    }
-                }
-                if (!instanceTestStatus.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = instanceTestStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                SettingsToggleRow(
+                    title = "Dynamic Cover Blur Theme",
+                    subtitle = "Automatically adapt app colors and ambient blur glow to the playing song's cover art",
+                    checked = preferences.coverAdaptiveTheme,
+                    onCheckedChange = onCoverAdaptiveThemeChange,
+                    testTag = "switch_cover_adaptive_theme"
+                )
+                SettingsToggleRow(
+                    title = "Pure Black AMOLED Mode",
+                    subtitle = "True #000000 dark canvas with crisp high-contrast icons",
+                    checked = preferences.amoledBlack,
+                    onCheckedChange = onAmoledChange,
+                    testTag = "switch_amoled"
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SettingsToggleRow(
+                        title = "Material You Dynamic Color",
+                        subtitle = "Match fallback accents to your Android wallpaper",
+                        checked = preferences.dynamicColor,
+                        onCheckedChange = onDynamicColorChange,
+                        testTag = "switch_dynamic_color"
                     )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Live Public Piped Instances", style = MaterialTheme.typography.titleSmall)
-                    FilledTonalButton(
-                        onClick = onRefreshPipedInstances,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text(if (isLoadingInstances) "Loading…" else "Refresh", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (pipedInstances.isNotEmpty()) {
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        pipedInstances.take(8).forEach { inst ->
-                            val selected = preferences.pipedInstanceUrl.equals(inst.apiUrl, ignoreCase = true)
-                            FilterChip(
-                                selected = selected,
-                                onClick = {
-                                    pipedUrlDraft = inst.apiUrl
-                                    onSavePipedUrl(inst.apiUrl)
-                                },
-                                label = {
-                                    val uptime = String.format("%.0f%%", inst.uptime24h)
-                                    Text("${inst.name} ($uptime)")
-                                },
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // 3. Playback Engine, Equalizer & LibreTube Logic
+        // 3. Playback Engine & Equalizer
         item(key = "section_audio") {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_audio),
-                subtitle = "SponsorBlock, smart radio auto-queue, and 5-band equalizer",
-                icon = Icons.Filled.GraphicEq
+                subtitle = "Smart queue, SponsorBlock skipping, and 5-band equalizer",
+                icon = Icons.Rounded.GraphicEq
             ) {
                 SettingsToggleRow(
-                    title = "SponsorBlock Auto-Skip",
-                    subtitle = "Automatically skip sponsors, intros, outros, and non-music sections",
+                    title = "Skip Non-Music Sections",
+                    subtitle = "Automatically skip sponsors, intros, outros, and silent breaks",
                     checked = preferences.sponsorBlockEnabled,
                     onCheckedChange = onSponsorBlockChange,
                     testTag = "switch_sponsorblock"
@@ -426,15 +343,12 @@ fun SettingsScreen(
                     onCheckedChange = onRadioAutoplayChange,
                     testTag = "switch_radio_autoplay"
                 )
-                SettingsToggleRow(
-                    title = "Proxy Piped Audio Streams",
-                    subtitle = "Route Piped audio streams via instance proxy when needed",
-                    checked = preferences.proxyPipedStreams,
-                    onCheckedChange = onProxyPipedChange,
-                    testTag = "switch_proxy_piped"
-                )
                 Spacer(Modifier.height(10.dp))
-                Text("Default Equalizer Preset", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Default Equalizer Preset",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Spacer(Modifier.height(8.dp))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -447,7 +361,8 @@ fun SettingsScreen(
                             label = { Text(preset.label) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                                labelColor = MaterialTheme.colorScheme.onSurface
                             ),
                             shape = RoundedCornerShape(12.dp)
                         )
@@ -456,56 +371,12 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Appearance (Obsidian Dark, Pure Black AMOLED, Material You)
-        item(key = "section_appearance") {
-            SettingsSectionCard(
-                title = stringResource(R.string.settings_appearance),
-                subtitle = "Personalize surface depth, AMOLED black, and dynamic palette",
-                icon = Icons.Filled.Palette
-            ) {
-                Text("Theme Mode", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(8.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AppThemeMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = preferences.themeMode == mode,
-                            onClick = { onThemeModeChange(mode) },
-                            label = { Text(mode.label) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                SettingsToggleRow(
-                    title = "Pure Black AMOLED Mode",
-                    subtitle = "True #000000 dark canvas for OLED displays",
-                    checked = preferences.amoledBlack,
-                    onCheckedChange = onAmoledChange,
-                    testTag = "switch_amoled"
-                )
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SettingsToggleRow(
-                        title = "Material You Dynamic Color",
-                        subtitle = "Match app accents to your Android wallpaper",
-                        checked = preferences.dynamicColor,
-                        onCheckedChange = onDynamicColorChange,
-                        testTag = "switch_dynamic_color"
-                    )
-                }
-            }
-        }
-
-        // 5. Privacy & History
+        // 4. Privacy & History
         item(key = "section_privacy") {
             SettingsSectionCard(
                 title = stringResource(R.string.settings_privacy),
                 subtitle = "All playlists, likes, and history stay private on your device",
-                icon = Icons.Filled.Security
+                icon = Icons.Rounded.Security
             ) {
                 SettingsToggleRow(
                     title = "Pause Listen History",
@@ -533,7 +404,7 @@ fun SettingsScreen(
                             .weight(1f)
                             .testTag("clear_listen_history_btn")
                     ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear history")
                     }
@@ -544,7 +415,7 @@ fun SettingsScreen(
                             .weight(1f)
                             .testTag("clear_search_history_btn")
                     ) {
-                        Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Clear searches")
                     }
@@ -552,34 +423,36 @@ fun SettingsScreen(
             }
         }
 
-        // 6. R8 Release Build & Engine Status Footer
+        // 5. App Info Footer
         item(key = "section_build_info") {
             SettingsSectionCard(
-                title = "Engine & Build Profile",
-                icon = Icons.Filled.Bolt
+                title = "Sonora Engine",
+                icon = Icons.Rounded.Bolt
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Sonora v${BuildConfig.VERSION_NAME}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "R8 Minification & Resource Shrinking enabled for Release builds",
+                            text = "Unified high-definition audio engine with background media controls",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.width(10.dp))
                     Surface(
                         color = MaterialTheme.colorScheme.secondaryContainer,
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = if (BuildConfig.DEBUG) "DEBUG" else "R8 OPT",
+                            text = if (BuildConfig.DEBUG) "DEBUG" else "RELEASE",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -601,7 +474,10 @@ private fun SettingsSectionCard(
     val shape = RoundedCornerShape(22.dp)
     Card(
         shape = shape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -623,7 +499,12 @@ private fun SettingsSectionCard(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -664,8 +545,16 @@ private fun SettingsToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium))
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
         Spacer(Modifier.width(12.dp))
         Switch(

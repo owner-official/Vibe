@@ -232,6 +232,7 @@ object LibreTubeLocalExtractor {
                 val kioskInfo = KioskInfo.getInfo(service, url)
                 kioskInfo.relatedItems.filterIsInstance<StreamInfoItem>()
                     .mapNotNull { it.toDomainTrack("Trending") }
+                    .filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
             }.onFailure {
                 Log.w(TAG, "Kiosk fetch fallback to YouTube Music search: ${it.message}")
             }.getOrDefault(emptyList())
@@ -250,12 +251,12 @@ object LibreTubeLocalExtractor {
             time == "allTime" -> "most popular songs of all time music"
             else -> "top global trending music songs"
         }
-        return searchTracks(query, cleanGenre ?: "Trending")
+        return searchTracks(query, cleanGenre ?: "Trending", requireFullLength = true)
     }
 
     fun fetchUndergroundTracks(): List<Track> {
         ensureInitialized()
-        return searchTracks("indie chill underground music gems", "Underground")
+        return searchTracks("indie chill underground music gems", "Underground", requireFullLength = true)
     }
 
     fun fetchTrendingPlaylists(): List<RemotePlaylist> {
@@ -263,7 +264,7 @@ object LibreTubeLocalExtractor {
         return searchPlaylists("top music hits playlist")
     }
 
-    fun searchTracks(query: String, genreLabel: String = ""): List<Track> {
+    fun searchTracks(query: String, genreLabel: String = "", requireFullLength: Boolean = false): List<Track> {
         ensureInitialized()
         val service = ServiceList.YouTube
         val musicSongs = runCatching {
@@ -277,17 +278,25 @@ object LibreTubeLocalExtractor {
                 .mapNotNull { it.toDomainTrack(genreLabel) }
         }.getOrDefault(emptyList())
 
-        if (musicSongs.isNotEmpty()) return musicSongs
+        val raw = if (musicSongs.isNotEmpty()) {
+            musicSongs
+        } else {
+            val handler = service.searchQHFactory.fromQuery(
+                query,
+                listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
+                ""
+            )
+            SearchInfo.getInfo(service, handler).relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { it.toDomainTrack(genreLabel) }
+        }
 
-        // Fallback to general YouTube video search if MUSIC_SONGS returned empty
-        val handler = service.searchQHFactory.fromQuery(
-            query,
-            listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
-            ""
-        )
-        return SearchInfo.getInfo(service, handler).relatedItems
-            .filterIsInstance<StreamInfoItem>()
-            .mapNotNull { it.toDomainTrack(genreLabel) }
+        val fullLength = raw.filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
+        return when {
+            requireFullLength && fullLength.isNotEmpty() -> fullLength
+            fullLength.isNotEmpty() -> fullLength + raw.filterNot { it.durationSeconds == 0 || it.durationSeconds >= 95 }
+            else -> raw
+        }
     }
 
     fun searchArtists(query: String): List<Artist> {
@@ -447,6 +456,13 @@ object LibreTubeLocalExtractor {
             bitrateSelector = { it.averageBitrate }
         )
 
+        val streamDurationMs = streamInfo.duration.coerceAtLeast(0L) * 1000L
+        val matchedHeaders = mapOf(
+            "User-Agent" to DEFAULT_BROWSER_UA,
+            "Origin" to "https://www.youtube.com",
+            "Referer" to "https://www.youtube.com/"
+        )
+
         if (chosen != null && !chosen.content.isNullOrBlank()) {
             val codecLabel = when (chosen.format) {
                 MediaFormat.M4A -> "M4A"
@@ -456,11 +472,13 @@ object LibreTubeLocalExtractor {
             }
             return ResolvedAudioStream(
                 url = chosen.content,
-                resolvedVia = "YouTube Direct",
+                resolvedVia = "NewPipe Direct",
                 audioCodecLabel = codecLabel,
                 bitrateKbps = chosen.averageBitrate.coerceAtLeast(0),
                 relatedTracks = relatedTracks,
-                chapters = chapters
+                chapters = chapters,
+                requestHeaders = matchedHeaders,
+                durationMs = streamDurationMs
             )
         }
 
@@ -468,10 +486,12 @@ object LibreTubeLocalExtractor {
         if (!hlsUrl.isNullOrBlank()) {
             return ResolvedAudioStream(
                 url = hlsUrl,
-                resolvedVia = "YouTube HLS",
+                resolvedVia = "NewPipe HLS",
                 audioCodecLabel = "HLS",
                 relatedTracks = relatedTracks,
-                chapters = chapters
+                chapters = chapters,
+                requestHeaders = matchedHeaders,
+                durationMs = streamDurationMs
             )
         }
 
@@ -481,11 +501,13 @@ object LibreTubeLocalExtractor {
         if (fallbackMuxed != null) {
             return ResolvedAudioStream(
                 url = fallbackMuxed.content,
-                resolvedVia = "YouTube Direct",
+                resolvedVia = "NewPipe Direct",
                 audioCodecLabel = "AAC",
                 bitrateKbps = 0,
                 relatedTracks = relatedTracks,
-                chapters = chapters
+                chapters = chapters,
+                requestHeaders = matchedHeaders,
+                durationMs = streamDurationMs
             )
         }
 
