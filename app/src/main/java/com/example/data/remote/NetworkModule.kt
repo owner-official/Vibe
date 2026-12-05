@@ -3,7 +3,9 @@ package com.example.data.remote
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import java.io.File
@@ -13,6 +15,8 @@ object NetworkModule {
 
     @Volatile
     private var httpCache: Cache? = null
+
+    private val sharedConnectionPool = ConnectionPool(10, 3, TimeUnit.MINUTES)
 
     fun initHttpCache(cacheDir: File) {
         if (httpCache == null) {
@@ -27,13 +31,14 @@ object NetworkModule {
     }
 
     /**
-     * Clean HTTP client with NO forced User-Agent or Accept header overrides.
-     * Essential for NewPipeExtractor (InnerTube ANDROID_VR / IOS / WEB spoofing)
-     * and Media3 ExoPlayer googlevideo.com / audio CDN playback so YouTube never
-     * flags requests as bots or rejects media streams with HTTP 403.
+     * Clean HTTP client with NO forced User-Agent or Accept header overrides and a warm
+     * HTTP/2 connection pool for smooth, low-latency ExoPlayer streaming without chunk stutters.
      */
     val rawHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .connectionPool(sharedConnectionPool)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -43,14 +48,27 @@ object NetworkModule {
     }
 
     /**
+     * Dedicated high-resilience client for offline song downloads (generous read timeout,
+     * no whole-call timeout cap so slow mobile connections never cut off a full song download).
+     */
+    val downloadHttpClient: OkHttpClient by lazy {
+        rawHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+    }
+
+    /**
      * Fast-fail client for probing InnerTube clients, public Piped/Invidious proxies,
      * and bot-free fallback audio catalogs so playback starts quickly without multi-second hangs.
      */
     val fastProbeHttpClient: OkHttpClient by lazy {
         rawHttpClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(6, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
             .build()
     }
 

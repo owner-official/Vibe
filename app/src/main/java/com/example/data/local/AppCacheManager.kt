@@ -27,7 +27,7 @@ object AppCacheManager {
     private const val FEED_TTL_MS = 10 * 60 * 1000L
     private const val SEARCH_TTL_MS = 15 * 60 * 1000L
     private const val SUGGESTION_TTL_MS = 30 * 60 * 1000L
-    private const val STREAM_TTL_MS = 20 * 60 * 1000L
+    private const val STREAM_TTL_MS = 10 * 60 * 1000L
 
     private val trendingCache = ConcurrentHashMap<String, CacheEntry<List<Track>>>()
     private val undergroundCache = ConcurrentHashMap<String, CacheEntry<List<Track>>>()

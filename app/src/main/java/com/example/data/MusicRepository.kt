@@ -1015,32 +1015,19 @@ class MusicRepository(
             val existing = downloadManager.getVerifiedLocalFile(track.id)
             if (existing != null) return@runCatching
 
-            var resolved = BotBypassAudioResolver.resolveStream(
+            val candidates = BotBypassAudioResolver.resolveDownloadCandidates(
                 track = track,
                 preferredPipedBaseUrl = pipedBaseUrl,
                 audiusApi = audiusApi,
                 pipedApi = pipedApi,
                 audioQuality = audioQuality,
                 audioFormat = audioFormat,
-                proxyPipedStreams = proxyPipedStreams,
-                attemptStage = 0
+                proxyPipedStreams = proxyPipedStreams
             )
-            if (resolved.audioCodecLabel.contains("HLS", ignoreCase = true) ||
-                resolved.url.contains(".m3u8", ignoreCase = true) ||
-                resolved.url.contains("/manifest/hls_playlist", ignoreCase = true)
-            ) {
-                resolved = BotBypassAudioResolver.resolveStream(
-                    track = track,
-                    preferredPipedBaseUrl = pipedBaseUrl,
-                    audiusApi = audiusApi,
-                    pipedApi = pipedApi,
-                    audioQuality = audioQuality,
-                    audioFormat = audioFormat,
-                    proxyPipedStreams = proxyPipedStreams,
-                    attemptStage = 2
-                )
+            if (candidates.isEmpty()) {
+                throw IllegalStateException("Could not find a downloadable audio stream for this track")
             }
-            downloadManager.downloadTrack(track, resolved).getOrThrow()
+            downloadManager.downloadTrackWithFallback(track, candidates).getOrThrow()
             Unit
         }
     }

@@ -67,6 +67,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var originalQueue: List<Track> = emptyList()
     private val radioAppendedTrackIds = mutableSetOf<String>()
     private var currentAttemptStage: Int = 0
+    private var bufferingStartedAtMs: Long = 0L
+    private var lastStallCheckPositionMs: Long = -1L
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
@@ -95,13 +97,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        // Generous 3-minute forward buffer + 30s back-buffer with fast 1s startup
+        // eliminates mid-song lag/rebuffering even on fluctuating mobile connections
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                15_000, // minBufferMs
-                60_000, // maxBufferMs (reduces rapid range hits on googlevideo.com)
-                1_500,  // bufferForPlaybackMs
-                3_000   // bufferForPlaybackAfterRebufferMs
+                30_000,  // minBufferMs
+                180_000, // maxBufferMs (pre-buffers up to 3 full minutes ahead!)
+                1_000,   // bufferForPlaybackMs (fast startup)
+                2_000    // bufferForPlaybackAfterRebufferMs (quick resume)
             )
+            .setBackBuffer(30_000, true)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         ExoPlayer.Builder(appContext)
@@ -127,9 +133,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
+                    if (bufferingStartedAtMs == 0L) {
+                        bufferingStartedAtMs = System.currentTimeMillis()
+                        lastStallCheckPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    }
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
                 }
                 Player.STATE_READY -> {
+                    bufferingStartedAtMs = 0L
+                    lastStallCheckPositionMs = -1L
                     val currentTrack = _state.value.currentTrack
                     val expectedDurMs = (currentTrack?.durationSeconds ?: 0) * 1000L
                     val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
@@ -140,7 +152,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         expectedDurMs >= 130_000L &&
                         playerDur in 1_000L..105_000L &&
                         playerDur < (expectedDurMs * 68L / 100L) &&
-                        currentAttemptStage < 2
+                        currentAttemptStage < MAX_RECOVERY_STAGE
                     ) {
                         val activeIdx = _state.value.currentIndex
                         if (activeIdx in _state.value.queue.indices) {
@@ -167,17 +179,18 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     ensureEqualizerAttached()
                 }
                 Player.STATE_ENDED -> {
+                    bufferingStartedAtMs = 0L
                     val cur = _state.value
                     val activeTrack = cur.currentTrack
                     val expectedDurMs = (activeTrack?.durationSeconds ?: 0) * 1000L
                     val endedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
 
-                    // Guard against premature stream cutoff around ~1:30–1:31 before song actually finishes
+                    // Guard against premature mid-song EOF cutoff before the song genuinely finishes
                     if (activeTrack != null &&
                         activeTrack.source != TrackSource.LOCAL &&
-                        expectedDurMs >= 130_000L &&
-                        endedPosMs in 30_000L..(expectedDurMs - 25_000L) &&
-                        currentAttemptStage < 2 &&
+                        expectedDurMs >= 90_000L &&
+                        endedPosMs in 10_000L..(expectedDurMs - 15_000L) &&
+                        currentAttemptStage < MAX_RECOVERY_STAGE &&
                         cur.currentIndex in cur.queue.indices
                     ) {
                         val nextStage = currentAttemptStage + 1
@@ -211,6 +224,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     }
                 }
                 Player.STATE_IDLE -> {
+                    bufferingStartedAtMs = 0L
                     _state.update { it.copy(isBuffering = false) }
                 }
             }
@@ -221,12 +235,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            bufferingStartedAtMs = 0L
             Log.w("SonoraPlayer", "Playback error (stage $currentAttemptStage): ${error.errorCodeName} - ${error.message}", error)
             val current = _state.value.currentTrack
             val activeIdx = _state.value.currentIndex
             if (current != null &&
                 current.source != TrackSource.LOCAL &&
-                currentAttemptStage < 2 &&
+                currentAttemptStage < MAX_RECOVERY_STAGE &&
                 activeIdx in _state.value.queue.indices
             ) {
                 val savedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -264,6 +279,36 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    // Mid-song Buffering Stall Watchdog:
+                    // If ExoPlayer stays stuck in STATE_BUFFERING for > 9s while playWhenReady is true
+                    // without position advancing, seamlessly switch to the next recovery stage at `pos`!
+                    if (exoPlayer.playbackState == Player.STATE_BUFFERING &&
+                        exoPlayer.playWhenReady &&
+                        track.source != TrackSource.LOCAL &&
+                        playJob?.isActive != true
+                    ) {
+                        val now = System.currentTimeMillis()
+                        if (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs) {
+                            bufferingStartedAtMs = now
+                            lastStallCheckPositionMs = pos
+                        } else if (now - bufferingStartedAtMs >= BUFFERING_STALL_TIMEOUT_MS &&
+                            currentAttemptStage < MAX_RECOVERY_STAGE &&
+                            curState.currentIndex in curState.queue.indices
+                        ) {
+                            val nextStage = currentAttemptStage + 1
+                            currentAttemptStage = nextStage
+                            bufferingStartedAtMs = 0L
+                            Log.w("SonoraPlayer", "Mid-song buffering stall (>9s) at ${pos / 1000}s for '${track.title}'; switching to stage $nextStage")
+                            loadAndPlayIndex(
+                                index = curState.currentIndex,
+                                attemptStage = nextStage,
+                                resumePositionMs = pos
+                            )
+                        }
+                    } else {
+                        bufferingStartedAtMs = 0L
+                    }
 
                     // LibreTube SponsorBlock live auto-skip
                     if (sponsorBlockEnabled && exoPlayer.isPlaying && curState.sponsorSegments.isNotEmpty()) {
@@ -463,6 +508,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        bufferingStartedAtMs = 0L
         exoPlayer.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
     }
@@ -693,7 +739,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 return@launch
             }
 
-            // Bind exact per-stream HTTP headers (matched User-Agent + X-Goog-Visitor-Id) before ExoPlayer connects
+            // Stop any previous stream BEFORE swapping HTTP headers so old requests never inherit new headers
+            exoPlayer.stop()
+            bufferingStartedAtMs = 0L
+            lastStallCheckPositionMs = -1L
             activeStreamHeaders.set(resolved.requestHeaders)
 
             val codecBadge = buildString {
@@ -763,7 +812,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 .setMediaMetadata(metadata)
                 .build()
 
-            exoPlayer.stop()
             exoPlayer.setMediaItem(mediaItem)
             if (resumePositionMs > 2_000L) {
                 exoPlayer.seekTo(resumePositionMs)
@@ -836,6 +884,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     companion object {
+        private const val MAX_RECOVERY_STAGE = 3
+        private const val BUFFERING_STALL_TIMEOUT_MS = 9_000L
+
         @Volatile
         private var INSTANCE: SonoraPlaybackEngine? = null
 

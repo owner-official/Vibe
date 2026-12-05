@@ -2,9 +2,11 @@ package com.example.data.local
 
 import android.content.Context
 import android.util.Log
+import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.NetworkModule
 import com.example.model.ResolvedAudioStream
 import com.example.model.Track
+import com.example.player.YouTubeChunkedDataSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,13 +16,21 @@ import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 
 private const val DL_TAG = "OfflineDownloadMgr"
 
 /**
  * Google Play Policy compliant offline audio download manager.
- * Saves downloaded songs and covers exclusively inside app-private storage (`filesDir`),
- * requiring ZERO storage permissions and enabling instant Airplane Mode offline playback.
+ *
+ * Features:
+ * - Saves downloaded songs and covers exclusively inside app-private storage (`filesDir`),
+ *   requiring ZERO storage permissions and enabling instant Airplane Mode offline playback.
+ * - Multi-candidate automatic fallback (e.g., if YouTube CDN rejects/stalls, seamlessly saves
+ *   the verified 320kbps direct full-length audio stream without failing the download).
+ * - Native `&range=start-end` + `clen=` 2 MB chunked downloading for `googlevideo.com`,
+ *   resumable HTTP Range retries for direct CDNs, HTTP 416 clean EOF handling, and strict
+ *   file integrity checks (never saves HTML error pages or partial half-files).
  */
 class OfflineDownloadManager(
     private val context: Context,
@@ -43,173 +53,358 @@ class OfflineDownloadManager(
     suspend fun downloadTrack(
         track: Track,
         resolvedStream: ResolvedAudioStream
+    ): Result<DownloadedTrackEntity> = downloadTrackWithFallback(track, listOf(resolvedStream))
+
+    suspend fun downloadTrackWithFallback(
+        track: Track,
+        candidates: List<ResolvedAudioStream>
     ): Result<DownloadedTrackEntity> = withContext(Dispatchers.IO) {
         if (_downloadProgress.value.containsKey(track.id)) {
             return@withContext Result.failure(IllegalStateException("Already downloading"))
         }
-        _downloadProgress.update { it + (track.id to 0.02f) }
-
-        val safeName = safeFileName(track.id)
-        val ext = when {
-            resolvedStream.audioCodecLabel.contains("MP3", ignoreCase = true) -> "mp3"
-            resolvedStream.audioCodecLabel.contains("OPUS", ignoreCase = true) -> "webm"
-            else -> "m4a"
+        val directCandidates = candidates.filter { !BotBypassAudioResolver.isHlsStream(it) && it.url.startsWith("http") }
+        if (directCandidates.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("No downloadable audio stream available right now"))
         }
-        val partFile = File(audioDir, "$safeName.$ext.part")
-        val finalFile = File(audioDir, "$safeName.$ext")
+
+        _downloadProgress.update { it + (track.id to 0.02f) }
+        val safeName = safeFileName(track.id)
+        var lastError: Throwable? = null
 
         try {
-            if (resolvedStream.audioCodecLabel.contains("HLS", ignoreCase = true) ||
-                resolvedStream.url.contains(".m3u8", ignoreCase = true) ||
-                resolvedStream.url.contains("/manifest/hls_playlist", ignoreCase = true)
-            ) {
-                throw IllegalStateException("HLS playlists cannot be saved as single audio files")
-            }
+            for ((idx, stream) in directCandidates.withIndex()) {
+                val ext = resolveFileExtension(stream)
+                val partFile = File(audioDir, "$safeName.$ext.part")
+                val finalFile = File(audioDir, "$safeName.$ext")
+                runCatching { if (partFile.exists()) partFile.delete() }
 
-            fun baseRequestBuilder(): Request.Builder {
-                val rb = Request.Builder().url(resolvedStream.url)
-                resolvedStream.requestHeaders.forEach { (k, v) ->
-                    if (v.isNotBlank() && !k.equals("Range", ignoreCase = true)) rb.header(k, v)
+                val attemptResult = runCatching {
+                    downloadSingleCandidate(track.id, stream, partFile)
+                    verifyDownloadedAudioFile(partFile)
                 }
-                if (resolvedStream.requestHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-                    rb.header(
-                        "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
-                    )
-                }
-                return rb
-            }
 
-            val isGoogleVideo = resolvedStream.url.contains("googlevideo.com", ignoreCase = true)
-            if (isGoogleVideo) {
-                val chunkBytes = 512L * 1024L
-                var offset = 0L
-                var totalBytes = -1L
-                var lastEmitted = 0.02f
-                FileOutputStream(partFile).use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (totalBytes < 0L || offset < totalBytes) {
-                        val rangeEnd = if (totalBytes > 0L) {
-                            minOf(offset + chunkBytes - 1L, totalBytes - 1L)
-                        } else {
-                            offset + chunkBytes - 1L
+                if (attemptResult.isSuccess) {
+                    // Remove any old file with a different extension for the same trackId
+                    listOf("m4a", "mp3", "webm").forEach { oldExt ->
+                        val old = File(audioDir, "$safeName.$oldExt")
+                        if (old.exists() && old.absolutePath != finalFile.absolutePath) {
+                            runCatching { old.delete() }
                         }
-                        val chunkReq = baseRequestBuilder()
-                            .header("Range", "bytes=$offset-$rangeEnd")
-                            .build()
-                        var chunkCopied = 0L
-                        NetworkModule.rawHttpClient.newCall(chunkReq).execute().use { response ->
-                            if (!response.isSuccessful && response.code != 206) {
-                                throw IllegalStateException("Download failed (HTTP ${response.code})")
+                    }
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!partFile.renameTo(finalFile)) {
+                        partFile.copyTo(finalFile, overwrite = true)
+                        partFile.delete()
+                    }
+
+                    val localArtPath = downloadCoverArtQuietly(track.artworkUrl, safeName)
+                    val entity = DownloadedTrackEntity(
+                        trackId = track.id,
+                        title = track.title,
+                        artistId = track.artistId,
+                        artistName = track.artistName,
+                        artistHandle = track.artistHandle,
+                        artworkUrl = track.artworkUrl,
+                        localArtworkPath = localArtPath,
+                        localAudioPath = finalFile.absolutePath,
+                        fileSizeBytes = finalFile.length(),
+                        durationSeconds = track.durationSeconds,
+                        genre = track.genre,
+                        playCount = track.playCount,
+                        source = track.source.name
+                    )
+                    dao.insertDownloadedTrack(entity)
+                    _downloadProgress.update { it + (track.id to 1.0f) }
+                    return@withContext Result.success(entity)
+                } else {
+                    lastError = attemptResult.exceptionOrNull()
+                    Log.w(
+                        DL_TAG,
+                        "Download candidate ${idx + 1}/${directCandidates.size} failed for '${track.title}': ${lastError?.message}"
+                    )
+                    runCatching { partFile.delete() }
+                    _downloadProgress.update { it + (track.id to 0.04f) }
+                }
+            }
+
+            Result.failure(lastError ?: IllegalStateException("Download failed. Please try again."))
+        } finally {
+            _downloadProgress.update { it - track.id }
+        }
+    }
+
+    private fun resolveFileExtension(stream: ResolvedAudioStream): String {
+        val urlLower = stream.url.lowercase()
+        val codec = stream.audioCodecLabel.uppercase()
+        return when {
+            codec.contains("MP3") || urlLower.contains(".mp3") -> "mp3"
+            codec.contains("OPUS") || codec.contains("WEBM") || urlLower.contains("mime=audio%2fwebm") || urlLower.contains(".webm") -> "webm"
+            else -> "m4a"
+        }
+    }
+
+    private fun downloadSingleCandidate(
+        trackId: String,
+        resolvedStream: ResolvedAudioStream,
+        partFile: File
+    ) {
+        val client = NetworkModule.downloadHttpClient
+
+        fun buildBaseRequest(url: String): Request.Builder {
+            val rb = Request.Builder().url(url)
+            resolvedStream.requestHeaders.forEach { (k, v) ->
+                if (v.isNotBlank() && !k.equals("Range", ignoreCase = true)) {
+                    rb.header(k, v)
+                }
+            }
+            if (resolvedStream.requestHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                rb.header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                )
+            }
+            return rb
+        }
+
+        val isGoogleVideo = resolvedStream.url.contains("googlevideo.com", ignoreCase = true) &&
+            resolvedStream.url.contains("videoplayback", ignoreCase = true)
+
+        if (isGoogleVideo) {
+            downloadGoogleVideoChunked(trackId, resolvedStream.url, partFile, client, ::buildBaseRequest)
+        } else {
+            downloadDirectResumable(trackId, resolvedStream.url, partFile, client, ::buildBaseRequest)
+        }
+    }
+
+    /**
+     * Downloads `googlevideo.com` audio in 2 MB chunks using YouTube's native `&range=start-end`
+     * query parameter (when `clen=` is available) or HTTP `Range:` header fallback, with per-chunk
+     * retries and clean HTTP 416 EOF handling.
+     */
+    private fun downloadGoogleVideoChunked(
+        trackId: String,
+        streamUrl: String,
+        partFile: File,
+        client: okhttp3.OkHttpClient,
+        buildBaseRequest: (String) -> Request.Builder
+    ) {
+        val clen = Regex("""[?&]clen=(\d+)""").find(streamUrl)
+            ?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+        val useQueryRange = clen > 0L
+        var totalBytes = clen
+        var offset = 0L
+        var lastEmitted = 0.02f
+        val chunkBytes = 2L * 1024L * 1024L // 2 MB unthrottled chunks
+
+        FileOutputStream(partFile).use { output ->
+            val buffer = ByteArray(32 * 1024)
+            while (totalBytes < 0L || offset < totalBytes) {
+                val rangeEnd = if (totalBytes > 0L) {
+                    minOf(offset + chunkBytes - 1L, totalBytes - 1L)
+                } else {
+                    offset + chunkBytes - 1L
+                }
+                if (rangeEnd < offset) break
+
+                var chunkSucceeded = false
+                var reachedEof = false
+                var lastChunkError: Throwable? = null
+
+                for (attempt in 0 until 3) {
+                    val startOffsetBeforeAttempt = offset
+                    try {
+                        val req = if (useQueryRange) {
+                            val rangedUrl = YouTubeChunkedDataSource.withRangeQueryParam(streamUrl, offset, rangeEnd)
+                            buildBaseRequest(rangedUrl).build()
+                        } else {
+                            buildBaseRequest(streamUrl)
+                                .header("Range", "bytes=$offset-$rangeEnd")
+                                .build()
+                        }
+
+                        client.newCall(req).execute().use { response ->
+                            // HTTP 416 past end of file after already downloading valid audio -> clean EOF!
+                            if (response.code == 416 && offset >= MIN_VALID_AUDIO_BYTES) {
+                                reachedEof = true
+                                chunkSucceeded = true
+                                return@use
                             }
+                            if (!response.isSuccessful && response.code != 206) {
+                                throw IOException("Download failed (HTTP ${response.code})")
+                            }
+                            val contentType = response.header("Content-Type").orEmpty().lowercase()
+                            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                                throw IOException("Server returned non-audio response ($contentType)")
+                            }
+
                             if (totalBytes < 0L) {
                                 val cr = response.header("Content-Range").orEmpty()
-                                val slashIdx = cr.lastIndexOf('/')
-                                val parsedTotal = if (slashIdx >= 0) cr.substring(slashIdx + 1).trim().toLongOrNull() else null
+                                val parsedTotal = cr.substringAfter("/", "").trim().toLongOrNull()
                                 if (parsedTotal != null && parsedTotal > 0L) {
                                     totalBytes = parsedTotal
-                                } else if (response.code == 200) {
-                                    totalBytes = response.body?.contentLength() ?: -1L
+                                } else if (response.code == 200 && !useQueryRange) {
+                                    val cLenHeader = response.body?.contentLength() ?: -1L
+                                    if (cLenHeader > 0L) totalBytes = cLenHeader
                                 }
                             }
-                            val body = response.body ?: throw IllegalStateException("Empty audio stream")
+
+                            val body = response.body ?: throw IOException("Empty audio stream")
+                            var chunkRead = 0L
                             body.byteStream().use { input ->
                                 while (true) {
                                     val read = input.read(buffer)
                                     if (read <= 0) break
                                     output.write(buffer, 0, read)
-                                    chunkCopied += read
+                                    chunkRead += read
                                     offset += read
                                     val fraction = if (totalBytes > 0L) {
-                                        (offset.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
+                                        (offset.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.97f)
                                     } else {
-                                        (0.15f + (offset.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.80f))
+                                        (0.12f + (offset.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.82f))
                                     }
-                                    if (fraction - lastEmitted >= 0.04f) {
+                                    if (fraction - lastEmitted >= 0.03f) {
                                         lastEmitted = fraction
-                                        _downloadProgress.update { it + (track.id to fraction) }
+                                        _downloadProgress.update { it + (trackId to fraction) }
                                     }
                                 }
                             }
-                            if (response.code == 200) {
-                                totalBytes = offset
-                            }
-                        }
-                        if (chunkCopied <= 0L) break
-                    }
-                    output.flush()
-                }
-            } else {
-                NetworkModule.rawHttpClient.newCall(baseRequestBuilder().build()).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        throw IllegalStateException("Download failed (HTTP ${response.code})")
-                    }
-                    val body = response.body ?: throw IllegalStateException("Empty audio stream")
-                    val totalBytes = body.contentLength()
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buffer = ByteArray(16 * 1024)
-                            var copied = 0L
-                            var lastEmitted = 0.02f
+                            if (!useQueryRange && response.code == 200) {
+                                totalBytes = offset
+                                reachedEof = true
+                            } else if (chunkRead == 0L) {
+                                reachedEof = true
+                            }
+                            chunkSucceeded = true
+                        }
+                        if (chunkSucceeded) break
+                    } catch (e: Throwable) {
+                        lastChunkError = e
+                        val msg = e.message.orEmpty()
+                        if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) {
+                            throw e
+                        }
+                        if (offset > startOffsetBeforeAttempt) {
+                            chunkSucceeded = true
+                            break
+                        }
+                        if (attempt < 2) {
+                            runCatching { Thread.sleep(300L * (attempt + 1)) }
+                        }
+                    }
+                }
+
+                if (!chunkSucceeded) {
+                    throw lastChunkError ?: IOException("Chunk download stalled at byte $offset")
+                }
+                if (reachedEof) break
+            }
+            output.flush()
+        }
+
+        if (totalBytes > 0L && partFile.length() < (totalBytes * 92L / 100L)) {
+            throw IOException("Downloaded audio incomplete (${partFile.length()} / $totalBytes bytes)")
+        }
+    }
+
+    /**
+     * Resumable download for direct CDN audio files (JioSaavn 320kbps AAC, Audius 320kbps MP3, Piped).
+     * Automatically resumes with `Range: bytes=<offset>-` if the network drops mid-download!
+     */
+    private fun downloadDirectResumable(
+        trackId: String,
+        streamUrl: String,
+        partFile: File,
+        client: okhttp3.OkHttpClient,
+        buildBaseRequest: (String) -> Request.Builder
+    ) {
+        var copied = 0L
+        var totalBytes = -1L
+        var lastEmitted = 0.02f
+        val buffer = ByteArray(32 * 1024)
+
+        for (attempt in 0 until 3) {
+            val append = copied > 0L
+            val reqBuilder = buildBaseRequest(streamUrl)
+            if (copied > 0L) {
+                reqBuilder.header("Range", "bytes=$copied-")
+            }
+            try {
+                client.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code == 416 && copied >= MIN_VALID_AUDIO_BYTES) {
+                        return
+                    }
+                    if (!response.isSuccessful && response.code != 206) {
+                        throw IOException("Download failed (HTTP ${response.code})")
+                    }
+                    val contentType = response.header("Content-Type").orEmpty().lowercase()
+                    if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                        throw IOException("Server returned non-audio response ($contentType)")
+                    }
+
+                    val serverSupportsResume = response.code == 206
+                    val actualAppend = append && serverSupportsResume
+                    if (!actualAppend) copied = 0L
+
+                    val body = response.body ?: throw IOException("Empty audio stream")
+                    if (totalBytes < 0L) {
+                        val crTotal = response.header("Content-Range")
+                            ?.substringAfter("/", "")
+                            ?.trim()
+                            ?.toLongOrNull()
+                        totalBytes = crTotal ?: body.contentLength()
+                    }
+
+                    FileOutputStream(partFile, actualAppend).use { output ->
+                        body.byteStream().use { input ->
                             while (true) {
                                 val read = input.read(buffer)
                                 if (read <= 0) break
                                 output.write(buffer, 0, read)
                                 copied += read
                                 val fraction = if (totalBytes > 0L) {
-                                    (copied.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.96f)
+                                    (copied.toFloat() / totalBytes.toFloat()).coerceIn(0.03f, 0.97f)
                                 } else {
-                                    (0.15f + (copied.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.80f))
+                                    (0.12f + (copied.toFloat() / (6f * 1024f * 1024f)).coerceAtMost(0.82f))
                                 }
-                                if (fraction - lastEmitted >= 0.04f) {
+                                if (fraction - lastEmitted >= 0.03f) {
                                     lastEmitted = fraction
-                                    _downloadProgress.update { it + (track.id to fraction) }
+                                    _downloadProgress.update { it + (trackId to fraction) }
                                 }
                             }
-                            output.flush()
                         }
+                        output.flush()
                     }
                 }
+
+                if (totalBytes <= 0L || copied >= (totalBytes * 95L / 100L)) {
+                    return
+                }
+            } catch (e: Throwable) {
+                val msg = e.message.orEmpty()
+                if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410") || attempt == 2) {
+                    throw e
+                }
+                runCatching { Thread.sleep(350L * (attempt + 1)) }
             }
+        }
+    }
 
-            if (!partFile.exists() || partFile.length() < 16 * 1024L) {
-                partFile.delete()
-                throw IllegalStateException("Downloaded audio file was incomplete")
+    private fun verifyDownloadedAudioFile(file: File) {
+        if (!file.exists() || file.length() < MIN_VALID_AUDIO_BYTES) {
+            throw IOException("Downloaded audio file was incomplete (${file.length()} bytes)")
+        }
+        val header = ByteArray(64)
+        val n = file.inputStream().use { it.read(header) }
+        if (n > 0) {
+            val preview = String(header, 0, n, Charsets.UTF_8).trimStart().lowercase()
+            if (preview.startsWith("<!doctype") ||
+                preview.startsWith("<html") ||
+                preview.startsWith("#extm3u") ||
+                preview.startsWith("{\"error")
+            ) {
+                throw IOException("Invalid audio payload received")
             }
-
-            if (finalFile.exists()) finalFile.delete()
-            if (!partFile.renameTo(finalFile)) {
-                partFile.copyTo(finalFile, overwrite = true)
-                partFile.delete()
-            }
-
-            // Cache cover art locally so offline songs show crisp artwork even in Airplane Mode
-            val localArtPath = downloadCoverArtQuietly(track.artworkUrl, safeName)
-
-            val entity = DownloadedTrackEntity(
-                trackId = track.id,
-                title = track.title,
-                artistId = track.artistId,
-                artistName = track.artistName,
-                artistHandle = track.artistHandle,
-                artworkUrl = track.artworkUrl,
-                localArtworkPath = localArtPath,
-                localAudioPath = finalFile.absolutePath,
-                fileSizeBytes = finalFile.length(),
-                durationSeconds = track.durationSeconds,
-                genre = track.genre,
-                playCount = track.playCount,
-                source = track.source.name
-            )
-            dao.insertDownloadedTrack(entity)
-            _downloadProgress.update { it - track.id }
-            Result.success(entity)
-        } catch (e: Exception) {
-            Log.w(DL_TAG, "Download error for ${track.title}: ${e.message}")
-            runCatching { partFile.delete() }
-            _downloadProgress.update { it - track.id }
-            Result.failure(e)
         }
     }
 
@@ -240,11 +435,15 @@ class OfflineDownloadManager(
     suspend fun getVerifiedLocalFile(trackId: String): File? = withContext(Dispatchers.IO) {
         val existing = dao.getDownloadedTrackById(trackId) ?: return@withContext null
         val file = File(existing.localAudioPath)
-        if (file.exists() && file.length() > 16 * 1024L) {
+        if (file.exists() && file.length() >= MIN_VALID_AUDIO_BYTES) {
             file
         } else {
             dao.deleteDownloadedTrack(trackId)
             null
         }
+    }
+
+    companion object {
+        private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L
     }
 }

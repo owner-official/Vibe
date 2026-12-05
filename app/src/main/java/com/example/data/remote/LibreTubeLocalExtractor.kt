@@ -121,10 +121,11 @@ object LibreTubeLocalExtractor {
     @Synchronized
     fun ensureInitialized() {
         if (!initialized) {
+            val region = YouTubeMusicInnerTubeClient.activeRegionCode()
             NewPipe.init(
                 LibreTubeDownloader(NetworkModule.rawHttpClient),
-                Localization("en", "US"),
-                ContentCountry("US")
+                Localization("en", region),
+                ContentCountry(region)
             )
             initialized = true
         }

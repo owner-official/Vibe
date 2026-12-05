@@ -168,7 +168,7 @@ object BotBypassAudioResolver {
         if (attemptStage == 0 && videoId.isNotBlank()) {
             val parallelHit = coroutineScope {
                 val innerTubeJob = async {
-                    withTimeoutOrNull(4_200L) {
+                    withTimeoutOrNull(7_500L) {
                         val candidate = runCatching {
                             YouTubeMusicInnerTubeClient.resolveAudioStream(
                                 videoId = videoId,
@@ -200,7 +200,7 @@ object BotBypassAudioResolver {
                     }
                 }
                 val saavnJob = async {
-                    withTimeoutOrNull(4_500L) {
+                    withTimeoutOrNull(6_000L) {
                         resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = false)
                     }
                 }
@@ -218,11 +218,11 @@ object BotBypassAudioResolver {
             }
         }
 
-        // 5. Stage 1 recovery (e.g. if a progressive stream cut off or reported 1:31):
-        //    Prioritize segmented YouTube HLS first (immune to 1:31 progressive cutoff), then NewPipeExtractor!
-        if (attemptStage <= 1 && videoId.isNotBlank()) {
-            if (attemptStage == 1) {
-                val hlsHit = runCatching {
+        // 5. Stage 1 recovery (e.g. if a progressive stream stalled, buffered, or cut off):
+        //    Prioritize segmented YouTube HLS first (immune to progressive cutoffs), then NewPipeExtractor!
+        if (attemptStage == 1 && videoId.isNotBlank()) {
+            val hlsHit = withTimeoutOrNull(6_500L) {
+                runCatching {
                     YouTubeMusicInnerTubeClient.resolveAudioStream(
                         videoId = videoId,
                         audioQuality = audioQuality,
@@ -231,12 +231,12 @@ object BotBypassAudioResolver {
                         expectedDurationSeconds = track.durationSeconds
                     )
                 }.getOrNull()
-                if (hlsHit != null && isStreamPlayableAndFullLength(hlsHit, track.durationSeconds)) {
-                    return hlsHit
-                }
+            }
+            if (hlsHit != null && isStreamPlayableAndFullLength(hlsHit, track.durationSeconds)) {
+                return hlsHit
             }
 
-            val newPipeHit = withTimeoutOrNull(4_200L) {
+            val newPipeHit = withTimeoutOrNull(5_500L) {
                 runCatching {
                     LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
                 }.getOrNull()
@@ -246,15 +246,29 @@ object BotBypassAudioResolver {
             }
         }
 
-        // 6. Guaranteed full-length cross-catalog match (strict -> relaxed JioSaavn + Audius)
-        val crossMatch = resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = true)
-        if (crossMatch != null) {
-            return crossMatch
+        // 6. Stage 2 recovery (or fallback): Direct full-length 320kbps JioSaavn / Audius CDN stream
+        //    (completely independent of googlevideo.com so YouTube network stalls cannot affect it!)
+        if (attemptStage <= 2) {
+            val crossMatch = resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = attemptStage >= 2)
+            if (crossMatch != null) {
+                return crossMatch
+            }
         }
 
-        // 7. Last resort: external Piped / Invidious proxies (strict timeout so UI never hangs)
+        // 7. Stage 3 / Last resort: Fresh NewPipe + Piped / Invidious proxies + relaxed cross-catalog
         if (videoId.isNotBlank()) {
-            withTimeoutOrNull(4_000L) {
+            if (attemptStage >= 2) {
+                val freshNewPipe = withTimeoutOrNull(5_000L) {
+                    runCatching {
+                        LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                    }.getOrNull()
+                }
+                if (freshNewPipe != null && isStreamPlayableAndFullLength(freshNewPipe, track.durationSeconds)) {
+                    return freshNewPipe
+                }
+            }
+
+            withTimeoutOrNull(4_500L) {
                 tryPipedInstances(
                     videoId = videoId,
                     preferredBaseUrl = preferredPipedBaseUrl,
@@ -265,17 +279,162 @@ object BotBypassAudioResolver {
                 )
             }?.let { return it }
 
-            withTimeoutOrNull(4_000L) {
+            withTimeoutOrNull(4_500L) {
                 tryInvidiousInstances(videoId, audioQuality, audioFormat)
             }?.let { return it }
         }
+
+        resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = true)?.let { return it }
 
         throw IllegalStateException("Unable to load this track right now. Tap Play to retry or skip.")
     }
 
     /**
-     * Quick 1-packet HTTP Range probe verifying a resolved stream URL actually returns audio
-     * (200/206) AND isn't a truncated ~1:31 preview payload when a full song is expected.
+     * Resolves an ordered, deduplicated list of DIRECT, NON-HLS audio stream candidates specifically
+     * for offline downloads. Guarantees that if one CDN rejects or stalls, OfflineDownloadManager
+     * immediately tries the next working full-length direct audio file!
+     */
+    suspend fun resolveDownloadCandidates(
+        track: Track,
+        preferredPipedBaseUrl: String,
+        audiusApi: AudiusApiService,
+        pipedApi: PipedApiService,
+        audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
+        audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
+        proxyPipedStreams: Boolean = true
+    ): List<ResolvedAudioStream> {
+        val out = ArrayList<ResolvedAudioStream>(4)
+        val seenUrls = HashSet<String>()
+
+        fun addIfDirect(stream: ResolvedAudioStream?) {
+            if (stream == null) return
+            val u = stream.url
+            if (!u.startsWith("http", ignoreCase = true)) return
+            if (isHlsStream(stream)) return
+            if (seenUrls.add(u)) out.add(stream)
+        }
+
+        // 1. Direct official JioSaavn CDN tracks (320kbps -> 160kbps -> 96kbps)
+        if ((track.source == TrackSource.SAAVN_HD || track.source == TrackSource.CATALOG_HD) &&
+            track.streamUrl.startsWith("https://") &&
+            track.streamUrl.contains("saavncdn", ignoreCase = true)
+        ) {
+            for (tier in 0..2) {
+                val (adjustedUrl, kbps) = SaavnApiClient.adjustBitrateUrl(track.streamUrl, audioQuality, tier)
+                addIfDirect(
+                    ResolvedAudioStream(
+                        url = adjustedUrl,
+                        resolvedVia = "Direct",
+                        audioCodecLabel = "AAC",
+                        bitrateKbps = kbps,
+                        durationMs = track.durationSeconds * 1000L
+                    )
+                )
+            }
+            if (out.isNotEmpty()) return out
+        }
+
+        // 2. Direct Audius tracks
+        if (track.source == TrackSource.AUDIUS &&
+            !track.streamUrl.startsWith("yt://") &&
+            !track.streamUrl.startsWith("piped://")
+        ) {
+            val url = if (track.streamUrl.contains("/v1/tracks/")) {
+                "https://api.audius.co/v1/tracks/${track.id}/stream?app_name=Sonora"
+            } else {
+                track.streamUrl
+            }
+            addIfDirect(
+                ResolvedAudioStream(
+                    url = url,
+                    resolvedVia = "Direct",
+                    audioCodecLabel = "MP3",
+                    bitrateKbps = 320,
+                    durationMs = track.durationSeconds * 1000L
+                )
+            )
+            if (out.isNotEmpty()) return out
+        }
+
+        var videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
+        if (videoId.isBlank() && (track.source == TrackSource.CATALOG_HD || track.streamUrl.startsWith("catalog://"))) {
+            videoId = withTimeoutOrNull(4_500L) { lookupBestYouTubeVideoId(track) }.orEmpty()
+            if (videoId.isNotBlank()) catalogVideoIdCache[track.id] = videoId
+        }
+
+        // 3. Race YouTube InnerTube direct non-HLS stream + Direct Official JioSaavn 320kbps AAC in parallel
+        //    so offline downloads ALWAYS have at least 2 rock-solid direct sources ready!
+        val (ytDirect, saavnDirect) = coroutineScope {
+            val ytJob = async {
+                if (videoId.isNotBlank()) {
+                    withTimeoutOrNull(7_500L) {
+                        val candidate = runCatching {
+                            YouTubeMusicInnerTubeClient.resolveAudioStream(
+                                videoId = videoId,
+                                audioQuality = audioQuality,
+                                audioFormat = audioFormat,
+                                preferHls = false,
+                                expectedDurationSeconds = track.durationSeconds
+                            )
+                        }.getOrNull()
+                        if (candidate != null && !isHlsStream(candidate) &&
+                            isStreamPlayableAndFullLength(candidate, track.durationSeconds)
+                        ) {
+                            candidate
+                        } else null
+                    }
+                } else null
+            }
+            val saavnJob = async {
+                withTimeoutOrNull(6_000L) {
+                    resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = false)
+                }
+            }
+            ytJob.await() to saavnJob.await()
+        }
+
+        // Prefer YouTube exact direct audio first, then JioSaavn 320kbps direct AAC as guaranteed fallback
+        addIfDirect(ytDirect)
+        addIfDirect(saavnDirect)
+
+        // 4. Add NewPipe local direct audio & relaxed cross-catalog if we still have < 2 candidates
+        if (out.size < 2 && videoId.isNotBlank()) {
+            val newPipe = withTimeoutOrNull(5_500L) {
+                runCatching {
+                    LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                }.getOrNull()
+            }
+            if (newPipe != null && !isHlsStream(newPipe) && isStreamPlayableAndFullLength(newPipe, track.durationSeconds)) {
+                addIfDirect(newPipe)
+            }
+        }
+
+        if (out.isEmpty()) {
+            addIfDirect(resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = true))
+        }
+
+        if (out.isEmpty() && videoId.isNotBlank()) {
+            withTimeoutOrNull(4_500L) {
+                tryPipedInstances(videoId, preferredPipedBaseUrl, pipedApi, audioQuality, audioFormat, proxyPipedStreams)
+            }?.let { addIfDirect(it) }
+            withTimeoutOrNull(4_500L) {
+                tryInvidiousInstances(videoId, audioQuality, audioFormat)
+            }?.let { addIfDirect(it) }
+        }
+
+        return out
+    }
+
+    fun isHlsStream(stream: ResolvedAudioStream): Boolean {
+        return stream.audioCodecLabel.contains("HLS", ignoreCase = true) ||
+            stream.url.contains(".m3u8", ignoreCase = true) ||
+            stream.url.contains("/manifest/hls_playlist", ignoreCase = true)
+    }
+
+    /**
+     * Quick HTTP probe verifying a resolved stream URL actually returns audio (200/206)
+     * AND isn't a truncated ~1:31 preview payload or an HTML error page.
+     * Uses YouTube's native `&range=0-1023` query parameter for `googlevideo.com` URLs!
      */
     private fun isStreamPlayableAndFullLength(
         stream: ResolvedAudioStream,
@@ -286,22 +445,39 @@ object BotBypassAudioResolver {
         if (YouTubeMusicInnerTubeClient.isStreamDurationTruncated(stream.durationMs, expectedDurationSeconds)) {
             return false
         }
-        val isHls = url.contains(".m3u8", ignoreCase = true) || stream.audioCodecLabel.equals("HLS", ignoreCase = true)
+        val isHls = isHlsStream(stream)
+        val isGoogleVideo = !isHls && url.contains("googlevideo.com", ignoreCase = true) &&
+            url.contains("videoplayback", ignoreCase = true)
+
         return runCatching {
-            val reqBuilder = Request.Builder().url(url)
-            if (!isHls) {
-                reqBuilder.header("Range", "bytes=0-127")
+            val probeUrl = if (isGoogleVideo) {
+                com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, 0L, 1023L)
+            } else {
+                url
+            }
+            val reqBuilder = Request.Builder().url(probeUrl)
+            if (!isHls && !isGoogleVideo) {
+                reqBuilder.header("Range", "bytes=0-1023")
             }
             stream.requestHeaders.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
             NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code !in 200..299 && resp.code != 302 && resp.code != 301) return@use false
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                if (!isHls && (contentType.contains("text/html") || contentType.contains("application/json"))) {
+                    return@use false
+                }
 
-                // For non-HLS streams, inspect Content-Range total size to catch hidden ~1:31 truncated files
+                // For non-HLS streams, inspect clen / Content-Range total size to catch hidden ~1:31 truncated files
                 if (!isHls && expectedDurationSeconds >= 130 && stream.bitrateKbps >= 32) {
+                    val clenFromUrl = Regex("""[?&]clen=(\d+)""").find(url)
+                        ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                     val contentRange = resp.header("Content-Range").orEmpty()
-                    val totalBytes = contentRange.substringAfter("/", "").toLongOrNull()
-                        ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { resp.code == 200 }
-                        ?: 0L
+                    val totalBytes = when {
+                        clenFromUrl > 0L -> clenFromUrl
+                        contentRange.contains("/") -> contentRange.substringAfter("/", "").toLongOrNull() ?: 0L
+                        resp.code == 200 && !isGoogleVideo -> resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                        else -> 0L
+                    }
                     if (totalBytes > 0L) {
                         val estSeconds = (totalBytes * 8L) / (stream.bitrateKbps.toLong() * 1000L)
                         if (estSeconds in 1L..105L && estSeconds < (expectedDurationSeconds * 65L / 100L)) {
