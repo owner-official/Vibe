@@ -370,7 +370,7 @@ object SearchPersonalizer {
         val qNorm = normalizeText(query)
         val qCollapsed = qNorm.replace(" ", "")
         val qPhonetic = phoneticCollapse(query)
-        val qTokens = qNorm.split(" ").filter { it.length >= 2 }
+        val qTokens = qNorm.split(" ").filter { it.length >= 2 || (it.length == 1 && it[0].isDigit()) }
         val userAskedVariants = unwantedVariantTerms.filter { qNorm.contains(it.replace("-", " ")) }
         val personalizedIds = HashSet<String>()
 
@@ -389,9 +389,9 @@ object SearchPersonalizer {
             // Include BOTH bracket-stripped AND full-title tokens (e.g. "From Stree 2", "From Brahmastra")
             // plus album/movie genre metadata so movie & regional queries NEVER get penalized!
             val titleTokens = (coreTitle.split(" ") + fullTitleNorm.split(" "))
-                .filter { it.length >= 2 }.toSet()
-            val artistTokens = artistNorm.split(" ").filter { it.length >= 2 }.toSet()
-            val extraTokens = genreNormForMatch.split(" ").filter { it.length >= 2 }.toSet()
+                .filter { it.length >= 2 || (it.length == 1 && it[0].isDigit()) }.toSet()
+            val artistTokens = artistNorm.split(" ").filter { it.length >= 2 || (it.length == 1 && it[0].isDigit()) }.toSet()
+            val extraTokens = genreNormForMatch.split(" ").filter { it.length >= 2 || (it.length == 1 && it[0].isDigit()) }.toSet()
             val allTokens = titleTokens + artistTokens + extraTokens
 
             val coreCollapsed = coreTitle.replace(" ", "")

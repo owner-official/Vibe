@@ -1143,6 +1143,7 @@ private fun OwnerBrandTitle(
     val goldBright = Color(0xFFFFE594)
     val goldMid = Color(0xFFF6B93B)
     val goldDeep = Color(0xFFD98E14)
+    val cyanSonic = Color(0xFF00E5FF)
 
     Row(
         modifier = modifier,
@@ -1150,17 +1151,17 @@ private fun OwnerBrandTitle(
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
+                .size(41.dp)
                 .drawBehind {
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                goldBright.copy(alpha = 0.38f * crownPulse),
-                                goldMid.copy(alpha = 0.14f * crownPulse),
+                                goldBright.copy(alpha = 0.42f * crownPulse),
+                                cyanSonic.copy(alpha = 0.16f * crownPulse),
                                 Color.Transparent
                             ),
                             center = center,
-                            radius = size.maxDimension * 0.72f
+                            radius = size.maxDimension * 0.74f
                         )
                     )
                 },
@@ -1168,23 +1169,34 @@ private fun OwnerBrandTitle(
         ) {
             Box(
                 modifier = Modifier
-                    .size(37.dp)
+                    .size(38.dp)
                     .shadow(
-                        elevation = 8.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = goldMid.copy(alpha = 0.45f),
-                        spotColor = goldDeep.copy(alpha = 0.58f)
+                        elevation = 9.dp,
+                        shape = RoundedCornerShape(13.dp),
+                        ambientColor = goldMid.copy(alpha = 0.48f),
+                        spotColor = goldDeep.copy(alpha = 0.62f)
                     )
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(13.dp))
                     .background(
                         Brush.linearGradient(
-                            colors = listOf(goldBright, goldMid, goldDeep)
+                            colors = listOf(
+                                Color(0xFF171A28),
+                                Color(0xFF0F111A),
+                                Color(0xFF1E170B)
+                            )
                         )
                     )
                     .border(
-                        width = 0.9.dp,
-                        color = Color(0xFFFFF4D2).copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(12.dp)
+                        width = 1.25.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                goldBright.copy(alpha = 0.95f),
+                                goldMid.copy(alpha = 0.80f),
+                                cyanSonic.copy(alpha = 0.55f),
+                                goldDeep.copy(alpha = 0.85f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(13.dp)
                     )
                     .testTag("top_left_crown_logo"),
                 contentAlignment = Alignment.Center
@@ -1192,8 +1204,8 @@ private fun OwnerBrandTitle(
                 Icon(
                     painter = painterResource(id = R.drawable.ic_owner_crown),
                     contentDescription = "Owner's Vibe Crown Logo",
-                    tint = Color(0xFF1A1204),
-                    modifier = Modifier.size(21.dp)
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }

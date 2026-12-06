@@ -97,14 +97,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // Generous 3-minute forward buffer + 30s back-buffer with fast 1s startup
-        // eliminates mid-song lag/rebuffering even on fluctuating mobile connections
+        // Generous 3-minute forward buffer + 30s back-buffer with ultra-fast 450ms startup
+        // eliminates initial M4A startup delay and mid-song lag/rebuffering
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                30_000,  // minBufferMs
+                25_000,  // minBufferMs
                 180_000, // maxBufferMs (pre-buffers up to 3 full minutes ahead!)
-                1_000,   // bufferForPlaybackMs (fast startup)
-                2_000    // bufferForPlaybackAfterRebufferMs (quick resume)
+                450,     // bufferForPlaybackMs (instant M4A/AAC startup once first frames arrive)
+                1_200    // bufferForPlaybackAfterRebufferMs (quick resume)
             )
             .setBackBuffer(30_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
@@ -280,26 +280,32 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         ?: (track.durationSeconds * 1000L)
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
 
-                    // Mid-song Buffering Stall Watchdog:
-                    // If ExoPlayer stays stuck in STATE_BUFFERING for > 9s while playWhenReady is true
-                    // without position advancing, seamlessly switch to the next recovery stage at `pos`!
+                    // Fast Startup & Mid-Song Buffering Stall Watchdog:
+                    // - On initial startup (pos <= 1500ms), if a stream hasn't started playing within 3.2s,
+                    //   immediately switch to the next recovery stage instead of waiting 9-10s!
+                    // - Mid-song (pos > 1500ms), recover if stuck buffering > 5.5s.
                     if (exoPlayer.playbackState == Player.STATE_BUFFERING &&
                         exoPlayer.playWhenReady &&
                         track.source != TrackSource.LOCAL &&
                         playJob?.isActive != true
                     ) {
                         val now = System.currentTimeMillis()
+                        val stallThresholdMs = if (pos <= 1_500L) {
+                            INITIAL_STARTUP_STALL_TIMEOUT_MS
+                        } else {
+                            BUFFERING_STALL_TIMEOUT_MS
+                        }
                         if (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs) {
                             bufferingStartedAtMs = now
                             lastStallCheckPositionMs = pos
-                        } else if (now - bufferingStartedAtMs >= BUFFERING_STALL_TIMEOUT_MS &&
+                        } else if (now - bufferingStartedAtMs >= stallThresholdMs &&
                             currentAttemptStage < MAX_RECOVERY_STAGE &&
                             curState.currentIndex in curState.queue.indices
                         ) {
                             val nextStage = currentAttemptStage + 1
                             currentAttemptStage = nextStage
                             bufferingStartedAtMs = 0L
-                            Log.w("SonoraPlayer", "Mid-song buffering stall (>9s) at ${pos / 1000}s for '${track.title}'; switching to stage $nextStage")
+                            Log.w("SonoraPlayer", "Buffering stall (>${stallThresholdMs}ms) at ${pos / 1000}s for '${track.title}'; switching to stage $nextStage")
                             loadAndPlayIndex(
                                 index = curState.currentIndex,
                                 attemptStage = nextStage,
@@ -325,8 +331,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             onStreamFallbackNotice?.invoke("SponsorBlock skipped ${hit.displayLabel}")
                         }
                     }
+                    delay(260L)
+                } else {
+                    delay(550L)
                 }
-                delay(350L)
             }
         }
     }
@@ -887,7 +895,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
-        private const val BUFFERING_STALL_TIMEOUT_MS = 9_000L
+        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 3_200L
+        private const val BUFFERING_STALL_TIMEOUT_MS = 5_500L
 
         @Volatile
         private var INSTANCE: SonoraPlaybackEngine? = null

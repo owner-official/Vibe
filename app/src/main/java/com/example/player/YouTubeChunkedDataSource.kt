@@ -159,10 +159,15 @@ class YouTubeChunkedDataSource(
             return C.RESULT_END_OF_INPUT.toLong()
         }
 
-        val chunkLen = if (remainingBytes != C.LENGTH_UNSET.toLong()) {
-            min(CHUNK_SIZE_BYTES, remainingBytes)
+        val targetChunkSize = if (isInitialChunk || nextOffset < SMALL_DIRECT_READ_BYTES) {
+            INITIAL_CHUNK_SIZE_BYTES
         } else {
-            CHUNK_SIZE_BYTES
+            SUBSEQUENT_CHUNK_SIZE_BYTES
+        }
+        val chunkLen = if (remainingBytes != C.LENGTH_UNSET.toLong()) {
+            min(targetChunkSize, remainingBytes)
+        } else {
+            targetChunkSize
         }
         if (chunkLen <= 0L) return C.RESULT_END_OF_INPUT.toLong()
 
@@ -290,8 +295,10 @@ class YouTubeChunkedDataSource(
 
     companion object {
         private const val TAG = "YTChunkedDS"
-        // 2.5 MB chunks (~2+ minutes of audio per request) — zero 25s stutter, zero >10 MB YouTube throttle
-        private const val CHUNK_SIZE_BYTES = 2560L * 1024L
+        // Fast 384 KB initial chunk (~24s of M4A/Opus + complete moov/sidx header) -> <0.3s startup!
+        private const val INITIAL_CHUNK_SIZE_BYTES = 384L * 1024L
+        // 1.5 MB subsequent chunks (~95s of audio per request) -> smooth background buffering
+        private const val SUBSEQUENT_CHUNK_SIZE_BYTES = 1536L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
         private const val MAX_CHUNK_RETRIES = 3
 

@@ -371,7 +371,11 @@ fun TrendsScreen(
                     SectionHeader(title = "Full Chart Ranking")
                 }
             }
-            itemsIndexed(visibleTracks, key = { _, t -> "chart_${t.id}" }) { offsetIdx, track ->
+            itemsIndexed(
+                items = visibleTracks,
+                key = { _, t -> "chart_${t.id}" },
+                contentType = { _, _ -> "track_row" }
+            ) { offsetIdx, track ->
                 val realIdx = offsetIdx + startOffset
                 TrackListRow(
                     track = track,

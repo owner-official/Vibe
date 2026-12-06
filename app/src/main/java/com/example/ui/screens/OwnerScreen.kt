@@ -185,29 +185,59 @@ fun OwnerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Crisp Initial Emblem Avatar
+                            // Crisp Initial Emblem Avatar with Royal Crown Crest Badge
                             Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.24f),
-                                                accent.copy(alpha = 0.45f)
-                                            )
-                                        )
-                                    )
-                                    .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape),
+                                modifier = Modifier.size(66.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = initial,
-                                    style = MaterialTheme.typography.headlineMedium.copy(
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = Color.White
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color(0xFF1C2032),
+                                                    accent.copy(alpha = 0.48f)
+                                                )
+                                            )
+                                        )
+                                        .border(
+                                            width = 1.2.dp,
+                                            brush = Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color(0xFFFFE594).copy(alpha = 0.85f),
+                                                    Color.White.copy(alpha = 0.30f)
+                                                )
+                                            ),
+                                            shape = CircleShape
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = initial,
+                                        style = MaterialTheme.typography.headlineMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = Color.White
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF0E111B))
+                                        .border(0.9.dp, Color(0xFFFFD35C), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_owner_crown),
+                                        contentDescription = null,
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
 
                             Spacer(Modifier.width(14.dp))
@@ -220,7 +250,7 @@ fun OwnerScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 1.4.sp
                                     ),
-                                    color = Color.White.copy(alpha = 0.58f)
+                                    color = Color(0xFFFFE594).copy(alpha = 0.85f)
                                 )
                                 Spacer(Modifier.height(2.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -238,8 +268,8 @@ fun OwnerScreen(
                                     Icon(
                                         painter = painterResource(id = R.drawable.ic_owner_crown),
                                         contentDescription = "Owner Crown",
-                                        tint = Color(0xFFF6C453),
-                                        modifier = Modifier.size(19.dp)
+                                        tint = Color.Unspecified,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(2.dp))
@@ -514,7 +544,11 @@ fun OwnerScreen(
                     onActionClick = onOpenHistory
                 )
             }
-            itemsIndexed(listenHistory.take(6), key = { idx, t -> "own_hist_${idx}_${t.id}" }) { index, track ->
+            itemsIndexed(
+                items = listenHistory.take(6),
+                key = { idx, t -> "own_hist_${idx}_${t.id}" },
+                contentType = { _, _ -> "track_row" }
+            ) { index, track ->
                 TrackListRow(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
