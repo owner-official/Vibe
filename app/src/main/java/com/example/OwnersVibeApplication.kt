@@ -32,9 +32,11 @@ class OwnersVibeApplication : Application(), ImageLoaderFactory {
                     .maxSizeBytes(150L * 1024L * 1024L)
                     .build()
             }
+            .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
+            .allowRgb565(false)
             // Ignore short CDN max-age headers so album covers load instantaneously from disk cache
             .respectCacheHeaders(false)
-            .crossfade(true)
+            .crossfade(220)
             .build()
     }
 }

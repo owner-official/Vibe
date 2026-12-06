@@ -146,7 +146,7 @@ fun PipedStreamItemDto.toPipedTrack(): Track? {
         title = title?.takeIf { it.isNotBlank() } ?: name ?: "Untitled",
         artistId = extractPipedId(uploaderUrl),
         artistName = uploaderName?.takeIf { it.isNotBlank() } ?: "Unknown Artist",
-        artworkUrl = thumbnail,
+        artworkUrl = com.example.util.ArtworkUrlHelper.upgrade(thumbnail),
         streamUrl = "piped://$videoId",
         durationSeconds = (duration ?: 0L).toInt().coerceAtLeast(0),
         playCount = (views ?: 0L).coerceAtLeast(0L),
@@ -159,7 +159,7 @@ fun PipedStreamItemDto.toPipedArtist(): Artist? {
     return Artist(
         id = channelId,
         name = name ?: title ?: "Channel",
-        avatarUrl = thumbnail,
+        avatarUrl = com.example.util.ArtworkUrlHelper.upgrade(thumbnail),
         bio = description.orEmpty(),
         followerCount = (subscribers ?: 0L).coerceAtLeast(0L),
         isVerified = uploaderVerified == true,
@@ -175,7 +175,7 @@ fun PipedStreamItemDto.toPipedPlaylist(): RemotePlaylist? {
         name = name ?: title ?: "Playlist",
         creatorName = uploaderName.orEmpty(),
         creatorId = extractPipedId(uploaderUrl),
-        artworkUrl = thumbnail,
+        artworkUrl = com.example.util.ArtworkUrlHelper.upgrade(thumbnail),
         trackCount = videos ?: 0,
         source = TrackSource.PIPED
     )

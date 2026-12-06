@@ -163,10 +163,25 @@ object BotBypassAudioResolver {
             }
         }
 
+        val preferJioSaavnFirst = audioFormat != AudioFormatPreference.OPUS && !isSpecialYouTubeVariant(track.title)
+
         // 4. Parallel Fast-Path for YouTube Music / Video-ID tracks:
-        //    Race Native InnerTube (verified full-length + reachable) AND Official JioSaavn full-length match!
+        //    When AUTO or M4A is active for standard songs, check JioSaavn 320kbps AAC first in parallel
+        //    with YouTube M4A / HLS so songs start instantaneously without stalling on Opus!
+        //    For remixes/live/lofi/mashups or explicit Opus preference, prioritize YouTube directly.
         if (attemptStage == 0 && videoId.isNotBlank()) {
             val parallelHit = coroutineScope {
+                val saavnJob = async {
+                    withTimeoutOrNull(5_500L) {
+                        resolveFullLengthCrossCatalogAudio(
+                            track = track,
+                            audiusApi = audiusApi,
+                            audioQuality = audioQuality,
+                            allowRelaxed = false,
+                            minSaavnOverride = if (preferJioSaavnFirst) 0.38 else null
+                        )
+                    }
+                }
                 val innerTubeJob = async {
                     withTimeoutOrNull(7_500L) {
                         val candidate = runCatching {
@@ -199,18 +214,22 @@ object BotBypassAudioResolver {
                         }
                     }
                 }
-                val saavnJob = async {
-                    withTimeoutOrNull(6_000L) {
-                        resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality, allowRelaxed = false)
-                    }
-                }
 
-                val yt = innerTubeJob.await()
-                if (yt != null) {
-                    saavnJob.cancel()
-                    return@coroutineScope yt
+                if (preferJioSaavnFirst) {
+                    val saavnHit = saavnJob.await()
+                    if (saavnHit != null) {
+                        innerTubeJob.cancel()
+                        return@coroutineScope saavnHit
+                    }
+                    innerTubeJob.await()
+                } else {
+                    val yt = innerTubeJob.await()
+                    if (yt != null) {
+                        saavnJob.cancel()
+                        return@coroutineScope yt
+                    }
+                    saavnJob.await()
                 }
-                saavnJob.await()
             }
             if (parallelHit != null) {
                 Log.i(BYPASS_TAG, "Fast-resolved '${track.title}' (${parallelHit.audioCodecLabel} ${parallelHit.bitrateKbps}kbps)")
@@ -393,9 +412,14 @@ object BotBypassAudioResolver {
             ytJob.await() to saavnJob.await()
         }
 
-        // Prefer YouTube exact direct audio first, then JioSaavn 320kbps direct AAC as guaranteed fallback
-        addIfDirect(ytDirect)
-        addIfDirect(saavnDirect)
+        // Prefer reliable JioSaavn 320kbps AAC first for normal tracks, then YouTube M4A/direct audio
+        if (audioFormat != AudioFormatPreference.OPUS && !isSpecialYouTubeVariant(track.title)) {
+            addIfDirect(saavnDirect)
+            addIfDirect(ytDirect)
+        } else {
+            addIfDirect(ytDirect)
+            addIfDirect(saavnDirect)
+        }
 
         // 4. Add NewPipe local direct audio & relaxed cross-catalog if we still have < 2 candidates
         if (out.size < 2 && videoId.isNotBlank()) {
@@ -687,7 +711,7 @@ object BotBypassAudioResolver {
                 val filtered = when (audioFormat) {
                     AudioFormatPreference.M4A -> streamCandidates.filter { it.mime.contains("mp4") }
                     AudioFormatPreference.OPUS -> streamCandidates.filter { it.mime.contains("webm") || it.mime.contains("opus") }
-                    AudioFormatPreference.AUTO -> streamCandidates
+                    AudioFormatPreference.AUTO -> streamCandidates.filter { it.mime.contains("mp4") }
                 }.ifEmpty { streamCandidates }
 
                 val picked = pickCandidateByQuality(filtered, audioQuality)
@@ -783,7 +807,7 @@ object BotBypassAudioResolver {
                     val filtered = when (audioFormat) {
                         AudioFormatPreference.M4A -> list.filter { it.mime.contains("mp4") }
                         AudioFormatPreference.OPUS -> list.filter { it.mime.contains("webm") || it.mime.contains("opus") }
-                        AudioFormatPreference.AUTO -> list
+                        AudioFormatPreference.AUTO -> list.filter { it.mime.contains("mp4") }
                     }.ifEmpty { list }
 
                     val sorted = filtered.sortedBy { it.kbps }
@@ -818,11 +842,29 @@ object BotBypassAudioResolver {
     // -------------------------------------------------------------------------
     // Full-Length Cross-Catalog Audio Match (Official JioSaavn 320kbps + Audius 320kbps)
     // -------------------------------------------------------------------------
+    private fun isSpecialYouTubeVariant(title: String): Boolean {
+        val lower = title.lowercase()
+        return lower.contains("remix") ||
+            lower.contains("lofi") ||
+            lower.contains("lo-fi") ||
+            lower.contains("slowed") ||
+            lower.contains("reverb") ||
+            lower.contains("mashup") ||
+            lower.contains("unplugged") ||
+            lower.contains("live ") ||
+            lower.contains("(live") ||
+            lower.contains("karaoke") ||
+            lower.contains("8d audio") ||
+            lower.contains("sped up") ||
+            lower.contains("cover")
+    }
+
     private suspend fun resolveFullLengthCrossCatalogAudio(
         track: Track,
         audiusApi: AudiusApiService,
         audioQuality: AudioQualityPreference,
-        allowRelaxed: Boolean
+        allowRelaxed: Boolean,
+        minSaavnOverride: Double? = null
     ): ResolvedAudioStream? {
         val cleanTitle = cleanMusicTitle(track.title)
         val coreTitle = stripAllParentheticals(cleanTitle).ifBlank { cleanTitle }
@@ -848,7 +890,7 @@ object BotBypassAudioResolver {
             }
         }.trim().ifBlank { coreQuery }
 
-        val minSaavnScore = if (allowRelaxed) 0.14 else 0.25
+        val minSaavnScore = minSaavnOverride ?: if (allowRelaxed) 0.14 else 0.25
         val minAudiusScore = if (allowRelaxed) 0.16 else 0.30
         val expectedDur = track.durationSeconds
 

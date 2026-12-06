@@ -1,14 +1,29 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +32,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +65,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,10 +73,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,10 +87,12 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -93,9 +115,18 @@ import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.RemotePlaylistCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraEmptyState
+import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
 import com.example.viewmodel.SearchFilter
 import com.example.viewmodel.SearchUiState
+
+private enum class SearchViewMode {
+    SUGGESTIONS,
+    IDLE,
+    LOADING,
+    ERROR,
+    RESULTS
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -124,16 +155,18 @@ fun SearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
+    var isInputFocused by remember { mutableStateOf(false) }
+
     val regionMoodTiles = remember {
         listOf(
             Triple("Bollywood Hits", "Hindi top songs", Color(0xFFFF4D6D)),
             Triple("Punjabi Vibes", "Punjabi hits", Color(0xFFF59E0B)),
-            Triple("Tamil & Telugu", "South India hits", Color(0xFF10B981)),
-            Triple("K-Pop & Asian", "K-Pop J-Pop hits", Color(0xFFA855F7)),
+            Triple("Tamil & Telugu", "Tamil Telugu hits", Color(0xFF10B981)),
+            Triple("K-Pop & Global", "K-Pop pop hits", Color(0xFFA855F7)),
             Triple("Hindi Lo-Fi", "Bollywood lofi chill", Color(0xFF38BDF8)),
-            Triple("Desi Hip-Hop", "Indian rap hits", Color(0xFFEF4444)),
+            Triple("Desi Hip-Hop", "Desi rap hits", Color(0xFFEF4444)),
             Triple("Pop Hits", "Top pop hits", Color(0xFFEC4899)),
-            Triple("Chill & Indie", "Indian indie acoustic", Color(0xFF14B8A6))
+            Triple("Chill & Indie", "Indie acoustic chill", Color(0xFF14B8A6))
         )
     }
 
@@ -144,13 +177,31 @@ fun SearchScreen(
         }
     }
 
+    val barBorderColor by animateColorAsState(
+        targetValue = when {
+            state.query.isNotBlank() || isInputFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        },
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "search_bar_border"
+    )
+    val barIconColor by animateColorAsState(
+        targetValue = if (state.query.isNotBlank() || isInputFocused) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        animationSpec = tween(200),
+        label = "search_bar_icon_tint"
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .testTag("search_screen")
     ) {
-        // Sleek YouTube-Style Capsule Search Bar (Zero text clipping, auto-focus, instant clear & submit)
+        // Sleek Single-Border Capsule Search Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,37 +225,28 @@ fun SearchScreen(
             }
 
             Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.84f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    width = if (isInputFocused || state.query.isNotBlank()) 1.1.dp else 0.75.dp,
+                    color = barBorderColor
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
                     .padding(end = 6.dp)
-                    .border(
-                        width = 0.85.dp,
-                        color = if (state.query.isNotBlank()) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f)
-                        },
-                        shape = CircleShape
-                    )
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 14.dp, end = 6.dp),
+                        .padding(start = 15.dp, end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = if (state.query.isNotBlank()) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                        tint = barIconColor,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -216,7 +258,7 @@ fun SearchScreen(
                             Text(
                                 text = stringResource(R.string.search_hint),
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -240,39 +282,46 @@ fun SearchScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester)
+                                .onFocusChanged { isInputFocused = it.isFocused }
                                 .testTag("search_input_field")
                         )
                     }
-                    if (state.query.isNotEmpty()) {
-                        IconButton(
-                            onClick = {
-                                onQueryChange("")
-                                runCatching { focusRequester.requestFocus() }
-                                keyboard?.show()
-                            },
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear query",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = {
-                                focusManager.clearFocus()
-                                keyboard?.hide()
-                                onSearch(state.query)
-                            },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier
-                                .size(36.dp)
-                                .testTag("search_submit_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+
+                    AnimatedVisibility(
+                        visible = state.query.isNotEmpty(),
+                        enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.8f, animationSpec = tween(160)),
+                        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.8f, animationSpec = tween(120))
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    onQueryChange("")
+                                    runCatching { focusRequester.requestFocus() }
+                                    keyboard?.show()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear query",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(2.dp))
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                        onSearch(state.query)
+                                    }
+                                    .testTag("search_submit_button")
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Search,
                                     contentDescription = "Submit search",
@@ -286,349 +335,275 @@ fun SearchScreen(
             }
         }
 
-        // Single Clean Category Filter Bar (Shown only once searched — zero double chip rows!)
-        if (state.hasSearched && state.query.isNotBlank()) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(SearchFilter.entries, key = { it.name }) { filter ->
-                    val isSelected = state.activeFilter == filter
-                    Surface(
-                        onClick = { onSelectFilter(filter) },
-                        shape = CircleShape,
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        contentColor = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier
-                            .border(
-                                width = if (isSelected) 0.dp else 0.7.dp,
-                                color = if (isSelected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                shape = CircleShape
-                            )
-                            .testTag("search_filter_${filter.name.lowercase()}")
-                    ) {
-                        Text(
-                            text = filter.label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        // Uniform Single-Shape Category Filter Row (Zero Double Boxes!)
+        AnimatedVisibility(
+            visible = state.hasSearched && state.query.isNotBlank(),
+            enter = fadeIn(tween(180)) + slideInVertically(initialOffsetY = { -it / 3 }, animationSpec = tween(180)),
+            exit = fadeOut(tween(120))
+        ) {
+            Column {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(SearchFilter.entries, key = { it.name }) { filter ->
+                        SonoraPillChip(
+                            label = filter.label,
+                            selected = state.activeFilter == filter,
+                            onClick = { onSelectFilter(filter) },
+                            minWidth = 60.dp,
+                            modifier = Modifier.testTag("search_filter_${filter.name.lowercase()}")
                         )
                     }
                 }
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f),
+                    modifier = Modifier.padding(top = 2.dp)
+                )
             }
         }
 
-        // Live Personalized Typeahead Suggestions
-        if (!state.hasSearched && state.suggestions.isNotEmpty() && !state.isLoading && state.query.isNotBlank()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = bottomContentPadding
-            ) {
-                items(state.suggestions.take(9), key = { "sug_${it.kind.name}_${it.text}" }) { suggestion ->
-                    val (icon, iconTint) = when (suggestion.kind) {
-                        SuggestionKind.RECENT_SEARCH -> Icons.Rounded.History to MaterialTheme.colorScheme.onSurfaceVariant
-                        SuggestionKind.PERSONALIZED_TRACK -> Icons.Rounded.Favorite to MaterialTheme.colorScheme.primary
-                        SuggestionKind.PERSONALIZED_ARTIST -> Icons.Rounded.AutoAwesome to MaterialTheme.colorScheme.primary
-                        SuggestionKind.CATALOG -> Icons.Rounded.Search to MaterialTheme.colorScheme.onSurfaceVariant
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                focusManager.clearFocus()
-                                keyboard?.hide()
-                                onSearch(suggestion.text)
-                            }
-                            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+        val viewMode = when {
+            !state.hasSearched && state.suggestions.isNotEmpty() && !state.isLoading && state.query.isNotBlank() ->
+                SearchViewMode.SUGGESTIONS
+            !state.hasSearched || state.query.isBlank() ->
+                SearchViewMode.IDLE
+            state.isLoading ->
+                SearchViewMode.LOADING
+            state.errorMessage != null ->
+                SearchViewMode.ERROR
+            else ->
+                SearchViewMode.RESULTS
+        }
+
+        AnimatedContent(
+            targetState = viewMode,
+            transitionSpec = {
+                (fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    slideInVertically(
+                        initialOffsetY = { it / 24 },
+                        animationSpec = tween(220, easing = FastOutSlowInEasing)
+                    )).togetherWith(fadeOut(tween(130)))
+            },
+            modifier = Modifier.weight(1f),
+            label = "search_view_mode"
+        ) { mode ->
+            when (mode) {
+                SearchViewMode.SUGGESTIONS -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = bottomContentPadding
                     ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = suggestion.text,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (suggestion.subtitle.isNotBlank()) {
-                                Text(
-                                    text = suggestion.subtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (suggestion.kind == SuggestionKind.PERSONALIZED_TRACK ||
-                                        suggestion.kind == SuggestionKind.PERSONALIZED_ARTIST
-                                    ) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                        items(state.suggestions.take(9), key = { "sug_${it.kind.name}_${it.text}" }) { suggestion ->
+                            val isPersonalized = suggestion.kind == SuggestionKind.PERSONALIZED_TRACK ||
+                                suggestion.kind == SuggestionKind.PERSONALIZED_ARTIST
+                            val (icon, iconTint, badgeBg) = when (suggestion.kind) {
+                                SuggestionKind.RECENT_SEARCH -> Triple(
+                                    Icons.Rounded.History,
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                                SuggestionKind.PERSONALIZED_TRACK -> Triple(
+                                    Icons.Rounded.Favorite,
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                )
+                                SuggestionKind.PERSONALIZED_ARTIST -> Triple(
+                                    Icons.Rounded.AutoAwesome,
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                )
+                                SuggestionKind.CATALOG -> Triple(
+                                    Icons.Rounded.Search,
+                                    MaterialTheme.colorScheme.onSurfaceVariant,
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
                                 )
                             }
-                        }
-                        IconButton(
-                            onClick = { onQueryChange(suggestion.text) },
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.NorthWest,
-                                contentDescription = "Insert suggestion into search bar",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            return@Column
-        }
-
-        // Idle Search Discovery (Personalized For You + Jump Back In + Recent Searches + Moods)
-        if (!state.hasSearched || state.query.isBlank()) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = bottomContentPadding
-            ) {
-                if (state.personalizedArtists.isNotEmpty()) {
-                    item(key = "for_you_artists") {
-                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Personalized for you",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                            }
-                            Spacer(Modifier.height(10.dp))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                        onSearch(suggestion.text)
+                                    }
+                                    .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                state.personalizedArtists.take(8).forEach { artistName ->
-                                    Surface(
-                                        onClick = {
-                                            focusManager.clearFocus()
-                                            keyboard?.hide()
-                                            onSearch(artistName)
-                                        },
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                        contentColor = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.border(
-                                            width = 0.75.dp,
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
-                                            shape = CircleShape
-                                        )
-                                    ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(badgeBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = iconTint,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = suggestion.text,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontWeight = if (isPersonalized) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (suggestion.subtitle.isNotBlank()) {
                                         Text(
-                                            text = artistName,
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                            text = suggestion.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isPersonalized) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
+                                IconButton(
+                                    onClick = { onQueryChange(suggestion.text) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.NorthWest,
+                                        contentDescription = "Insert suggestion into search bar",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                if (state.personalizedQuickPicks.isNotEmpty()) {
-                    item(key = "jump_back_in_header") {
-                        Text(
-                            text = "Jump back in",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
-                        )
-                    }
-                    item(key = "jump_back_in_row") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            itemsIndexed(state.personalizedQuickPicks, key = { _, t -> "qp_${t.id}" }) { idx, track ->
-                                val cardShape = RoundedCornerShape(16.dp)
-                                Surface(
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboard?.hide()
-                                        onPlayTrackList(state.personalizedQuickPicks, idx, "Jump back in", false)
-                                    },
-                                    shape = cardShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .width(214.dp)
-                                        .border(
-                                            0.65.dp,
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                            cardShape
+                SearchViewMode.IDLE -> {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = bottomContentPadding
+                    ) {
+                        if (state.personalizedArtists.isNotEmpty()) {
+                            item(key = "for_you_artists") {
+                                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
                                         )
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Personalized for you",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        ArtworkImage(
-                                            url = track.artworkUrl,
-                                            contentDescription = track.title,
-                                            modifier = Modifier.size(46.dp),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        Spacer(Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = track.title,
-                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = track.artistName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                        state.personalizedArtists.take(8).forEach { artistName ->
+                                            Surface(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    keyboard?.hide()
+                                                    onSearch(artistName)
+                                                },
+                                                shape = RoundedCornerShape(50),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                                border = BorderStroke(
+                                                    0.8.dp,
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+                                                ),
+                                                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = artistName,
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
 
-                item(key = "quick_tags") {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Explore India, Asia & moods",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                modifier = Modifier.border(
-                                    0.7.dp,
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                                    CircleShape
+                        if (state.personalizedQuickPicks.isNotEmpty()) {
+                            item(key = "jump_back_in_header") {
+                                Text(
+                                    text = "Jump back in",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 10.dp)
                                 )
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Public,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "IN · ASIA",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                }
                             }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            regionMoodTiles.chunked(2).forEach { rowTiles ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                            item(key = "jump_back_in_row") {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    rowTiles.forEach { (title, searchQuery, accent) ->
-                                        val tileShape = RoundedCornerShape(18.dp)
+                                    itemsIndexed(state.personalizedQuickPicks, key = { _, t -> "qp_${t.id}" }) { idx, track ->
+                                        val cardShape = RoundedCornerShape(16.dp)
                                         Surface(
                                             onClick = {
                                                 focusManager.clearFocus()
                                                 keyboard?.hide()
-                                                onSearch(searchQuery)
+                                                onPlayTrackList(state.personalizedQuickPicks, idx, "Jump back in", false)
                                             },
-                                            shape = tileShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                            shape = cardShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                                             contentColor = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(64.dp)
-                                                .border(
-                                                    width = 0.8.dp,
-                                                    brush = Brush.horizontalGradient(
-                                                        colors = listOf(
-                                                            accent.copy(alpha = 0.45f),
-                                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                                        )
-                                                    ),
-                                                    shape = tileShape
-                                                )
+                                            border = BorderStroke(
+                                                0.7.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                                            ),
+                                            modifier = Modifier.width(214.dp)
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .drawBehind {
-                                                        drawRect(
-                                                            brush = Brush.radialGradient(
-                                                                colors = listOf(accent.copy(alpha = 0.24f), Color.Transparent),
-                                                                center = Offset(size.width * 0.14f, size.height * 0.5f),
-                                                                radius = size.width * 0.72f
-                                                            )
-                                                        )
-                                                    }
-                                                    .padding(horizontal = 14.dp),
-                                                contentAlignment = Alignment.CenterStart
+                                            Row(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .width(4.dp)
-                                                            .height(26.dp)
-                                                            .clip(CircleShape)
-                                                            .background(accent)
-                                                    )
-                                                    Spacer(Modifier.width(10.dp))
+                                                ArtworkImage(
+                                                    url = track.artworkUrl,
+                                                    contentDescription = track.title,
+                                                    modifier = Modifier.size(46.dp),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                )
+                                                Spacer(Modifier.width(10.dp))
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = title,
-                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        text = track.title,
+                                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                                         color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = track.artistName,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -637,360 +612,511 @@ fun SearchScreen(
                                         }
                                     }
                                 }
+                                Spacer(Modifier.height(8.dp))
                             }
                         }
-                    }
-                }
 
-                if (searchHistory.isNotEmpty()) {
-                    item(key = "history_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Recent searches",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
-                            TextButton(onClick = onClearHistory) {
-                                Text(stringResource(R.string.action_clear), color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                    items(searchHistory.take(12), key = { "sh_$it" }) { item ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 2.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    keyboard?.hide()
-                                    onSearch(item)
-                                }
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Rounded.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text(
-                                text = item,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            IconButton(
-                                onClick = { onDeleteHistoryItem(item) },
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Remove search item",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (state.isLoading) {
-            SearchSkeletonLoading(bottomContentPadding = bottomContentPadding)
-        } else if (state.errorMessage != null) {
-            ErrorBannerCard(message = state.errorMessage, onRetry = { onSearch(state.query) })
-        } else {
-            val tracks = state.tracks
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = bottomContentPadding,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                when (state.activeFilter) {
-                    SearchFilter.ALL -> {
-                        if (tracks.isEmpty() && state.artists.isEmpty() && state.playlists.isEmpty()) {
-                            item {
-                                SonoraEmptyState(
-                                    title = "No results found",
-                                    subtitle = "Try another song title, artist name, movie, or mood."
-                                )
-                            }
-                        } else {
-                            // Exact #1 Best Match Card (never duplicated below!)
-                            tracks.firstOrNull()?.let { topTrack ->
-                                item(key = "top_result_card") {
-                                    TopResultCard(
-                                        track = topTrack,
-                                        isPersonalized = state.personalizedTrackIds.contains(topTrack.id),
-                                        isDownloaded = downloadedTrackIds.contains(topTrack.id),
-                                        onPlay = { onPlayTrackList(tracks, 0, "Search · ${state.query}", false) },
-                                        onMoreClick = { onTrackMoreClick(topTrack) }
-                                    )
-                                }
-                            }
-
-                            val remainingTracks = if (tracks.size > 1) tracks.drop(1) else emptyList()
-                            if (remainingTracks.isNotEmpty()) {
-                                item(key = "all_songs_header") {
-                                    SectionHeader(
-                                        title = "Songs",
-                                        actionLabel = null,
-                                        onActionClick = null
-                                    )
-                                }
-                                itemsIndexed(remainingTracks, key = { _, t -> "all_trk_${t.id}" }) { offsetIdx, track ->
-                                    val realIndex = offsetIdx + 1
-                                    TrackListRow(
-                                        track = track,
-                                        isCurrentTrack = track.id == currentTrackId,
-                                        isLiked = likedTrackIds.contains(track.id),
-                                        isDownloaded = downloadedTrackIds.contains(track.id),
-                                        onClick = { onPlayTrackList(tracks, realIndex, "Search · ${state.query}", false) },
-                                        onMoreClick = { onTrackMoreClick(track) },
-                                        modifier = Modifier.padding(horizontal = 6.dp)
-                                    )
-                                }
-                            }
-
-                            if (state.canLoadMore || state.isLoadingMore) {
-                                item(key = "all_load_more") {
-                                    LoadMoreSongsButton(
-                                        isLoading = state.isLoadingMore,
-                                        onClick = onLoadMoreTracks
-                                    )
-                                }
-                            }
-
-                            if (state.artists.isNotEmpty()) {
-                                item(key = "all_artists_header") {
-                                    Spacer(Modifier.height(10.dp))
-                                    SectionHeader(
-                                        title = "Artists",
-                                        actionLabel = if (state.artists.size > 5) "See all" else null,
-                                        onActionClick = { onSelectFilter(SearchFilter.ARTISTS) }
-                                    )
-                                }
-                                item(key = "all_artists_row") {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        items(state.artists.take(10), key = { "all_art_${it.id}" }) { artist ->
-                                            ArtistAvatarItem(
-                                                artist = artist,
-                                                onClick = { onOpenArtist(artist) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (state.playlists.isNotEmpty()) {
-                                item(key = "all_playlists_header") {
-                                    Spacer(Modifier.height(10.dp))
-                                    SectionHeader(
-                                        title = "Playlists & Albums",
-                                        actionLabel = if (state.playlists.size > 5) "See all" else null,
-                                        onActionClick = { onSelectFilter(SearchFilter.PLAYLISTS) }
-                                    )
-                                }
-                                item(key = "all_playlists_row") {
-                                    LazyRow(
-                                        contentPadding = PaddingValues(horizontal = 16.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        items(state.playlists.take(10), key = { "all_pl_${it.id}" }) { pl ->
-                                            RemotePlaylistCard(
-                                                playlist = pl,
-                                                onClick = { onOpenPlaylist(pl) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    SearchFilter.TRACKS -> {
-                        if (tracks.isEmpty()) {
-                            item {
-                                SonoraEmptyState(
-                                    title = "No songs found",
-                                    subtitle = "Try another song title or artist name."
-                                )
-                            }
-                        } else {
-                            itemsIndexed(tracks, key = { _, t -> "sr_trk_${t.id}" }) { index, track ->
-                                TrackListRow(
-                                    track = track,
-                                    isCurrentTrack = track.id == currentTrackId,
-                                    isLiked = likedTrackIds.contains(track.id),
-                                    isDownloaded = downloadedTrackIds.contains(track.id),
-                                    onClick = { onPlayTrackList(tracks, index, "Search · ${state.query}", false) },
-                                    onMoreClick = { onTrackMoreClick(track) },
-                                    modifier = Modifier.padding(horizontal = 6.dp)
-                                )
-                            }
-                            if (state.canLoadMore || state.isLoadingMore) {
-                                item(key = "tracks_load_more") {
-                                    LoadMoreSongsButton(
-                                        isLoading = state.isLoadingMore,
-                                        onClick = onLoadMoreTracks
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    SearchFilter.ARTISTS -> {
-                        if (state.artists.isEmpty()) {
-                            item {
-                                SonoraEmptyState(
-                                    title = "No artists found",
-                                    subtitle = "Try a different artist name."
-                                )
-                            }
-                        } else {
-                            items(state.artists, key = { "sr_art_${it.id}" }) { artist ->
-                                val isSub = subscribedArtistIds.contains(artist.id)
-                                val cardShape = RoundedCornerShape(16.dp)
-                                Surface(
-                                    onClick = { onOpenArtist(artist) },
-                                    shape = cardShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 3.dp)
-                                        .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), cardShape)
+                        item(key = "quick_tags") {
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        ArtworkImage(
-                                            url = artist.avatarUrl,
-                                            contentDescription = artist.name,
-                                            modifier = Modifier.size(50.dp),
-                                            shape = CircleShape
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Text(
-                                                    text = artist.name,
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f, fill = false)
+                                    Text(
+                                        text = "Explore genres & moods",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    regionMoodTiles.chunked(2).forEach { rowTiles ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            rowTiles.forEach { (title, searchQuery, accent) ->
+                                                val tileShape = RoundedCornerShape(16.dp)
+                                                val interactionSource = remember { MutableInteractionSource() }
+                                                val isPressed by interactionSource.collectIsPressedAsState()
+                                                val tileScale by animateFloatAsState(
+                                                    targetValue = if (isPressed) 0.96f else 1f,
+                                                    animationSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    ),
+                                                    label = "mood_tile_scale"
                                                 )
-                                                if (artist.isVerified) {
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Icon(
-                                                        Icons.Rounded.Verified,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
+                                                Surface(
+                                                    onClick = {
+                                                        focusManager.clearFocus()
+                                                        keyboard?.hide()
+                                                        onSearch(searchQuery)
+                                                    },
+                                                    interactionSource = interactionSource,
+                                                    shape = tileShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                                    border = BorderStroke(
+                                                        width = 0.8.dp,
+                                                        brush = Brush.horizontalGradient(
+                                                            colors = listOf(
+                                                                accent.copy(alpha = 0.45f),
+                                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                                            )
+                                                        )
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(62.dp)
+                                                        .graphicsLayer {
+                                                            scaleX = tileScale
+                                                            scaleY = tileScale
+                                                        }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .drawBehind {
+                                                                drawRect(
+                                                                    brush = Brush.radialGradient(
+                                                                        colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
+                                                                        center = Offset(size.width * 0.14f, size.height * 0.5f),
+                                                                        radius = size.width * 0.72f
+                                                                    )
+                                                                )
+                                                            }
+                                                            .padding(horizontal = 14.dp),
+                                                        contentAlignment = Alignment.CenterStart
+                                                    ) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .width(4.dp)
+                                                                    .height(26.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(accent)
+                                                            )
+                                                            Spacer(Modifier.width(10.dp))
+                                                            Text(
+                                                                text = title,
+                                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
-                                            Text(
-                                                text = if (artist.followerCount > 0L) {
-                                                    "${formatCompactCount(artist.followerCount)} followers"
-                                                } else "Artist",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Spacer(Modifier.width(8.dp))
-                                        if (isSub) {
-                                            OutlinedButton(onClick = { onToggleSubscribe(artist) }, shape = CircleShape) {
-                                                Text("Following", style = MaterialTheme.typography.labelMedium)
-                                            }
-                                        } else {
-                                            FilledTonalButton(onClick = { onToggleSubscribe(artist) }, shape = CircleShape) {
-                                                Text("Follow", style = MaterialTheme.typography.labelMedium)
-                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    SearchFilter.PLAYLISTS -> {
-                        if (state.playlists.isEmpty()) {
-                            item {
-                                SonoraEmptyState(
-                                    title = "No playlists found",
-                                    subtitle = "Try searching by mood, genre, or curator name."
-                                )
-                            }
-                        } else {
-                            items(state.playlists, key = { "sr_pl_${it.id}" }) { pl ->
-                                val cardShape = RoundedCornerShape(16.dp)
-                                Surface(
-                                    onClick = { onOpenPlaylist(pl) },
-                                    shape = cardShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                        if (searchHistory.isNotEmpty()) {
+                            item(key = "history_header") {
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 3.dp)
-                                        .border(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), cardShape)
+                                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(
+                                    Text(
+                                        text = "Recent searches",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onBackground
+                                    )
+                                    TextButton(onClick = onClearHistory) {
+                                        Text(stringResource(R.string.action_clear), color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            items(searchHistory.take(12), key = { "sh_$it" }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateItem()
+                                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            keyboard?.hide()
+                                            onSearch(item)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                            .size(32.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        contentAlignment = Alignment.Center
                                     ) {
-                                        ArtworkImage(
-                                            url = pl.artworkUrl,
-                                            contentDescription = pl.name,
-                                            modifier = Modifier.size(54.dp),
-                                            shape = RoundedCornerShape(12.dp)
+                                        Icon(
+                                            Icons.Rounded.History,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp)
                                         )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = pl.name,
-                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${pl.creatorName} · ${if (pl.isAlbum) "Album" else "Playlist"}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = item,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteHistoryItem(item) },
+                                        modifier = Modifier.size(40.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove search item",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SearchViewMode.LOADING -> {
+                    SearchSkeletonLoading(bottomContentPadding = bottomContentPadding)
+                }
+
+                SearchViewMode.ERROR -> {
+                    ErrorBannerCard(
+                        message = state.errorMessage.orEmpty(),
+                        onRetry = { onSearch(state.query) }
+                    )
+                }
+
+                SearchViewMode.RESULTS -> {
+                    val tracks = state.tracks
+                    AnimatedContent(
+                        targetState = state.activeFilter,
+                        transitionSpec = {
+                            (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+                                slideInVertically(
+                                    initialOffsetY = { it / 32 },
+                                    animationSpec = tween(210, easing = FastOutSlowInEasing)
+                                )).togetherWith(fadeOut(tween(120)))
+                        },
+                        label = "search_filter_content"
+                    ) { activeFilter ->
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = bottomContentPadding,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            when (activeFilter) {
+                                SearchFilter.ALL -> {
+                                    if (tracks.isEmpty() && state.artists.isEmpty() && state.playlists.isEmpty()) {
+                                        item {
+                                            SonoraEmptyState(
+                                                title = "No results found",
+                                                subtitle = "Try another song title, artist name, movie, or mood."
                                             )
                                         }
-                                        if (pl.trackCount > 0) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                                shape = CircleShape
-                                            ) {
-                                                Text(
-                                                    text = "${pl.trackCount}",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    } else {
+                                        tracks.firstOrNull()?.let { topTrack ->
+                                            item(key = "top_result_card") {
+                                                TopResultCard(
+                                                    track = topTrack,
+                                                    isPersonalized = state.personalizedTrackIds.contains(topTrack.id),
+                                                    isDownloaded = downloadedTrackIds.contains(topTrack.id),
+                                                    onPlay = { onPlayTrackList(tracks, 0, "Search · ${state.query}", false) },
+                                                    onMoreClick = { onTrackMoreClick(topTrack) },
+                                                    modifier = Modifier.animateItem()
                                                 )
+                                            }
+                                        }
+
+                                        val remainingTracks = if (tracks.size > 1) tracks.drop(1) else emptyList()
+                                        if (remainingTracks.isNotEmpty()) {
+                                            item(key = "all_songs_header") {
+                                                SectionHeader(
+                                                    title = "Songs",
+                                                    actionLabel = null,
+                                                    onActionClick = null
+                                                )
+                                            }
+                                            itemsIndexed(remainingTracks, key = { _, t -> "all_trk_${t.id}" }) { offsetIdx, track ->
+                                                val realIndex = offsetIdx + 1
+                                                TrackListRow(
+                                                    track = track,
+                                                    isCurrentTrack = track.id == currentTrackId,
+                                                    isLiked = likedTrackIds.contains(track.id),
+                                                    isDownloaded = downloadedTrackIds.contains(track.id),
+                                                    onClick = { onPlayTrackList(tracks, realIndex, "Search · ${state.query}", false) },
+                                                    onMoreClick = { onTrackMoreClick(track) },
+                                                    modifier = Modifier
+                                                        .animateItem()
+                                                        .padding(horizontal = 6.dp)
+                                                )
+                                            }
+                                        }
+
+                                        if (state.canLoadMore || state.isLoadingMore) {
+                                            item(key = "all_load_more") {
+                                                LoadMoreSongsButton(
+                                                    isLoading = state.isLoadingMore,
+                                                    onClick = onLoadMoreTracks
+                                                )
+                                            }
+                                        }
+
+                                        if (state.artists.isNotEmpty()) {
+                                            item(key = "all_artists_header") {
+                                                Spacer(Modifier.height(10.dp))
+                                                SectionHeader(
+                                                    title = "Artists",
+                                                    actionLabel = if (state.artists.size > 5) "See all" else null,
+                                                    onActionClick = { onSelectFilter(SearchFilter.ARTISTS) }
+                                                )
+                                            }
+                                            item(key = "all_artists_row") {
+                                                LazyRow(
+                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    items(state.artists.take(10), key = { "all_art_${it.id}" }) { artist ->
+                                                        ArtistAvatarItem(
+                                                            artist = artist,
+                                                            onClick = { onOpenArtist(artist) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        if (state.playlists.isNotEmpty()) {
+                                            item(key = "all_playlists_header") {
+                                                Spacer(Modifier.height(10.dp))
+                                                SectionHeader(
+                                                    title = "Playlists & Albums",
+                                                    actionLabel = if (state.playlists.size > 5) "See all" else null,
+                                                    onActionClick = { onSelectFilter(SearchFilter.PLAYLISTS) }
+                                                )
+                                            }
+                                            item(key = "all_playlists_row") {
+                                                LazyRow(
+                                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                ) {
+                                                    items(state.playlists.take(10), key = { "all_pl_${it.id}" }) { pl ->
+                                                        RemotePlaylistCard(
+                                                            playlist = pl,
+                                                            onClick = { onOpenPlaylist(pl) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SearchFilter.TRACKS -> {
+                                    if (tracks.isEmpty()) {
+                                        item {
+                                            SonoraEmptyState(
+                                                title = "No songs found",
+                                                subtitle = "Try another song title or artist name."
+                                            )
+                                        }
+                                    } else {
+                                        itemsIndexed(tracks, key = { _, t -> "sr_trk_${t.id}" }) { index, track ->
+                                            TrackListRow(
+                                                track = track,
+                                                isCurrentTrack = track.id == currentTrackId,
+                                                isLiked = likedTrackIds.contains(track.id),
+                                                isDownloaded = downloadedTrackIds.contains(track.id),
+                                                onClick = { onPlayTrackList(tracks, index, "Search · ${state.query}", false) },
+                                                onMoreClick = { onTrackMoreClick(track) },
+                                                modifier = Modifier
+                                                    .animateItem()
+                                                    .padding(horizontal = 6.dp)
+                                            )
+                                        }
+                                        if (state.canLoadMore || state.isLoadingMore) {
+                                            item(key = "tracks_load_more") {
+                                                LoadMoreSongsButton(
+                                                    isLoading = state.isLoadingMore,
+                                                    onClick = onLoadMoreTracks
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SearchFilter.ARTISTS -> {
+                                    if (state.artists.isEmpty()) {
+                                        item {
+                                            SonoraEmptyState(
+                                                title = "No artists found",
+                                                subtitle = "Try a different artist name."
+                                            )
+                                        }
+                                    } else {
+                                        items(state.artists, key = { "sr_art_${it.id}" }) { artist ->
+                                            val isSub = subscribedArtistIds.contains(artist.id)
+                                            val cardShape = RoundedCornerShape(16.dp)
+                                            Surface(
+                                                onClick = { onOpenArtist(artist) },
+                                                shape = cardShape,
+                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                                border = BorderStroke(
+                                                    0.7.dp,
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .animateItem()
+                                                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    ArtworkImage(
+                                                        url = artist.avatarUrl,
+                                                        contentDescription = artist.name,
+                                                        modifier = Modifier.size(52.dp),
+                                                        shape = CircleShape
+                                                    )
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Text(
+                                                                text = artist.name,
+                                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f, fill = false)
+                                                            )
+                                                            if (artist.isVerified) {
+                                                                Spacer(Modifier.width(4.dp))
+                                                                Icon(
+                                                                    Icons.Rounded.Verified,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        Text(
+                                                            text = if (artist.followerCount > 0L) {
+                                                                "${formatCompactCount(artist.followerCount)} followers"
+                                                            } else "Artist",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.width(8.dp))
+                                                    if (isSub) {
+                                                        OutlinedButton(
+                                                            onClick = { onToggleSubscribe(artist) },
+                                                            shape = RoundedCornerShape(50),
+                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Text("Following", style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                    } else {
+                                                        FilledTonalButton(
+                                                            onClick = { onToggleSubscribe(artist) },
+                                                            shape = RoundedCornerShape(50),
+                                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+                                                        ) {
+                                                            Text("Follow", style = MaterialTheme.typography.labelMedium)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SearchFilter.PLAYLISTS -> {
+                                    if (state.playlists.isEmpty()) {
+                                        item {
+                                            SonoraEmptyState(
+                                                title = "No playlists found",
+                                                subtitle = "Try searching by mood, genre, or curator name."
+                                            )
+                                        }
+                                    } else {
+                                        items(state.playlists, key = { "sr_pl_${it.id}" }) { pl ->
+                                            val cardShape = RoundedCornerShape(16.dp)
+                                            Surface(
+                                                onClick = { onOpenPlaylist(pl) },
+                                                shape = cardShape,
+                                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                                contentColor = MaterialTheme.colorScheme.onSurface,
+                                                border = BorderStroke(
+                                                    0.7.dp,
+                                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .animateItem()
+                                                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    ArtworkImage(
+                                                        url = pl.artworkUrl,
+                                                        contentDescription = pl.name,
+                                                        modifier = Modifier.size(54.dp),
+                                                        shape = RoundedCornerShape(12.dp)
+                                                    )
+                                                    Spacer(Modifier.width(12.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = pl.name,
+                                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${pl.creatorName} · ${if (pl.isAlbum) "Album" else "Playlist"}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (pl.trackCount > 0) {
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            shape = RoundedCornerShape(50)
+                                                        ) {
+                                                            Text(
+                                                                text = "${pl.trackCount}",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1018,15 +1144,16 @@ internal fun LoadMoreSongsButton(
     ) {
         Surface(
             onClick = { if (!isLoading) onClick() },
-            shape = CircleShape,
+            shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
             contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
             modifier = Modifier
-                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), CircleShape)
+                .defaultMinSize(minHeight = 40.dp)
                 .testTag("load_more_songs_button")
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 11.dp),
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center
             ) {
@@ -1062,10 +1189,10 @@ internal fun LoadMoreSongsButton(
 private fun SearchSkeletonLoading(bottomContentPadding: PaddingValues) {
     val pulse = rememberInfiniteTransition(label = "search_skeleton")
     val alpha by pulse.animateFloat(
-        initialValue = 0.28f,
-        targetValue = 0.62f,
+        initialValue = 0.24f,
+        targetValue = 0.56f,
         animationSpec = infiniteRepeatable(
-            animation = tween(750),
+            animation = tween(720, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "skeleton_alpha"
@@ -1128,35 +1255,50 @@ private fun TopResultCard(
     isPersonalized: Boolean,
     isDownloaded: Boolean = false,
     onPlay: () -> Unit,
-    onMoreClick: () -> Unit
+    onMoreClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "top_result_scale"
+    )
     val shape = RoundedCornerShape(22.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
     val artShape = RoundedCornerShape(15.dp)
 
     Surface(
         onClick = onPlay,
+        interactionSource = interactionSource,
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier
+        border = BorderStroke(
+            width = if (isPersonalized) 1.0.dp else 0.75.dp,
+            brush = Brush.horizontalGradient(
+                colors = listOf(
+                    primaryColor.copy(alpha = if (isPersonalized) 0.58f else 0.34f),
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+            )
+        ),
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .shadow(
                 elevation = 10.dp,
                 shape = shape,
                 ambientColor = Color.Black.copy(alpha = 0.36f),
                 spotColor = Color.Black.copy(alpha = 0.48f)
-            )
-            .border(
-                width = if (isPersonalized) 1.1.dp else 0.8.dp,
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        primaryColor.copy(alpha = if (isPersonalized) 0.62f else 0.38f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.40f)
-                    )
-                ),
-                shape = shape
             )
     ) {
         Row(
@@ -1165,7 +1307,7 @@ private fun TopResultCard(
                 .drawBehind {
                     drawRect(
                         brush = Brush.radialGradient(
-                            colors = listOf(primaryColor.copy(alpha = 0.20f), Color.Transparent),
+                            colors = listOf(primaryColor.copy(alpha = 0.18f), Color.Transparent),
                             center = Offset(size.width * 0.16f, size.height * 0.5f),
                             radius = size.width * 0.65f
                         )
@@ -1178,9 +1320,8 @@ private fun TopResultCard(
                 url = track.artworkUrl,
                 contentDescription = track.title,
                 modifier = Modifier
-                    .size(72.dp)
-                    .shadow(8.dp, artShape)
-                    .border(0.75.dp, Color.White.copy(alpha = 0.18f), artShape),
+                    .size(76.dp)
+                    .shadow(8.dp, artShape),
                 shape = artShape
             )
             Spacer(Modifier.width(14.dp))
@@ -1235,23 +1376,25 @@ private fun TopResultCard(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Surface(
-                onClick = onPlay,
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .size(44.dp)
                     .shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play top result",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(26.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = true),
+                        onClick = onPlay
                     )
-                }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Play top result",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(26.dp)
+                )
             }
             IconButton(
                 onClick = onMoreClick,

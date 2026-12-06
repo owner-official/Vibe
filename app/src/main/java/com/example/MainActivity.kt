@@ -14,15 +14,25 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +41,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -89,9 +100,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -291,7 +305,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         )
 
         // Dynamix-inspired blurred cover-art ambient wash across top of the app
-        val activeArtUrl = playbackState.currentTrack?.artworkUrl
+        val activeArtUrl = remember(playbackState.currentTrack?.artworkUrl) {
+            com.example.util.ArtworkUrlHelper.upgrade(playbackState.currentTrack?.artworkUrl)
+        }
         if (prefs.coverAdaptiveTheme && !activeArtUrl.isNullOrBlank()) {
             val bgModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 Modifier
@@ -451,63 +467,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     actionIconContentColor = MaterialTheme.colorScheme.onBackground
                                 ),
                                 title = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .shadow(
-                                                    elevation = 8.dp,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    ambientColor = Color(0xFFF6C453).copy(alpha = 0.45f),
-                                                    spotColor = Color(0xFFD9941E).copy(alpha = 0.55f)
-                                                )
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(
-                                                    Brush.linearGradient(
-                                                        colors = listOf(
-                                                            Color(0xFFFFD875),
-                                                            Color(0xFFE39E23)
-                                                        )
-                                                    )
-                                                )
-                                                .border(
-                                                    width = 0.9.dp,
-                                                    color = Color(0xFFFFF0C2).copy(alpha = 0.80f),
-                                                    shape = RoundedCornerShape(12.dp)
-                                                )
-                                                .testTag("top_left_crown_logo"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(id = R.drawable.ic_owner_crown),
-                                                contentDescription = "Owner's Vibe Crown Logo",
-                                                tint = Color(0xFF1A1204),
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(11.dp))
-                                        Column {
-                                            Text(
-                                                text = stringResource(R.string.app_name),
-                                                style = MaterialTheme.typography.headlineSmall.copy(
-                                                    fontWeight = FontWeight.Bold,
-                                                    letterSpacing = (-0.35).sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onBackground,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                text = "INDIA & ASIA · HI-RES AUDIO",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 9.5.sp,
-                                                    letterSpacing = 1.1.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                ),
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.88f),
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
+                                    OwnerBrandTitle(
+                                        accentColor = MaterialTheme.colorScheme.primary
+                                    )
                                 },
                                 actions = {
                                     Box(
@@ -521,13 +483,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                             shape = CircleShape,
                                             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                                             contentColor = MaterialTheme.colorScheme.onBackground,
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .border(
-                                                    0.75.dp,
-                                                    Color.White.copy(alpha = if (isDarkTheme) 0.14f else 0.0f),
-                                                    CircleShape
-                                                )
+                                            border = if (isDarkTheme) {
+                                                BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+                                            } else null,
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
@@ -551,13 +510,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                             shape = CircleShape,
                                             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                                             contentColor = MaterialTheme.colorScheme.onBackground,
-                                            modifier = Modifier
-                                                .size(40.dp)
-                                                .border(
-                                                    0.75.dp,
-                                                    Color.White.copy(alpha = if (isDarkTheme) 0.14f else 0.0f),
-                                                    CircleShape
-                                                )
+                                            border = if (isDarkTheme) {
+                                                BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+                                            } else null,
+                                            modifier = Modifier.size(40.dp)
                                         ) {
                                             Box(contentAlignment = Alignment.Center) {
                                                 Icon(
@@ -582,8 +538,22 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         AnimatedContent(
                             targetState = currentScreen,
                             transitionSpec = {
-                                fadeIn(tween(200, easing = FastOutSlowInEasing)) togetherWith
-                                    fadeOut(tween(150, easing = FastOutSlowInEasing))
+                                val enteringSubScreen = targetState != AppScreen.RootTabs
+                                if (enteringSubScreen) {
+                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                        slideInHorizontally(
+                                            initialOffsetX = { it / 10 },
+                                            animationSpec = tween(240, easing = FastOutSlowInEasing)
+                                        )).togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                                } else {
+                                    fadeIn(tween(200, easing = FastOutSlowInEasing)).togetherWith(
+                                        fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(
+                                                targetOffsetX = { it / 10 },
+                                                animationSpec = tween(200, easing = FastOutSlowInEasing)
+                                            )
+                                    )
+                                }
                             },
                             label = "screenTransition"
                         ) { screen ->
@@ -592,7 +562,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     AnimatedContent(
                                         targetState = activeTab,
                                         transitionSpec = {
-                                            fadeIn(tween(180)) togetherWith fadeOut(tween(130))
+                                            (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+                                                scaleIn(
+                                                    initialScale = 0.985f,
+                                                    animationSpec = tween(200, easing = FastOutSlowInEasing)
+                                                )).togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
                                         },
                                         label = "tabTransition"
                                     ) { tab ->
@@ -1136,3 +1110,207 @@ private fun FloatingNavigationIsland(
         }
     }
 }
+
+/**
+ * Crown emblem + Owner's Vibe wordmark linked by a smooth GPU-animated golden glow line
+ * sweeping continuously from the crown edge across the brand title.
+ */
+@Composable
+private fun OwnerBrandTitle(
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "crown_brand_glow")
+    val beamProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "glow_beam_progress"
+    )
+    val crownPulse by infiniteTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "crown_aura_pulse"
+    )
+
+    val goldBright = Color(0xFFFFE594)
+    val goldMid = Color(0xFFF6B93B)
+    val goldDeep = Color(0xFFD98E14)
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                goldBright.copy(alpha = 0.38f * crownPulse),
+                                goldMid.copy(alpha = 0.14f * crownPulse),
+                                Color.Transparent
+                            ),
+                            center = center,
+                            radius = size.maxDimension * 0.72f
+                        )
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(37.dp)
+                    .shadow(
+                        elevation = 8.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = goldMid.copy(alpha = 0.45f),
+                        spotColor = goldDeep.copy(alpha = 0.58f)
+                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(goldBright, goldMid, goldDeep)
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        color = Color(0xFFFFF4D2).copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .testTag("top_left_crown_logo"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_owner_crown),
+                    contentDescription = "Owner's Vibe Crown Logo",
+                    tint = Color(0xFF1A1204),
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .padding(start = 2.dp)
+                .width(IntrinsicSize.Max)
+        ) {
+            Text(
+                text = stringResource(R.string.app_name),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.35).sp
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+
+            // Animated glow line flowing from the Crown edge seamlessly underneath "Owner's Vibe"
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+            ) {
+                val cy = size.height / 2f
+                val w = size.width
+
+                // Subtle persistent gold-to-accent bridge rail starting right next to the crown
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.0f to goldBright.copy(alpha = 0.65f),
+                            0.35f to goldMid.copy(alpha = 0.36f),
+                            0.75f to accentColor.copy(alpha = 0.25f),
+                            1.0f to Color.Transparent
+                        )
+                    ),
+                    start = Offset(0f, cy),
+                    end = Offset(w, cy),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+
+                // Smooth sweeping glow comet originating at the crown (x = 0) and gliding across Owner's Vibe
+                val headX = (beamProgress * (w + 24.dp.toPx())) - 8.dp.toPx()
+                val tailSpan = w * 0.42f
+                val tailStartX = (headX - tailSpan).coerceAtLeast(0f)
+                val clampedEndX = headX.coerceIn(0f, w)
+
+                // Smooth fade in/out envelope so the loop has zero flicker
+                val envelope = kotlin.math.sin(beamProgress * Math.PI).toFloat().coerceIn(0f, 1f)
+
+                if (clampedEndX > tailStartX) {
+                    // Outer soft bloom
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                goldMid.copy(alpha = 0.42f * envelope),
+                                goldBright.copy(alpha = 0.72f * envelope)
+                            ),
+                            startX = tailStartX,
+                            endX = clampedEndX
+                        ),
+                        start = Offset(tailStartX, cy),
+                        end = Offset(clampedEndX, cy),
+                        strokeWidth = 4.5.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                    // Bright crisp inner beam
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                goldBright.copy(alpha = 0.85f * envelope),
+                                Color.White.copy(alpha = 0.95f * envelope)
+                            ),
+                            startX = tailStartX,
+                            endX = clampedEndX
+                        ),
+                        start = Offset(tailStartX, cy),
+                        end = Offset(clampedEndX, cy),
+                        strokeWidth = 1.8.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+
+                // Origin spark anchored at crown right edge
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.85f * crownPulse),
+                            goldBright.copy(alpha = 0.48f * crownPulse),
+                            Color.Transparent
+                        ),
+                        center = Offset(1.5.dp.toPx(), cy),
+                        radius = 4.dp.toPx()
+                    ),
+                    radius = 4.dp.toPx(),
+                    center = Offset(1.5.dp.toPx(), cy)
+                )
+            }
+
+            Text(
+                text = "HI-RES AUDIO",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 9.5.sp,
+                    letterSpacing = 1.4.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.86f),
+                maxLines = 1,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+    }
+}
+

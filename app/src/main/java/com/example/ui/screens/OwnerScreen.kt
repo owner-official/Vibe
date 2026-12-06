@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -586,11 +587,11 @@ private fun OwnerStatCard(
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = modifier.border(
+        border = BorderStroke(
             0.7.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            shape
-        )
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        modifier = modifier
     ) {
         Column(
             modifier = Modifier

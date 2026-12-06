@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +53,7 @@ import com.example.ui.components.AnimatedSoundBars
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
 import com.example.viewmodel.TrendsUiState
 
@@ -81,7 +83,7 @@ fun TrendsScreen(
             .testTag("trends_screen"),
         contentPadding = bottomContentPadding
     ) {
-        // Editorial India & Asia Top Charts Banner
+        // Editorial Live Top Charts Banner
         item(key = "trends_banner") {
             val shape = RoundedCornerShape(24.dp)
             Box(
@@ -139,7 +141,7 @@ fun TrendsScreen(
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "INDIA & ASIA CHARTS",
+                            text = "LIVE TOP CHARTS",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -172,36 +174,14 @@ fun TrendsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 timeOptions.forEach { (key, label) ->
-                    val selected = state.selectedTime == key
-                    Surface(
+                    SonoraPillChip(
+                        label = label,
+                        selected = state.selectedTime == key,
                         onClick = { onSelectTime(key) },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onSecondaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier
-                            .border(
-                                width = if (selected) 0.dp else 0.7.dp,
-                                color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                shape = CircleShape
-                            )
-                            .testTag("trend_time_$key")
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
+                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        selectedContentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.testTag("trend_time_$key")
+                    )
                 }
             }
         }
@@ -213,34 +193,11 @@ fun TrendsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(MusicGenres.all, key = { "tr_$it" }) { genre ->
-                    val selected = state.selectedGenre == genre
-                    Surface(
-                        onClick = { onSelectGenre(genre) },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
-                        },
-                        contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.border(
-                            width = if (selected) 0.dp else 0.7.dp,
-                            color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            shape = CircleShape
-                        )
-                    ) {
-                        Text(
-                            text = genre,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
-                        )
-                    }
+                    SonoraPillChip(
+                        label = genre,
+                        selected = state.selectedGenre == genre,
+                        onClick = { onSelectGenre(genre) }
+                    )
                 }
             }
         }
@@ -332,14 +289,13 @@ fun TrendsScreen(
                                 },
                                 shape = cardShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                border = BorderStroke(
+                                    width = if (isPlaying) 1.5.dp else 0.9.dp,
+                                    color = if (isPlaying) MaterialTheme.colorScheme.primary else medalColor.copy(alpha = 0.45f)
+                                ),
                                 modifier = Modifier
                                     .width(154.dp)
                                     .shadow(8.dp, cardShape)
-                                    .border(
-                                        width = if (isPlaying) 1.5.dp else 0.9.dp,
-                                        color = if (isPlaying) MaterialTheme.colorScheme.primary else medalColor.copy(alpha = 0.45f),
-                                        shape = cardShape
-                                    )
                             ) {
                                 Column(modifier = Modifier.padding(9.dp)) {
                                     val artShape = RoundedCornerShape(14.dp)

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -268,10 +269,10 @@ fun SubscriptionsScreen(
                     onClick = { onOpenArtist(artist) },
                     shape = cardShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), cardShape)
                 ) {
                     Row(
                         modifier = Modifier

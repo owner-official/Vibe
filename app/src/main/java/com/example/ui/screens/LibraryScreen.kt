@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -230,14 +231,10 @@ fun LibraryScreen(
                     shape = plShape,
                     color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.08f)),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .border(
-                            0.75.dp,
-                            Color.White.copy(alpha = 0.08f),
-                            plShape
-                        )
                         .testTag("local_playlist_${pl.id}")
                 ) {
                     Row(
@@ -334,22 +331,21 @@ private fun LibraryHubCard(
         onClick = onClick,
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)),
+        border = BorderStroke(
+            width = 0.85.dp,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    accentColor.copy(alpha = 0.50f),
+                    Color.White.copy(alpha = 0.08f)
+                )
+            )
+        ),
         modifier = modifier
             .shadow(
                 elevation = 8.dp,
                 shape = shape,
                 ambientColor = Color.Black.copy(alpha = 0.34f),
                 spotColor = Color.Black.copy(alpha = 0.44f)
-            )
-            .border(
-                width = 0.85.dp,
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        accentColor.copy(alpha = 0.50f),
-                        Color.White.copy(alpha = 0.08f)
-                    )
-                ),
-                shape = shape
             )
     ) {
         Column(

@@ -117,10 +117,7 @@ object MusicCatalogSearchClient {
 
             val rawArt = item.optString("artworkUrl100")
                 .ifBlank { item.optString("artworkUrl60") }
-            val hdArt = rawArt
-                .replace("100x100bb", "600x600bb")
-                .replace("60x60bb", "600x600bb")
-                .takeIf { it.startsWith("http") }
+            val hdArt = com.example.util.ArtworkUrlHelper.upgrade(rawArt)
 
             val albumName = item.optString("collectionName").trim()
             val genre = item.optString("primaryGenreName").trim()

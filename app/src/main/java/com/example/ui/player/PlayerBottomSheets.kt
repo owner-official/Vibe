@@ -1,5 +1,6 @@
 package com.example.ui.player
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -564,13 +565,12 @@ internal fun QuickQualityBottomSheet(
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     },
+                    border = BorderStroke(
+                        width = if (selected) 1.4.dp else 0.7.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(
-                            width = if (selected) 1.4.dp else 0.7.dp,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            shape = shape
-                        )
                         .testTag("player_quality_${quality.name.lowercase()}")
                 ) {
                     Row(

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,7 +49,9 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -57,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.model.AudioQualityPreference
 import com.example.model.MusicGenres
@@ -67,7 +71,9 @@ import com.example.ui.components.CompactTrackCard
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.RemotePlaylistCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
+import com.example.util.ArtworkUrlHelper
 import com.example.viewmodel.HomeUiState
 
 @Composable
@@ -105,26 +111,25 @@ fun HomeScreen(
     ) {
         // 1. Sleek Quick Search Capsule Trigger
         item(key = "home_quick_search") {
-            val pillShape = CircleShape
+            val pillShape = RoundedCornerShape(50)
             Surface(
                 onClick = onOpenSearch,
                 shape = pillShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = BorderStroke(
+                    width = 0.85.dp,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        )
+                    )
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(48.dp)
-                    .border(
-                        width = 0.85.dp,
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            )
-                        ),
-                        shape = pillShape
-                    )
                     .testTag("home_quick_search_bar")
             ) {
                 Row(
@@ -141,7 +146,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Search Bollywood, Arijit, K-Pop, songs…",
+                        text = "Search songs, artists, albums…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -152,21 +157,15 @@ fun HomeScreen(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Box(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "IN",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }
@@ -174,49 +173,25 @@ fun HomeScreen(
             }
         }
 
-        // 2. India & Asia + Global Genre Pills
+        // 2. Genre Pills (Uniform single-border capsules)
         item(key = "genre_chips") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(MusicGenres.all, key = { it }) { genre ->
-                    val selected = genre == state.selectedGenre
-                    Surface(
+                    SonoraPillChip(
+                        label = genre,
+                        selected = genre == state.selectedGenre,
                         onClick = { onSelectGenre(genre) },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f)
-                        },
-                        contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier
-                            .border(
-                                width = if (selected) 0.dp else 0.75.dp,
-                                color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                                shape = CircleShape
-                            )
-                            .testTag("genre_chip_$genre")
-                    ) {
-                        Text(
-                            text = genre,
-                            style = MaterialTheme.typography.labelLarge.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                        )
-                    }
+                        modifier = Modifier.testTag("genre_chip_$genre")
+                    )
                 }
             }
         }
 
-        // 3. Flagship Editorial Hero Banner (India & Asia Top Charts + Dynamic Spotlight Cover)
-        item(key = "hero_banner") {
+        // 3. Flagship Editorial Hero Banner (Top Charts + Dynamic Spotlight Cover)
+        item(key = "hero_banner", contentType = "hero") {
             val heroShape = RoundedCornerShape(26.dp)
             val spotlightTrack = state.trendingTracks.firstOrNull()
             val primaryColor = MaterialTheme.colorScheme.primary
@@ -244,11 +219,19 @@ fun HomeScreen(
                         shape = heroShape
                     )
             ) {
-                if (!spotlightTrack?.artworkUrl.isNullOrBlank()) {
+                val heroArtUrl = remember(spotlightTrack?.artworkUrl) {
+                    ArtworkUrlHelper.upgrade(spotlightTrack?.artworkUrl)
+                }
+                if (!heroArtUrl.isNullOrBlank()) {
+                    val context = LocalContext.current
                     AsyncImage(
-                        model = spotlightTrack?.artworkUrl,
+                        model = ImageRequest.Builder(context)
+                            .data(heroArtUrl)
+                            .crossfade(280)
+                            .build(),
                         contentDescription = "Featured music showcase",
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -300,7 +283,7 @@ fun HomeScreen(
                             shape = CircleShape
                         ) {
                             Text(
-                                text = if (state.selectedGenre == "All") "INDIA & ASIA · TOP CHARTS" else "${state.selectedGenre.uppercase()} · SPOTLIGHT",
+                                text = if (state.selectedGenre == "All") "FEATURED · TOP CHARTS" else "${state.selectedGenre.uppercase()} · SPOTLIGHT",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.7.sp
@@ -313,12 +296,8 @@ fun HomeScreen(
                         Surface(
                             onClick = onOpenSettings,
                             color = Color.Black.copy(alpha = 0.54f),
-                            shape = CircleShape,
-                            modifier = Modifier.border(
-                                0.8.dp,
-                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f),
-                                CircleShape
-                            )
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -346,7 +325,7 @@ fun HomeScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (state.selectedGenre == "All") "India & Asia Waves" else "Top ${state.selectedGenre} Cuts",
+                                text = if (state.selectedGenre == "All") "Featured Sound Waves" else "Top ${state.selectedGenre} Cuts",
                                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                                 color = Color.White,
                                 maxLines = 1,
@@ -473,18 +452,17 @@ fun HomeScreen(
                                     } else {
                                         MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
                                     },
+                                    border = BorderStroke(
+                                        width = if (isPlaying) 1.1.dp else 0.65.dp,
+                                        color = if (isPlaying) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                        } else {
+                                            Color.White.copy(alpha = 0.08f)
+                                        }
+                                    ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(58.dp)
-                                        .border(
-                                            width = if (isPlaying) 1.1.dp else 0.65.dp,
-                                            color = if (isPlaying) {
-                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                            } else {
-                                                Color.White.copy(alpha = 0.08f)
-                                            },
-                                            shape = tileShape
-                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
@@ -589,19 +567,23 @@ fun HomeScreen(
             }
         }
 
-        // 9. Trending Now in India & Asia
+        // 9. Trending Now
         if (state.trendingTracks.isNotEmpty()) {
             item(key = "trending_header") {
                 Spacer(Modifier.height(14.dp))
                 SectionHeader(
-                    title = if (state.selectedGenre == "All") "Trending in India & Asia" else "${state.selectedGenre} Hits",
+                    title = if (state.selectedGenre == "All") "Trending Now" else "${state.selectedGenre} Hits",
                     subtitle = "Full-length live charts",
                     actionLabel = "Full chart",
                     onActionClick = onOpenTrendsTab
                 )
             }
             val visibleTrending = state.trendingTracks.take(state.visibleTrendingCount)
-            itemsIndexed(visibleTrending, key = { _, t -> "home_trend_${t.id}" }) { index, track ->
+            itemsIndexed(
+                items = visibleTrending,
+                key = { _, t -> "home_trend_${t.id}" },
+                contentType = { _, _ -> "track_row" }
+            ) { index, track ->
                 TrackListRow(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
@@ -631,7 +613,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
                 SectionHeader(
                     title = stringResource(R.string.section_curated_playlists),
-                    subtitle = "India, Asia & global collections"
+                    subtitle = "Curated mood & genre collections"
                 )
             }
             item(key = "playlists_row") {
@@ -685,19 +667,18 @@ fun HomeScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
                 ),
+                border = BorderStroke(
+                    width = 0.85.dp,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
+                            Color.White.copy(alpha = 0.08f)
+                        )
+                    )
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .border(
-                        width = 0.85.dp,
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
-                                Color.White.copy(alpha = 0.08f)
-                            )
-                        ),
-                        shape = cardShape
-                    )
                     .testTag("home_import_local_card")
             ) {
                 Row(

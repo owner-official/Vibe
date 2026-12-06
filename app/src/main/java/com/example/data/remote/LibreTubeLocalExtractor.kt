@@ -168,7 +168,9 @@ object LibreTubeLocalExtractor {
     private fun StreamInfoItem.toDomainTrack(genreLabel: String = ""): Track? {
         val rawUrl = url?.takeIf { it.isNotBlank() } ?: return null
         val videoId = extractVideoIdFromUrl(rawUrl).takeIf { it.isNotBlank() } ?: return null
-        val bestThumb = thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        val bestThumb = com.example.util.ArtworkUrlHelper.upgrade(
+            thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        )
         val artistUrlOrId = uploaderUrl?.takeIf { it.isNotBlank() } ?: ""
         return Track(
             id = videoId,
@@ -187,7 +189,9 @@ object LibreTubeLocalExtractor {
 
     private fun ChannelInfoItem.toDomainArtist(): Artist? {
         val rawUrl = url?.takeIf { it.isNotBlank() } ?: return null
-        val bestAvatar = thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        val bestAvatar = com.example.util.ArtworkUrlHelper.upgrade(
+            thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        )
         return Artist(
             id = rawUrl,
             name = name?.takeIf { it.isNotBlank() } ?: "Artist",
@@ -203,7 +207,9 @@ object LibreTubeLocalExtractor {
 
     private fun PlaylistInfoItem.toDomainPlaylist(): RemotePlaylist? {
         val rawUrl = url?.takeIf { it.isNotBlank() } ?: return null
-        val bestThumb = thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        val bestThumb = com.example.util.ArtworkUrlHelper.upgrade(
+            thumbnails.maxByOrNull { it.width }?.url ?: thumbnails.firstOrNull()?.url
+        )
         return RemotePlaylist(
             id = rawUrl,
             name = name?.takeIf { it.isNotBlank() } ?: "Playlist",
@@ -446,9 +452,12 @@ object LibreTubeLocalExtractor {
             AudioFormatPreference.OPUS -> audioStreams.filter {
                 it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
             }
-            AudioFormatPreference.AUTO -> audioStreams.filter {
-                it.format == MediaFormat.M4A || it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
-            }
+            AudioFormatPreference.AUTO -> audioStreams.filter { it.format == MediaFormat.M4A }
+                .ifEmpty {
+                    audioStreams.filter {
+                        it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
+                    }
+                }
         }.ifEmpty { audioStreams }
 
         val chosen = pickStreamByQuality(

@@ -122,10 +122,12 @@ fun MiniPlayerBar(
             .pointerInput(track.id) {
                 var dragY = 0f
                 detectVerticalDragGestures(
+                    onDragStart = { dragY = 0f },
+                    onDragCancel = { dragY = 0f },
                     onDragEnd = {
                         when {
-                            dragY < -36f -> onExpand()
-                            dragY > 68f -> onClose()
+                            dragY < -44f -> onExpand()
+                            dragY > 76f -> onClose()
                         }
                         dragY = 0f
                     },
@@ -137,10 +139,12 @@ fun MiniPlayerBar(
             .pointerInput(track.id) {
                 var dragX = 0f
                 detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onDragCancel = { dragX = 0f },
                     onDragEnd = {
                         when {
-                            dragX < -65f -> onSkipNext()
-                            dragX > 65f -> onSkipPrevious()
+                            dragX < -78f -> onSkipNext()
+                            dragX > 78f -> onSkipPrevious()
                         }
                         dragX = 0f
                     },

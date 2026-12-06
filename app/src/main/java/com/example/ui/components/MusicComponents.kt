@@ -1,15 +1,22 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -74,8 +82,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -85,6 +96,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.local.LocalPlaylistWithCount
 import com.example.model.Artist
@@ -92,6 +104,7 @@ import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.formatCompactCount
 import com.example.model.formatDuration
+import com.example.util.ArtworkUrlHelper
 
 @Composable
 fun ArtworkImage(
@@ -101,7 +114,11 @@ fun ArtworkImage(
     shape: Shape = RoundedCornerShape(12.dp),
     fallbackDrawable: Int = R.drawable.img_default_album_art
 ) {
-    if (url.isNullOrBlank()) {
+    val context = LocalContext.current
+    val upgradedUrl = remember(url) { ArtworkUrlHelper.upgrade(url) }
+    var activeUrl by remember(upgradedUrl) { mutableStateOf(upgradedUrl) }
+
+    if (activeUrl.isNullOrBlank()) {
         Image(
             painter = painterResource(id = fallbackDrawable),
             contentDescription = contentDescription,
@@ -109,14 +126,108 @@ fun ArtworkImage(
             modifier = modifier.clip(shape)
         )
     } else {
+        val request = remember(activeUrl, context) {
+            ImageRequest.Builder(context)
+                .data(activeUrl)
+                .crossfade(220)
+                .allowHardware(true)
+                .build()
+        }
         AsyncImage(
-            model = url,
+            model = request,
             contentDescription = contentDescription,
             placeholder = painterResource(id = fallbackDrawable),
             error = painterResource(id = fallbackDrawable),
+            onError = {
+                val next = ArtworkUrlHelper.nextFallback(activeUrl, url)
+                if (!next.isNullOrBlank() && next != activeUrl) {
+                    activeUrl = next
+                }
+            },
             contentScale = ContentScale.Crop,
+            filterQuality = FilterQuality.High,
             modifier = modifier.clip(shape)
         )
+    }
+}
+
+/**
+ * Clean, single-outline capsule chip with uniform geometry across short & long labels
+ * (no double-border minimumInteractiveComponentSize mismatch) and tactile spring press scale.
+ */
+@Composable
+fun SonoraPillChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    minWidth: Dp = 58.dp,
+    selectedContainerColor: Color = MaterialTheme.colorScheme.primary,
+    selectedContentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    unselectedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
+    unselectedContentColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "pill_press_scale"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) selectedContainerColor else unselectedContainerColor,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        label = "pill_bg_color"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) selectedContentColor else unselectedContentColor,
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        label = "pill_text_color"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            selectedContainerColor
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+        },
+        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        label = "pill_border_color"
+    )
+
+    val pillShape = RoundedCornerShape(50)
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = pillShape,
+        color = bgColor,
+        contentColor = textColor,
+        border = BorderStroke(
+            width = if (selected) 0.dp else 0.85.dp,
+            color = if (selected) Color.Transparent else borderColor
+        ),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .defaultMinSize(minWidth = minWidth, minHeight = 36.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -185,24 +296,40 @@ fun TrackListRow(
     rank: Int? = null,
     onRemoveClick: (() -> Unit)? = null
 ) {
-    val rowShape = RoundedCornerShape(18.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.982f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "track_row_scale"
+    )
+    val titleColor by animateColorAsState(
+        targetValue = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(220),
+        label = "track_row_title_color"
+    )
+
+    val rowShape = RoundedCornerShape(16.dp)
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.12f),
                         Color.Transparent
                     )
                 )
             )
             .border(
-                width = 0.9.dp,
+                width = 0.85.dp,
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
                     )
                 ),
                 shape = rowShape
@@ -214,11 +341,19 @@ fun TrackListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 2.5.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .padding(vertical = 2.dp)
             .clip(rowShape)
             .then(rowBgModifier)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -231,11 +366,10 @@ fun TrackListRow(
             }
             if (rank <= 3) {
                 Surface(
-                    color = rankColor.copy(alpha = 0.18f),
+                    color = rankColor.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(9.dp),
-                    modifier = Modifier
-                        .size(28.dp)
-                        .border(0.75.dp, rankColor.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                    border = BorderStroke(0.75.dp, rankColor.copy(alpha = 0.42f)),
+                    modifier = Modifier.size(28.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
@@ -257,15 +391,15 @@ fun TrackListRow(
             Spacer(Modifier.width(10.dp))
         }
 
-        val artShape = RoundedCornerShape(13.dp)
+        val artShape = RoundedCornerShape(12.dp)
         Box(
             modifier = Modifier
-                .size(56.dp)
+                .size(54.dp)
                 .shadow(
-                    elevation = if (isCurrentTrack) 10.dp else 6.dp,
+                    elevation = if (isCurrentTrack) 10.dp else 5.dp,
                     shape = artShape,
-                    ambientColor = Color.Black.copy(alpha = 0.42f),
-                    spotColor = Color.Black.copy(alpha = 0.52f)
+                    ambientColor = Color.Black.copy(alpha = 0.40f),
+                    spotColor = Color.Black.copy(alpha = 0.50f)
                 )
         ) {
             ArtworkImage(
@@ -273,10 +407,12 @@ fun TrackListRow(
                 contentDescription = stringResource(R.string.cd_album_art),
                 modifier = Modifier
                     .fillMaxSize()
-                    .border(
-                        width = if (isCurrentTrack) 1.5.dp else 0.6.dp,
-                        color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.12f),
-                        shape = artShape
+                    .then(
+                        if (isCurrentTrack) {
+                            Modifier.border(1.4.dp, MaterialTheme.colorScheme.primary, artShape)
+                        } else {
+                            Modifier
+                        }
                     ),
                 shape = artShape
             )
@@ -295,22 +431,6 @@ fun TrackListRow(
                     )
                 }
             }
-            if (track.durationSeconds > 0 && !isCurrentTrack) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.74f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(3.dp)
-                ) {
-                    Text(
-                        text = formatDuration(track.durationSeconds),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
-            }
         }
 
         Spacer(Modifier.width(12.dp))
@@ -318,8 +438,10 @@ fun TrackListRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (isCurrentTrack) FontWeight.Bold else FontWeight.SemiBold
+                ),
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -333,7 +455,14 @@ fun TrackListRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (track.playCount > 0L) {
+                if (track.durationSeconds > 0) {
+                    Text(
+                        text = " · ${formatDuration(track.durationSeconds)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
+                        maxLines = 1
+                    )
+                } else if (track.playCount > 0L) {
                     Text(
                         text = " · ${formatCompactCount(track.playCount)}",
                         style = MaterialTheme.typography.bodySmall,
@@ -391,7 +520,7 @@ fun TrackListRow(
         IconButton(
             onClick = onMoreClick,
             modifier = Modifier
-                .size(48.dp)
+                .size(46.dp)
                 .testTag("track_more_${track.id}")
         ) {
             Icon(
@@ -411,41 +540,55 @@ fun CompactTrackCard(
     onMoreClick: () -> Unit,
     cardWidth: Dp = 156.dp
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "compact_card_scale"
+    )
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = cardShape,
         color = if (isCurrentTrack) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
         },
+        border = BorderStroke(
+            width = if (isCurrentTrack) 1.3.dp else 0.75.dp,
+            brush = if (isCurrentTrack) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primary,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                    )
+                )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
+                )
+            }
+        ),
         modifier = Modifier
             .width(cardWidth)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .shadow(
                 elevation = if (isCurrentTrack) 10.dp else 6.dp,
                 shape = cardShape,
                 ambientColor = Color.Black.copy(alpha = 0.32f),
                 spotColor = Color.Black.copy(alpha = 0.42f)
-            )
-            .border(
-                width = if (isCurrentTrack) 1.4.dp else 0.75.dp,
-                brush = if (isCurrentTrack) {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.primary,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                        )
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.14f),
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                        )
-                    )
-                },
-                shape = cardShape
             )
             .testTag("compact_track_${track.id}")
     ) {
@@ -471,10 +614,10 @@ fun CompactTrackCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(artShape)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f)),
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
                                 startY = 160f
                             )
                         )
@@ -483,7 +626,7 @@ fun CompactTrackCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(artShape)
                             .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -570,28 +713,42 @@ fun RemotePlaylistCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.96f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "playlist_card_scale"
+    )
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = cardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
+        border = BorderStroke(
+            width = 0.75.dp,
+            brush = Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.14f),
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                )
+            )
+        ),
         modifier = modifier
             .width(168.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .shadow(
                 elevation = 7.dp,
                 shape = cardShape,
                 ambientColor = Color.Black.copy(alpha = 0.34f),
                 spotColor = Color.Black.copy(alpha = 0.44f)
-            )
-            .border(
-                width = 0.75.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.14f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                ),
-                shape = cardShape
             )
             .testTag("playlist_card_${playlist.id}")
     ) {
@@ -617,10 +774,10 @@ fun RemotePlaylistCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(13.dp))
+                        .clip(artShape)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
                                 startY = 170f
                             )
                         )
@@ -677,11 +834,29 @@ fun ArtistAvatarItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "artist_avatar_scale"
+    )
     Column(
         modifier = modifier
             .width(88.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
             .padding(vertical = 6.dp, horizontal = 4.dp)
             .testTag("artist_avatar_${artist.id}"),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -693,8 +868,8 @@ fun ArtistAvatarItem(
                 modifier = Modifier
                     .size(68.dp)
                     .border(
-                        width = 1.5.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                        width = 1.4.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                         shape = CircleShape
                     ),
                 shape = CircleShape
@@ -779,14 +954,10 @@ fun SectionHeader(
         if (actionLabel != null && onActionClick != null) {
             Surface(
                 onClick = onActionClick,
-                shape = CircleShape,
+                shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 contentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.border(
-                    width = 0.7.dp,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
-                    shape = CircleShape
-                )
+                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
             ) {
                 Text(
                     text = actionLabel,

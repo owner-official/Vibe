@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -155,17 +156,16 @@ fun SettingsScreen(
                                 MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f)
                             },
                             contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                width = if (selected) 1.4.dp else 0.7.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                }
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .border(
-                                    width = if (selected) 1.4.dp else 0.7.dp,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                                    },
-                                    shape = cardShape
-                                )
                                 .testTag("audio_quality_${quality.name.lowercase()}")
                         ) {
                             Row(

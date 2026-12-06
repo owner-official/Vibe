@@ -507,7 +507,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     fun seekTo(positionMs: Long) {
-        val clamped = positionMs.coerceAtLeast(0L)
+        val dur = _state.value.durationMs
+        val maxSeek = if (dur > 4_000L) (dur - 1_200L).coerceAtLeast(0L) else dur.coerceAtLeast(0L)
+        val clamped = if (maxSeek > 0L) positionMs.coerceIn(0L, maxSeek) else positionMs.coerceAtLeast(0L)
         bufferingStartedAtMs = 0L
         exoPlayer.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }

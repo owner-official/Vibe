@@ -405,11 +405,7 @@ object SaavnApiClient {
     }
 
     private fun upgradeImageResolution(raw: String?): String? {
-        val clean = raw?.trim()?.takeIf { it.startsWith("http") } ?: return null
-        val https = clean.replace("http://", "https://")
-        return https
-            .replace("50x50", "500x500")
-            .replace("150x150", "500x500")
+        return com.example.util.ArtworkUrlHelper.upgrade(raw)
     }
 
     private fun decodeHtml(input: String): String {

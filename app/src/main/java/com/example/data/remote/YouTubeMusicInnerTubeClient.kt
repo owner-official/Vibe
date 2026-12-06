@@ -937,7 +937,7 @@ object YouTubeMusicInnerTubeClient {
         val formatFiltered = when (audioFormat) {
             AudioFormatPreference.M4A -> candidates.filter { it.mime.contains("mp4") }
             AudioFormatPreference.OPUS -> candidates.filter { it.mime.contains("webm") || it.mime.contains("opus") }
-            AudioFormatPreference.AUTO -> candidates
+            AudioFormatPreference.AUTO -> candidates.filter { it.mime.contains("mp4") }
         }.ifEmpty { candidates }
 
         val chosen = pickCandidateByQuality(formatFiltered, audioQuality)
@@ -1406,11 +1406,7 @@ object YouTubeMusicInnerTubeClient {
     }
 
     private fun upgradeArtworkResolution(url: String): String {
-        return if (url.contains("lh3.googleusercontent.com") && url.contains("=")) {
-            url.substringBeforeLast("=") + "=w544-h544-l90-rj"
-        } else {
-            url
-        }
+        return com.example.util.ArtworkUrlHelper.upgrade(url) ?: url
     }
 
     private fun parseDurationText(raw: String): Int {

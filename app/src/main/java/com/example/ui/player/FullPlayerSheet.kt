@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -26,6 +27,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -97,10 +100,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.abs
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -109,6 +115,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
@@ -119,6 +126,7 @@ import com.example.model.TrackLyrics
 import com.example.model.formatMillis
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
+import com.example.util.ArtworkUrlHelper
 
 /**
  * Flagship Full-Screen Music Player (Apple Music / Dynamix / Tidal Ultra aesthetic):
@@ -216,16 +224,28 @@ fun FullPlayerOverlay(
     val onPlayerSecondary = Color.White.copy(alpha = 0.70f)
     val onPlayerTertiary = Color.White.copy(alpha = 0.46f)
 
+    val rootInteractionSource = remember { MutableInteractionSource() }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(deepBackdrop)
+            .clickable(
+                interactionSource = rootInteractionSource,
+                indication = null,
+                onClick = {}
+            )
             .testTag("full_player_screen")
     ) {
         // Layer 1: Full-Bleed Blurred Album Cover Backdrop (Dynamix / Apple Music living canvas)
-        if (!track.artworkUrl.isNullOrBlank()) {
+        val backdropArtUrl = remember(track.artworkUrl) { ArtworkUrlHelper.upgrade(track.artworkUrl) }
+        if (!backdropArtUrl.isNullOrBlank()) {
+            val ctx = LocalContext.current
             AsyncImage(
-                model = track.artworkUrl,
+                model = ImageRequest.Builder(ctx)
+                    .data(backdropArtUrl)
+                    .crossfade(350)
+                    .build(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -310,6 +330,8 @@ fun FullPlayerOverlay(
                         .pointerInput(Unit) {
                             var totalDrag = 0f
                             detectVerticalDragGestures(
+                                onDragStart = { totalDrag = 0f },
+                                onDragCancel = { totalDrag = 0f },
                                 onDragEnd = {
                                     if (totalDrag > 72f) onCollapse()
                                     totalDrag = 0f
@@ -417,32 +439,48 @@ fun FullPlayerOverlay(
                     label = "player_stage_switch"
                 ) { (lyricsMode, _) ->
                     if (!lyricsMode) {
-                        val coverShape = RoundedCornerShape(18.dp)
+                        val coverShape = RoundedCornerShape(22.dp)
+                        var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
+                        val animatedSwipeX by animateFloatAsState(
+                            targetValue = swipeOffsetX,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "cover_swipe_x"
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .widthIn(max = 360.dp)
                                 .aspectRatio(1f)
-                                .scale(artScale)
+                                .graphicsLayer {
+                                    scaleX = artScale
+                                    scaleY = artScale
+                                    translationX = animatedSwipeX * 0.42f
+                                    alpha = (1f - (abs(animatedSwipeX) / 560f)).coerceIn(0.68f, 1f)
+                                }
                                 .pointerInput(track.id) {
-                                    var dragX = 0f
                                     detectHorizontalDragGestures(
+                                        onDragStart = { swipeOffsetX = 0f },
+                                        onDragCancel = { swipeOffsetX = 0f },
                                         onDragEnd = {
                                             when {
-                                                dragX < -90f -> onSkipNext()
-                                                dragX > 90f -> onSkipPrevious()
+                                                swipeOffsetX < -130f -> onSkipNext()
+                                                swipeOffsetX > 130f -> onSkipPrevious()
                                             }
-                                            dragX = 0f
+                                            swipeOffsetX = 0f
                                         },
-                                        onHorizontalDrag = { _, dragAmount ->
-                                            dragX += dragAmount
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-260f, 260f)
                                         }
                                     )
                                 }
                                 .shadow(
-                                    elevation = 28.dp,
+                                    elevation = 30.dp,
                                     shape = coverShape,
-                                    ambientColor = Color.Black.copy(alpha = 0.72f),
+                                    ambientColor = accentGlow.copy(alpha = 0.40f),
                                     spotColor = Color.Black.copy(alpha = 0.85f),
                                     clip = false
                                 )
@@ -523,8 +561,9 @@ fun FullPlayerOverlay(
                     Surface(
                         onClick = { onToggleLike(track) },
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.10f),
+                        color = Color.White.copy(alpha = 0.11f),
                         contentColor = onPlayerPrimary,
+                        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .size(44.dp)
                             .scale(likeScale)
@@ -535,7 +574,7 @@ fun FullPlayerOverlay(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = stringResource(R.string.cd_like_track),
                                 tint = if (isLiked) Color(0xFFFF4D6D) else onPlayerPrimary.copy(alpha = 0.90f),
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -548,9 +587,13 @@ fun FullPlayerOverlay(
                             color = if (isDownloaded) {
                                 Color(0xFF2ED573).copy(alpha = 0.20f)
                             } else {
-                                Color.White.copy(alpha = 0.10f)
+                                Color.White.copy(alpha = 0.11f)
                             },
                             contentColor = onPlayerPrimary,
+                            border = BorderStroke(
+                                0.65.dp,
+                                if (isDownloaded) Color(0xFF2ED573).copy(alpha = 0.40f) else Color.White.copy(alpha = 0.14f)
+                            ),
                             modifier = Modifier
                                 .size(44.dp)
                                 .testTag("player_download_button")
@@ -569,7 +612,7 @@ fun FullPlayerOverlay(
                                         imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
                                         contentDescription = if (isDownloaded) "Downloaded offline" else "Download for offline",
                                         tint = if (isDownloaded) Color(0xFF2ED573) else onPlayerPrimary.copy(alpha = 0.90f),
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(21.dp)
                                     )
                                 }
                             }
@@ -581,8 +624,9 @@ fun FullPlayerOverlay(
                     Surface(
                         onClick = { onAddToPlaylist(track) },
                         shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.10f),
+                        color = Color.White.copy(alpha = 0.11f),
                         contentColor = onPlayerPrimary,
+                        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .size(44.dp)
                             .testTag("player_add_playlist_button")
@@ -592,7 +636,7 @@ fun FullPlayerOverlay(
                                 imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                                 contentDescription = "Add to playlist",
                                 tint = onPlayerPrimary.copy(alpha = 0.90f),
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }
@@ -666,7 +710,8 @@ fun FullPlayerOverlay(
                         onClick = { showQualitySheet = true },
                         color = Color.White.copy(alpha = 0.11f),
                         contentColor = onPlayerPrimary,
-                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.15f)),
+                        shape = CircleShape,
                         modifier = Modifier.testTag("player_quality_badge")
                     ) {
                         Text(
@@ -676,10 +721,10 @@ fun FullPlayerOverlay(
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.6.sp
                             ),
-                            color = Color.White.copy(alpha = 0.88f),
+                            color = Color.White.copy(alpha = 0.90f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp)
                         )
                     }
 
@@ -715,9 +760,31 @@ fun FullPlayerOverlay(
                     }
                 }
 
-                Spacer(Modifier.height(22.dp))
+                Spacer(Modifier.height(26.dp))
 
                 // Iconic Flagship Transport Row: Shuffle · Prev · Pure White Play/Pause · Next · Repeat
+                val prevInteraction = remember { MutableInteractionSource() }
+                val prevPressed by prevInteraction.collectIsPressedAsState()
+                val prevScale by animateFloatAsState(
+                    targetValue = if (prevPressed) 0.86f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "prev_scale"
+                )
+                val playInteraction = remember { MutableInteractionSource() }
+                val playPressed by playInteraction.collectIsPressedAsState()
+                val playScale by animateFloatAsState(
+                    targetValue = if (playPressed) 0.90f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "play_scale"
+                )
+                val nextInteraction = remember { MutableInteractionSource() }
+                val nextPressed by nextInteraction.collectIsPressedAsState()
+                val nextScale by animateFloatAsState(
+                    targetValue = if (nextPressed) 0.86f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "next_scale"
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -733,8 +800,10 @@ fun FullPlayerOverlay(
 
                     IconButton(
                         onClick = onSkipPrevious,
+                        interactionSource = prevInteraction,
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(56.dp)
+                            .scale(prevScale)
                             .testTag("player_prev_button")
                     ) {
                         Icon(
@@ -748,16 +817,18 @@ fun FullPlayerOverlay(
                     // Pure Crisp White Circular Play / Pause Hero Button
                     Surface(
                         onClick = onTogglePlayPause,
+                        interactionSource = playInteraction,
                         shape = CircleShape,
                         color = Color.White,
                         contentColor = Color(0xFF0C0E14),
                         modifier = Modifier
                             .size(72.dp)
+                            .scale(playScale)
                             .shadow(
-                                elevation = 16.dp,
+                                elevation = 18.dp,
                                 shape = CircleShape,
-                                ambientColor = Color.Black.copy(alpha = 0.45f),
-                                spotColor = Color.Black.copy(alpha = 0.60f)
+                                ambientColor = accentGlow.copy(alpha = 0.45f),
+                                spotColor = Color.Black.copy(alpha = 0.65f)
                             )
                             .testTag("player_play_pause_button")
                     ) {
@@ -790,8 +861,10 @@ fun FullPlayerOverlay(
 
                     IconButton(
                         onClick = onSkipNext,
+                        interactionSource = nextInteraction,
                         modifier = Modifier
-                            .size(54.dp)
+                            .size(56.dp)
+                            .scale(nextScale)
                             .testTag("player_next_button")
                     ) {
                         Icon(
@@ -970,28 +1043,28 @@ private fun SonoraAudioScrubber(
 
     Box(
         modifier = modifier
-            .height(34.dp)
+            .height(28.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0.005f, 0.985f)
                     onScrubFinish(target)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.988f)
                         lastDragFraction = target
                         onScrubStartOrMove(target)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val target = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        val target = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.988f)
                         lastDragFraction = target
                         onScrubStartOrMove(target)
                     },
-                    onDragEnd = { onScrubFinish(lastDragFraction) },
-                    onDragCancel = { onScrubFinish(lastDragFraction) }
+                    onDragEnd = { onScrubFinish(lastDragFraction.coerceIn(0f, 0.988f)) },
+                    onDragCancel = { onScrubFinish(lastDragFraction.coerceIn(0f, 0.988f)) }
                 )
             },
         contentAlignment = Alignment.Center
