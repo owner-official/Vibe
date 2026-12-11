@@ -1,12 +1,19 @@
 package com.example.data.local
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.util.Log
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.NetworkModule
 import com.example.model.ResolvedAudioStream
 import com.example.model.Track
 import com.example.player.YouTubeChunkedDataSource
+import com.example.util.ArtworkUrlHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -190,7 +197,7 @@ class OfflineDownloadManager(
     ) {
         val clen = Regex("""[?&]clen=(\d+)""").find(streamUrl)
             ?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
-        val useQueryRange = clen > 0L
+        var useQueryRange = clen > 0L
         var totalBytes = clen
         var offset = 0L
         var lastEmitted = 0.02f
@@ -228,6 +235,10 @@ class OfflineDownloadManager(
                                 reachedEof = true
                                 chunkSucceeded = true
                                 return@use
+                            }
+                            if ((response.code == 403 || response.code == 400) && useQueryRange) {
+                                useQueryRange = false
+                                throw IOException("Query range rejected (HTTP ${response.code}); switching to Range header")
                             }
                             if (!response.isSuccessful && response.code != 206) {
                                 throw IOException("Download failed (HTTP ${response.code})")
@@ -408,19 +419,147 @@ class OfflineDownloadManager(
         }
     }
 
-    private fun downloadCoverArtQuietly(artworkUrl: String?, safeName: String): String? {
-        val url = artworkUrl?.takeIf { it.startsWith("http") } ?: return null
-        return runCatching {
-            val outFile = File(artDir, "$safeName.jpg")
-            val req = Request.Builder().url(url).build()
-            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val bytes = resp.body?.bytes() ?: return@runCatching null
-                if (bytes.size < 512) return@runCatching null
-                outFile.writeBytes(bytes)
-                outFile.absolutePath
+    /**
+     * Reliably downloads & validates high-resolution cover art for offline playback:
+     * 1. If already local (`file://`), copies directly into `offline_covers`.
+     * 2. Tries upgraded HD URL -> SD/HQ fallbacks -> original URL via full OkHttp download client
+     *    with browser headers and strict image bounds validation (never saves HTML error pages).
+     * 3. Falls back to Coil's memory/disk cache so cover art already displayed on screen is
+     *    guaranteed to save offline even on flaky connections!
+     */
+    private suspend fun downloadCoverArtQuietly(artworkUrl: String?, safeName: String): String? {
+        val raw = artworkUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val outFile = File(artDir, "$safeName.jpg")
+        val partFile = File(artDir, "$safeName.jpg.part")
+
+        // Case 1: Already a local file URI
+        if (raw.startsWith("file://", ignoreCase = true) || raw.startsWith("/")) {
+            val src = File(raw.removePrefix("file://").removePrefix("FILE://"))
+            if (src.exists() && src.length() > 512L) {
+                if (src.absolutePath == outFile.absolutePath) return outFile.absolutePath
+                return runCatching {
+                    src.copyTo(outFile, overwrite = true)
+                    outFile.absolutePath
+                }.getOrNull()
             }
-        }.getOrNull()
+        }
+
+        // Case 2: Multi-candidate HTTP download (HD -> SD -> HQ -> original)
+        val candidates = ArtworkUrlHelper.buildDownloadCandidates(raw)
+        for (candidate in candidates) {
+            val savedPath = runCatching {
+                val req = Request.Builder()
+                    .url(candidate)
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                    )
+                    .header("Accept", "image/webp,image/jpeg,image/png,image/*;q=0.8")
+                    .build()
+                NetworkModule.downloadHttpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val bytes = resp.body?.bytes() ?: return@runCatching null
+                    if (bytes.size < 512) return@runCatching null
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth < 16 || bounds.outHeight < 16) return@runCatching null
+
+                    // Re-encode WebP/PNG/JPEG cleanly to high-quality JPEG so BitmapFactory & Coil
+                    // load it reliably across all Android versions & MediaSession notifications
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (decoded != null) {
+                        FileOutputStream(partFile).use { fos ->
+                            decoded.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                            fos.flush()
+                        }
+                        decoded.recycle()
+                    } else {
+                        partFile.writeBytes(bytes)
+                    }
+
+                    if (outFile.exists()) outFile.delete()
+                    if (!partFile.renameTo(outFile)) {
+                        partFile.copyTo(outFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    outFile.absolutePath
+                }
+            }.getOrNull()
+            if (!savedPath.isNullOrBlank()) return savedPath
+            runCatching { if (partFile.exists()) partFile.delete() }
+        }
+
+        // Case 3: Pull from Coil's memory/disk cache as ultimate fallback
+        for (candidate in candidates) {
+            val savedPath = runCatching {
+                val req = ImageRequest.Builder(context)
+                    .data(candidate)
+                    .size(800, 800)
+                    .allowHardware(false)
+                    .build()
+                val res = context.imageLoader.execute(req)
+                val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@runCatching null
+                FileOutputStream(partFile).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                    fos.flush()
+                }
+                if (outFile.exists()) outFile.delete()
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    partFile.delete()
+                }
+                outFile.absolutePath
+            }.getOrNull()
+            if (!savedPath.isNullOrBlank()) return savedPath
+            runCatching { if (partFile.exists()) partFile.delete() }
+        }
+
+        return null
+    }
+
+    suspend fun getVerifiedLocalArtworkUri(trackId: String): String? = withContext(Dispatchers.IO) {
+        val existing = dao.getDownloadedTrackById(trackId)
+        val fromDb = existing?.localArtworkPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() >= 512L }
+        if (fromDb != null) return@withContext "file://${fromDb.absolutePath}"
+
+        val deterministic = File(artDir, "${safeFileName(trackId)}.jpg")
+        if (deterministic.exists() && deterministic.length() >= 512L) {
+            if (existing != null) {
+                runCatching { dao.updateDownloadedArtworkPath(trackId, deterministic.absolutePath) }
+            }
+            return@withContext "file://${deterministic.absolutePath}"
+        }
+        null
+    }
+
+    suspend fun ensureCoverArtCached(track: Track) = withContext(Dispatchers.IO) {
+        val existing = dao.getDownloadedTrackById(track.id) ?: return@withContext
+        val currentFile = existing.localArtworkPath?.let { File(it) }
+        if (currentFile != null && currentFile.exists() && currentFile.length() >= 512L) return@withContext
+
+        val sourceUrl = existing.artworkUrl?.takeIf { it.startsWith("http") }
+            ?: track.artworkUrl?.takeIf { it.startsWith("http") }
+            ?: return@withContext
+        val downloadedPath = downloadCoverArtQuietly(sourceUrl, safeFileName(track.id))
+        if (!downloadedPath.isNullOrBlank()) {
+            dao.updateDownloadedArtworkPath(track.id, downloadedPath)
+        }
+    }
+
+    suspend fun backfillMissingCoverArt() = withContext(Dispatchers.IO) {
+        val all = runCatching { dao.getAllDownloadedTracks() }.getOrDefault(emptyList())
+        for (entity in all) {
+            val currentFile = entity.localArtworkPath?.let { File(it) }
+            if (currentFile != null && currentFile.exists() && currentFile.length() >= 512L) continue
+            val sourceUrl = entity.artworkUrl?.takeIf { it.startsWith("http") } ?: continue
+            val saved = runCatching { downloadCoverArtQuietly(sourceUrl, safeFileName(entity.trackId)) }.getOrNull()
+            if (!saved.isNullOrBlank()) {
+                runCatching { dao.updateDownloadedArtworkPath(entity.trackId, saved) }
+            }
+        }
     }
 
     suspend fun deleteDownload(trackId: String) = withContext(Dispatchers.IO) {
@@ -429,6 +568,7 @@ class OfflineDownloadManager(
             runCatching { File(existing.localAudioPath).delete() }
             existing.localArtworkPath?.let { path -> runCatching { File(path).delete() } }
         }
+        runCatching { File(artDir, "${safeFileName(trackId)}.jpg").delete() }
         dao.deleteDownloadedTrack(trackId)
     }
 

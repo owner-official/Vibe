@@ -1,9 +1,20 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -66,6 +79,7 @@ import com.example.model.AudioQualityPreference
 import com.example.model.MusicGenres
 import com.example.model.RemotePlaylist
 import com.example.model.Track
+import com.example.ui.components.AnimatedSoundBars
 import com.example.ui.components.ArtworkImage
 import com.example.ui.components.CompactTrackCard
 import com.example.ui.components.ErrorBannerCard
@@ -109,11 +123,19 @@ fun HomeScreen(
             .testTag("home_screen"),
         contentPadding = bottomContentPadding
     ) {
-        // 1. Sleek Quick Search Capsule Trigger
+        // 1. Sleek Quick Search Capsule Trigger with tactile spring press
         item(key = "home_quick_search") {
             val pillShape = RoundedCornerShape(50)
+            val searchInteraction = remember { MutableInteractionSource() }
+            val searchPressed by searchInteraction.collectIsPressedAsState()
+            val searchScale by animateFloatAsState(
+                targetValue = if (searchPressed) 0.975f else 1f,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                label = "home_search_scale"
+            )
             Surface(
                 onClick = onOpenSearch,
+                interactionSource = searchInteraction,
                 shape = pillShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
@@ -130,6 +152,10 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(48.dp)
+                    .graphicsLayer {
+                        scaleX = searchScale
+                        scaleY = searchScale
+                    }
                     .testTag("home_quick_search_bar")
             ) {
                 Row(
@@ -146,7 +172,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Search songs, artists, albums…",
+                        text = "Search songs, YouTube videos, artists…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -219,14 +245,14 @@ fun HomeScreen(
                         shape = heroShape
                     )
             ) {
-                val heroArtUrl = remember(spotlightTrack?.artworkUrl) {
-                    ArtworkUrlHelper.upgrade(spotlightTrack?.artworkUrl)
+                val heroArtModel = remember(spotlightTrack?.artworkUrl) {
+                    ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl)
                 }
-                if (!heroArtUrl.isNullOrBlank()) {
+                if (heroArtModel != null) {
                     val context = LocalContext.current
                     AsyncImage(
                         model = ImageRequest.Builder(context)
-                            .data(heroArtUrl)
+                            .data(heroArtModel)
                             .crossfade(280)
                             .build(),
                         contentDescription = "Featured music showcase",
@@ -243,25 +269,43 @@ fun HomeScreen(
                     )
                 }
 
-                // Cinematic multi-stop readability scrim + subtle accent glow
+                val secondaryColor = MaterialTheme.colorScheme.secondary
+                val heroPulseAnim = rememberInfiniteTransition(label = "hero_glow_pulse")
+                val heroGlowPulse by heroPulseAnim.animateFloat(
+                    initialValue = 0.82f,
+                    targetValue = 1.15f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(4200, easing = FastOutSlowInEasing),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "hero_glow_alpha"
+                )
+                // Cinematic multi-stop readability scrim + subtle breathing dual-tone cosmic glow
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.horizontalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color(0xF0070910),
-                                    0.58f to Color(0xC2090C14),
-                                    1.0f to Color(0x70070910)
+                                    0.0f to Color(0xF2060810),
+                                    0.58f to Color(0xC6080B14),
+                                    1.0f to Color(0x6E070912)
                                 )
                             )
                         )
                         .drawBehind {
                             drawRect(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(primaryColor.copy(alpha = 0.30f), Color.Transparent),
+                                    colors = listOf(primaryColor.copy(alpha = (0.34f * heroGlowPulse).coerceIn(0f, 0.45f)), Color.Transparent),
                                     center = Offset(size.width * 0.12f, size.height * 0.15f),
-                                    radius = size.width * 0.72f
+                                    radius = size.width * 0.74f
+                                )
+                            )
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(secondaryColor.copy(alpha = (0.20f * heroGlowPulse).coerceIn(0f, 0.30f)), Color.Transparent),
+                                    center = Offset(size.width * 0.88f, size.height * 0.86f),
+                                    radius = size.width * 0.60f
                                 )
                             )
                         }
@@ -355,7 +399,14 @@ fun HomeScreen(
                                         containerColor = MaterialTheme.colorScheme.primary,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    modifier = Modifier.testTag("hero_play_all_button")
+                                    modifier = Modifier
+                                        .shadow(
+                                            elevation = 10.dp,
+                                            shape = CircleShape,
+                                            ambientColor = primaryColor.copy(alpha = 0.45f),
+                                            spotColor = primaryColor.copy(alpha = 0.55f)
+                                        )
+                                        .testTag("hero_play_all_button")
                                 ) {
                                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -384,12 +435,13 @@ fun HomeScreen(
                             }
                         }
 
-                        if (!spotlightTrack?.artworkUrl.isNullOrBlank()) {
+                        val spotlightArt = spotlightTrack?.artworkUrl
+                        if (!spotlightArt.isNullOrBlank()) {
                             Spacer(Modifier.width(12.dp))
                             val thumbShape = RoundedCornerShape(16.dp)
                             ArtworkImage(
-                                url = spotlightTrack?.artworkUrl,
-                                contentDescription = spotlightTrack?.title,
+                                url = spotlightArt,
+                                contentDescription = spotlightTrack.title,
                                 modifier = Modifier
                                     .size(82.dp)
                                     .shadow(12.dp, thumbShape)
@@ -441,11 +493,22 @@ fun HomeScreen(
                             rowItems.forEach { track ->
                                 val isPlaying = track.id == currentTrackId
                                 val tileShape = RoundedCornerShape(14.dp)
+                                val tileInteraction = remember { MutableInteractionSource() }
+                                val tilePressed by tileInteraction.collectIsPressedAsState()
+                                val tileScale by animateFloatAsState(
+                                    targetValue = if (tilePressed) 0.955f else 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "quick_pick_scale"
+                                )
                                 Surface(
                                     onClick = {
                                         val idx = quickPickTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                                         onPlayTrackList(quickPickTracks, idx, "Quick Picks", false)
                                     },
+                                    interactionSource = tileInteraction,
                                     shape = tileShape,
                                     color = if (isPlaying) {
                                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
@@ -463,17 +526,39 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(58.dp)
+                                        .graphicsLayer {
+                                            scaleX = tileScale
+                                            scaleY = tileScale
+                                        }
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        ArtworkImage(
-                                            url = track.artworkUrl,
-                                            contentDescription = track.title,
-                                            modifier = Modifier.size(58.dp),
-                                            shape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
-                                        )
+                                        val tileArtShape = RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+                                        Box(modifier = Modifier.size(58.dp)) {
+                                            ArtworkImage(
+                                                url = track.artworkUrl,
+                                                contentDescription = track.title,
+                                                modifier = Modifier.fillMaxSize(),
+                                                shape = tileArtShape
+                                            )
+                                            if (isPlaying) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .clip(tileArtShape)
+                                                        .background(Color.Black.copy(alpha = 0.48f)),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    AnimatedSoundBars(
+                                                        barColor = MaterialTheme.colorScheme.primary,
+                                                        barWidth = 2.8.dp,
+                                                        maxBarHeight = 16.dp
+                                                    )
+                                                }
+                                            }
+                                        }
                                         Spacer(Modifier.width(10.dp))
                                         Column(
                                             modifier = Modifier

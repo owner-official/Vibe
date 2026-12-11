@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Storage
@@ -64,6 +65,7 @@ import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
 import com.example.model.UserPreferences
+import com.example.model.VideoQualityPreference
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -78,6 +80,7 @@ fun SettingsScreen(
     onAmoledChange: (Boolean) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
     onAudioQualityChange: (AudioQualityPreference) -> Unit,
+    onVideoQualityChange: (VideoQualityPreference) -> Unit = {},
     onAudioFormatChange: (AudioFormatPreference) -> Unit,
     onSponsorBlockChange: (Boolean) -> Unit,
     onRadioAutoplayChange: (Boolean) -> Unit,
@@ -128,7 +131,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Owner's Vibe Audio · ${preferences.audioQuality.label}",
+                        text = "Audio ${preferences.audioQuality.badge} · Video ${preferences.videoQuality.badge}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -262,6 +265,109 @@ fun SettingsScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.testTag("audio_format_${fmt.name.lowercase()}")
                         )
+                    }
+                }
+            }
+        }
+
+        // 1.5 Video Stream Quality (LibreTube Adaptive DASH / Resolution Preference)
+        item(key = "section_video_quality") {
+            SettingsSectionCard(
+                title = "Video Stream Quality",
+                subtitle = "Powered by LibreTube adaptive DASH — applies immediately to video playback",
+                icon = Icons.Rounded.OndemandVideo
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    VideoQualityPreference.entries.forEach { quality ->
+                        val selected = preferences.videoQuality == quality
+                        val cardShape = RoundedCornerShape(15.dp)
+                        Surface(
+                            onClick = { onVideoQualityChange(quality) },
+                            shape = cardShape,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f)
+                            },
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            border = BorderStroke(
+                                width = if (selected) 1.4.dp else 0.7.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("video_quality_${quality.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    modifier = Modifier.width(52.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = quality.badge,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.secondary
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Spacer(Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = quality.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = quality.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Spacer(Modifier.width(8.dp))
+
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = quality.dataUsageLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (selected) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

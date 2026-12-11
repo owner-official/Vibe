@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,6 +115,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
@@ -124,13 +126,16 @@ import com.example.model.RepeatMode
 import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.formatMillis
+import com.example.player.SonoraPlaybackEngine
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
 import com.example.util.ArtworkUrlHelper
 
 /**
- * Flagship Full-Screen Music Player (Apple Music / Dynamix / Tidal Ultra aesthetic):
+ * Flagship Full-Screen Music & Video Player (Apple Music / YouTube Music / Tidal Ultra aesthetic):
  * - Living full-bleed blurred album cover canvas with cinematic readability scrim
+ * - Seamless Song | Video pill in the top bar; when in Video mode, streams live YouTube video
+ *   right in place of the song artwork frame and dynamically morphs its aspect ratio to match the video
  * - Borderless hero artwork with realistic ambient shadow, Apple Music pause-scale spring,
  *   and swipe-left/right track skipping
  * - Editorial typography with smooth marquee title and crisp pure-white controls
@@ -140,6 +145,7 @@ import com.example.util.ArtworkUrlHelper
  */
 @Composable
 fun FullPlayerOverlay(
+    playbackEngine: SonoraPlaybackEngine,
     playbackState: PlaybackState,
     currentQuality: AudioQualityPreference,
     isLiked: Boolean,
@@ -168,10 +174,10 @@ fun FullPlayerOverlay(
     onAudioQualityChange: (AudioQualityPreference) -> Unit,
     onStartSleepTimer: (Int) -> Unit,
     onSleepEndOfTrack: () -> Unit,
-    onCancelSleepTimer: () -> Unit
+    onCancelSleepTimer: () -> Unit,
+    onToggleVideoMode: (Boolean) -> Unit = {},
+    onSelectVideoQuality: (Int) -> Unit = {}
 ) {
-    BackHandler(onBack = onCollapse)
-
     val track = playbackState.currentTrack ?: return
     val coverPalette = LocalCoverPalette.current
 
@@ -182,6 +188,21 @@ fun FullPlayerOverlay(
     var showLyricsChaptersSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showInlineLyrics by remember { mutableStateOf(false) }
+    var isVideoFullscreen by remember { mutableStateOf(false) }
+
+    LaunchedEffect(playbackState.isVideoMode) {
+        if (!playbackState.isVideoMode) {
+            isVideoFullscreen = false
+        }
+    }
+
+    BackHandler {
+        if (isVideoFullscreen) {
+            isVideoFullscreen = false
+        } else {
+            onCollapse()
+        }
+    }
 
     val deepBackdrop = lerp(Color(0xFF0B0C12), coverPalette.deepBackdrop, 0.72f)
     val accentGlow = coverPalette.accent
@@ -217,6 +238,7 @@ fun FullPlayerOverlay(
     var scrubFraction by remember { mutableFloatStateOf(0f) }
     val durationFloat = playbackState.durationMs.coerceAtLeast(1L).toFloat()
     val liveFraction = (playbackState.positionMs.toFloat() / durationFloat).coerceIn(0f, 1f)
+    val bufferedFraction = (playbackState.bufferedPositionMs.toFloat() / durationFloat).coerceIn(liveFraction, 1f)
     val activeFraction = if (isScrubbing) scrubFraction else liveFraction
     val displayPosMs = if (isScrubbing) (scrubFraction * durationFloat).toLong() else playbackState.positionMs
 
@@ -237,13 +259,13 @@ fun FullPlayerOverlay(
             )
             .testTag("full_player_screen")
     ) {
-        // Layer 1: Full-Bleed Blurred Album Cover Backdrop (Dynamix / Apple Music living canvas)
-        val backdropArtUrl = remember(track.artworkUrl) { ArtworkUrlHelper.upgrade(track.artworkUrl) }
-        if (!backdropArtUrl.isNullOrBlank()) {
+        // Layer 1: Full-Bleed Blurred Album Cover Backdrop (supports offline downloaded covers too)
+        val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
+        if (backdropArtModel != null) {
             val ctx = LocalContext.current
             AsyncImage(
                 model = ImageRequest.Builder(ctx)
-                    .data(backdropArtUrl)
+                    .data(backdropArtModel)
                     .crossfade(350)
                     .build(),
                 contentDescription = null,
@@ -258,7 +280,7 @@ fun FullPlayerOverlay(
                             Modifier.alpha(0.32f)
                         }
                     )
-                    .alpha(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.70f else 0.28f)
+                    .alpha(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.72f else 0.28f)
             )
         }
 
@@ -373,44 +395,63 @@ fun FullPlayerOverlay(
                         )
                     }
 
-                    // Clean minimal Now Playing header (Zero duplicate Song/Lyrics toggle!)
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    ) {
-                        val headerOverline = when {
-                            showInlineLyrics -> "LYRICS"
-                            playbackState.repeatMode == RepeatMode.ALL -> "REPEATING PLAYLIST"
-                            playbackState.repeatMode == RepeatMode.ONE -> "REPEATING TRACK"
-                            else -> "NOW PLAYING"
+                    // Sleek Song | Video Toggle Pill (for online streams) or clean header for local files
+                    if (!track.isLocal) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            SongVideoModeTogglePill(
+                                isVideoMode = playbackState.isVideoMode,
+                                isVideoLoading = playbackState.isVideoLoading,
+                                accentColor = accentGlow,
+                                onSelectVideoMode = { wantVideo ->
+                                    if (wantVideo) showInlineLyrics = false
+                                    onToggleVideoMode(wantVideo)
+                                }
+                            )
                         }
-                        Text(
-                            text = headerOverline,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.4.sp
-                            ),
-                            color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
-                                accentGlow.copy(alpha = 0.92f)
-                            } else {
-                                onPlayerTertiary
-                            },
-                            maxLines = 1
-                        )
-                        Spacer(Modifier.height(1.dp))
-                        Text(
-                            text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            color = onPlayerPrimary.copy(alpha = 0.88f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    } else {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            val headerOverline = when {
+                                showInlineLyrics -> "LYRICS"
+                                playbackState.repeatMode == RepeatMode.ALL -> "REPEATING PLAYLIST"
+                                playbackState.repeatMode == RepeatMode.ONE -> "REPEATING TRACK"
+                                else -> "NOW PLAYING"
+                            }
+                            Text(
+                                text = headerOverline,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.4.sp
+                                ),
+                                color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
+                                    accentGlow.copy(alpha = 0.92f)
+                                } else {
+                                    onPlayerTertiary
+                                },
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.height(1.dp))
+                            Text(
+                                text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = onPlayerPrimary.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     IconButton(
@@ -428,81 +469,182 @@ fun FullPlayerOverlay(
 
                 if (isCompactHeight) Spacer(Modifier.height(14.dp)) else Spacer(Modifier.weight(0.55f))
 
-                // Hero Stage: Pure Borderless Album Cover <-> Synced Editorial Lyrics
-                AnimatedContent(
-                    targetState = showInlineLyrics to track.id,
-                    transitionSpec = {
-                        (fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)))
-                            .togetherWith(fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
-                            .using(SizeTransform(clip = false))
-                    },
-                    label = "player_stage_switch"
-                ) { (lyricsMode, _) ->
-                    if (!lyricsMode) {
-                        val coverShape = RoundedCornerShape(22.dp)
-                        var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
-                        val animatedSwipeX by animateFloatAsState(
-                            targetValue = swipeOffsetX,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                stiffness = Spring.StiffnessMedium
-                            ),
-                            label = "cover_swipe_x"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .aspectRatio(1f)
-                                .graphicsLayer {
-                                    scaleX = artScale
-                                    scaleY = artScale
-                                    translationX = animatedSwipeX * 0.42f
-                                    alpha = (1f - (abs(animatedSwipeX) / 560f)).coerceIn(0.68f, 1f)
-                                }
-                                .pointerInput(track.id) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { swipeOffsetX = 0f },
-                                        onDragCancel = { swipeOffsetX = 0f },
-                                        onDragEnd = {
-                                            when {
-                                                swipeOffsetX < -130f -> onSkipNext()
-                                                swipeOffsetX > 130f -> onSkipPrevious()
+                // Hero Stage: Album Cover <-> Live Video (dynamic aspect ratio!) <-> Synced Lyrics
+                val targetStageAspectRatio = when {
+                    showInlineLyrics -> 1f
+                    playbackState.isVideoMode -> playbackState.videoAspectRatio.coerceIn(0.58f, 2.25f)
+                    else -> 1f
+                }
+                val animatedStageRatio by animateFloatAsState(
+                    targetValue = targetStageAspectRatio,
+                    animationSpec = spring(
+                        dampingRatio = 0.82f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    label = "hero_stage_aspect_ratio"
+                )
+                val maxStageHeight = if (isCompactHeight) 250.dp else 360.dp
+                val stageModeKey = when {
+                    showInlineLyrics -> "lyrics"
+                    playbackState.isVideoMode -> "video"
+                    else -> "cover_${track.id}"
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxStageHeight),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = stageModeKey,
+                        transitionSpec = {
+                            (fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)))
+                                .togetherWith(fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
+                                .using(SizeTransform(clip = false))
+                        },
+                        label = "player_stage_switch"
+                    ) { stageKey ->
+                        when {
+                            stageKey == "lyrics" -> {
+                                InlineLyricsStageCard(
+                                    lyrics = playbackState.lyrics,
+                                    isLoadingLyrics = playbackState.isLoadingLyrics,
+                                    positionMs = playbackState.positionMs,
+                                    onSeekTo = onSeekTo,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 360.dp)
+                                        .aspectRatio(1f)
+                                )
+                            }
+                            stageKey == "video" && !isVideoFullscreen -> {
+                                val videoShape = RoundedCornerShape(20.dp)
+                                val isPortraitVideo = animatedStageRatio < 1f
+                                Box(
+                                    modifier = Modifier
+                                        .then(
+                                            if (isPortraitVideo) {
+                                                Modifier
+                                                    .heightIn(max = maxStageHeight)
+                                                    .aspectRatio(animatedStageRatio, matchHeightConstraintsFirst = true)
+                                            } else {
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .widthIn(max = 440.dp)
+                                                    .aspectRatio(animatedStageRatio, matchHeightConstraintsFirst = false)
                                             }
-                                            swipeOffsetX = 0f
-                                        },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            change.consume()
-                                            swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-260f, 260f)
+                                        )
+                                        .drawBehind {
+                                            val haloRadius = size.maxDimension * (0.60f + 0.05f * (effectivePulse - 0.92f) / 0.16f)
+                                            drawCircle(
+                                                brush = Brush.radialGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.36f else 0.16f),
+                                                        0.62f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.16f else 0.06f),
+                                                        1.0f to Color.Transparent
+                                                    ),
+                                                    center = center,
+                                                    radius = haloRadius
+                                                ),
+                                                radius = haloRadius,
+                                                center = center
+                                            )
                                         }
+                                        .shadow(
+                                            elevation = 28.dp,
+                                            shape = videoShape,
+                                            ambientColor = accentGlow.copy(alpha = 0.44f),
+                                            spotColor = Color.Black.copy(alpha = 0.88f),
+                                            clip = false
+                                        )
+                                ) {
+                                    InPlayerVideoStage(
+                                        playbackEngine = playbackEngine,
+                                        playbackState = playbackState,
+                                        artworkUrl = track.artworkUrl,
+                                        shape = videoShape,
+                                        onSeekRelative = onSeekRelative,
+                                        onSelectQuality = onSelectVideoQuality,
+                                        onEnterFullscreen = { isVideoFullscreen = true },
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
-                                .shadow(
-                                    elevation = 30.dp,
-                                    shape = coverShape,
-                                    ambientColor = accentGlow.copy(alpha = 0.40f),
-                                    spotColor = Color.Black.copy(alpha = 0.85f),
-                                    clip = false
+                            }
+                            else -> {
+                                val coverShape = RoundedCornerShape(22.dp)
+                                var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
+                                val animatedSwipeX by animateFloatAsState(
+                                    targetValue = swipeOffsetX,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "cover_swipe_x"
                                 )
-                        ) {
-                            ArtworkImage(
-                                url = track.artworkUrl,
-                                contentDescription = track.title,
-                                modifier = Modifier.fillMaxSize(),
-                                shape = coverShape
-                            )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 360.dp)
+                                        .aspectRatio(1f)
+                                        .drawBehind {
+                                            // Silky breathing cover-matched ambient aura radiating softly behind the cover
+                                            val haloRadius = size.minDimension * (0.64f + 0.06f * (effectivePulse - 0.92f) / 0.16f)
+                                            drawCircle(
+                                                brush = Brush.radialGradient(
+                                                    colorStops = arrayOf(
+                                                        0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.42f else 0.18f),
+                                                        0.58f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.22f else 0.08f),
+                                                        1.0f to Color.Transparent
+                                                    ),
+                                                    center = center,
+                                                    radius = haloRadius
+                                                ),
+                                                radius = haloRadius,
+                                                center = center
+                                            )
+                                        }
+                                        .graphicsLayer {
+                                            scaleX = artScale
+                                            scaleY = artScale
+                                            translationX = animatedSwipeX * 0.44f
+                                            rotationZ = (animatedSwipeX / 44f).coerceIn(-6f, 6f)
+                                            alpha = (1f - (abs(animatedSwipeX) / 560f)).coerceIn(0.68f, 1f)
+                                        }
+                                        .pointerInput(track.id) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { swipeOffsetX = 0f },
+                                                onDragCancel = { swipeOffsetX = 0f },
+                                                onDragEnd = {
+                                                    when {
+                                                        swipeOffsetX < -130f -> onSkipNext()
+                                                        swipeOffsetX > 130f -> onSkipPrevious()
+                                                    }
+                                                    swipeOffsetX = 0f
+                                                },
+                                                onHorizontalDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-260f, 260f)
+                                                }
+                                            )
+                                        }
+                                        .shadow(
+                                            elevation = 32.dp,
+                                            shape = coverShape,
+                                            ambientColor = accentGlow.copy(alpha = 0.48f),
+                                            spotColor = Color.Black.copy(alpha = 0.88f),
+                                            clip = false
+                                        )
+                                ) {
+                                    ArtworkImage(
+                                        url = track.artworkUrl,
+                                        contentDescription = track.title,
+                                        modifier = Modifier.fillMaxSize(),
+                                        shape = coverShape
+                                    )
+                                }
+                            }
                         }
-                    } else {
-                        InlineLyricsStageCard(
-                            lyrics = playbackState.lyrics,
-                            isLoadingLyrics = playbackState.isLoadingLyrics,
-                            positionMs = playbackState.positionMs,
-                            onSeekTo = onSeekTo,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .aspectRatio(1f)
-                        )
                     }
                 }
 
@@ -565,7 +707,7 @@ fun FullPlayerOverlay(
                         contentColor = onPlayerPrimary,
                         border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .scale(likeScale)
                             .testTag("player_like_button")
                     ) {
@@ -595,7 +737,7 @@ fun FullPlayerOverlay(
                                 if (isDownloaded) Color(0xFF2ED573).copy(alpha = 0.40f) else Color.White.copy(alpha = 0.14f)
                             ),
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("player_download_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
@@ -628,7 +770,7 @@ fun FullPlayerOverlay(
                         contentColor = onPlayerPrimary,
                         border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .testTag("player_add_playlist_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -661,9 +803,10 @@ fun FullPlayerOverlay(
 
                 Spacer(Modifier.height(18.dp))
 
-                // Precision Expanding Audio Scrubber (Apple Music / Tidal aesthetic)
+                // Precision Expanding Audio Scrubber with live buffered-ahead rail
                 SonoraAudioScrubber(
                     fraction = activeFraction,
+                    bufferedFraction = bufferedFraction,
                     isScrubbing = isScrubbing,
                     onScrubStartOrMove = { f ->
                         isScrubbing = true
@@ -696,14 +839,18 @@ fun FullPlayerOverlay(
                         color = onPlayerSecondary
                     )
 
-                    val qualityText = buildString {
-                        append(currentQuality.badge)
-                        val codec = playbackState.audioCodecBadge.substringBefore("·").trim()
-                        if (codec.isNotBlank() && !codec.equals("LOCAL", ignoreCase = true)) {
-                            append(" · ")
-                            append(codec)
-                        } else if (track.isLocal) {
-                            append(" · HI-RES")
+                    val qualityText = if (playbackState.isBuffering && !playbackState.isPlaying) {
+                        "BUFFERING…"
+                    } else {
+                        buildString {
+                            append(currentQuality.badge)
+                            val codec = playbackState.audioCodecBadge.substringBefore("·").trim()
+                            if (codec.isNotBlank() && !codec.equals("LOCAL", ignoreCase = true)) {
+                                append(" · ")
+                                append(codec)
+                            } else if (track.isLocal) {
+                                append(" · HI-RES")
+                            }
                         }
                     }
                     Surface(
@@ -947,6 +1094,20 @@ fun FullPlayerOverlay(
                 }
             }
         }
+
+        if (isVideoFullscreen && playbackState.isVideoMode) {
+            InPlayerFullscreenVideoOverlay(
+                playbackEngine = playbackEngine,
+                playbackState = playbackState,
+                onTogglePlayPause = onTogglePlayPause,
+                onSkipNext = onSkipNext,
+                onSkipPrevious = onSkipPrevious,
+                onSeekTo = onSeekTo,
+                onSeekRelative = onSeekRelative,
+                onSelectQuality = onSelectVideoQuality,
+                onExitFullscreen = { isVideoFullscreen = false }
+            )
+        }
     }
 
     if (showQueueSheet) {
@@ -1023,6 +1184,7 @@ fun FullPlayerOverlay(
 @Composable
 private fun SonoraAudioScrubber(
     fraction: Float,
+    bufferedFraction: Float = 0f,
     isScrubbing: Boolean,
     onScrubStartOrMove: (Float) -> Unit,
     onScrubFinish: (Float) -> Unit,
@@ -1080,16 +1242,27 @@ private fun SonoraAudioScrubber(
 
             // Frosted remaining rail
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.22f),
+                color = Color.White.copy(alpha = 0.20f),
                 topLeft = Offset(0f, cy - h / 2f),
                 size = Size(size.width, h),
                 cornerRadius = corner
             )
 
+            // Buffered-ahead rail showing pre-cached audio cushion
+            val bufferedW = (size.width * bufferedFraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
+            if (bufferedW > 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.36f),
+                    topLeft = Offset(0f, cy - h / 2f),
+                    size = Size(bufferedW, h),
+                    cornerRadius = corner
+                )
+            }
+
             val activeW = (size.width * fraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
             if (activeW > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.94f),
+                    color = Color.White.copy(alpha = 0.96f),
                     topLeft = Offset(0f, cy - h / 2f),
                     size = Size(activeW, h),
                     cornerRadius = corner

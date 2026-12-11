@@ -105,20 +105,30 @@ object SaavnApiClient {
 
     /**
      * Adjusts an already-decrypted Saavn CDN URL to a requested bitrate tier (or fallback tier).
+     * Never upgrades a track above its decrypted maximum bitrate (e.g. `_160.mp4` tracks that
+     * do not have a `_320.mp4` asset on CDN) so playback never hits HTTP 404.
      */
     fun adjustBitrateUrl(url: String, quality: AudioQualityPreference, fallbackStep: Int = 0): Pair<String, Int> {
-        val (suffix, kbps) = when {
-            fallbackStep == 1 -> "_160.mp4" to 160
-            fallbackStep >= 2 -> "_96.mp4" to 96
+        val existingKbps = Regex("""_(320|160|96|48)\.mp4$""")
+            .find(url)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull() ?: 320
+
+        val desiredKbps = when {
+            fallbackStep == 1 -> if (existingKbps > 160) 160 else 96
+            fallbackStep >= 2 -> 96
             quality == AudioQualityPreference.LOSSLESS ||
                 quality == AudioQualityPreference.VERY_HIGH ||
-                quality == AudioQualityPreference.HIGH -> "_320.mp4" to 320
-            quality == AudioQualityPreference.MEDIUM -> "_160.mp4" to 160
-            quality == AudioQualityPreference.LOW -> "_96.mp4" to 96
-            else -> "_48.mp4" to 48
+                quality == AudioQualityPreference.HIGH -> 320
+            quality == AudioQualityPreference.MEDIUM -> 160
+            quality == AudioQualityPreference.LOW -> 96
+            else -> 48
         }
+        val effectiveKbps = desiredKbps.coerceAtMost(existingKbps)
+        val suffix = "_${effectiveKbps}.mp4"
         val updated = url.replace(Regex("_(320|160|96|48)\\.mp4$"), suffix)
-        return updated to kbps
+        return updated to effectiveKbps
     }
 
     fun fetchTrendingTracks(
@@ -360,24 +370,42 @@ object SaavnApiClient {
 
         var artistId = ""
         var artistName = ""
-        val primaryArr = more?.optJSONObject("artistMap")?.optJSONArray("primary_artists")
-            ?: more?.optJSONObject("artistMap")?.optJSONArray("artists")
+        val allCreditNames = LinkedHashSet<String>()
+        val artistMap = more?.optJSONObject("artistMap")
+        val primaryArr = artistMap?.optJSONArray("primary_artists")
+            ?: artistMap?.optJSONArray("artists")
         if (primaryArr != null && primaryArr.length() > 0) {
             val names = LinkedHashSet<String>()
             for (j in 0 until primaryArr.length()) {
                 val a = primaryArr.optJSONObject(j) ?: continue
                 if (artistId.isBlank()) artistId = a.optString("id")
                 val n = decodeHtml(a.optString("name"))
-                if (n.isNotBlank()) names.add(n)
+                if (n.isNotBlank()) {
+                    names.add(n)
+                    allCreditNames.add(n)
+                }
             }
             artistName = names.take(3).joinToString(", ")
         }
+        for (extraKey in listOf("featured_artists", "artists")) {
+            val arr = artistMap?.optJSONArray(extraKey) ?: continue
+            for (j in 0 until arr.length()) {
+                val n = decodeHtml(arr.optJSONObject(j)?.optString("name").orEmpty())
+                if (n.isNotBlank()) allCreditNames.add(n)
+            }
+        }
+        val musicCredit = decodeHtml(more?.optString("music").orEmpty())
+        if (musicCredit.isNotBlank()) allCreditNames.add(musicCredit)
+        val singersCredit = decodeHtml(more?.optString("singers").orEmpty())
+        if (singersCredit.isNotBlank()) allCreditNames.add(singersCredit)
+
         if (artistName.isBlank()) {
             val sub = decodeHtml(item.optString("subtitle"))
             artistName = sub.substringBefore(" - ").trim()
-                .ifBlank { decodeHtml(more?.optString("music").orEmpty()) }
+                .ifBlank { musicCredit }
                 .ifBlank { "Artist" }
         }
+        val extraCreditsStr = allCreditNames.joinToString(", ")
 
         val artwork = upgradeImageResolution(item.optString("image"))
         val duration = more?.optString("duration")?.toIntOrNull()
@@ -400,7 +428,8 @@ object SaavnApiClient {
             genre = labelGenre,
             playCount = playCount.coerceAtLeast(0L),
             isLocal = false,
-            source = TrackSource.SAAVN_HD
+            source = TrackSource.SAAVN_HD,
+            extraArtistCredits = extraCreditsStr
         )
     }
 

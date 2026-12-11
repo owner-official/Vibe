@@ -48,7 +48,12 @@
     <string name="cd_like_track">Like or unlike track</string>
     <string name="cd_more_options">More track options</string>
     <string name="cd_close_player">Close player</string>
+    <string name="cd_close_app">Close app</string>
     <string name="cd_minimize_player">Minimize player</string>
     <string name="cd_album_art">Album artwork</string>
     <string name="notification_channel_playback">Owner\'s Vibe Playback</string>
+    <string name="splash_tagline">HI-RES MUSIC • VIDEO • PURE VIBE</string>
+    <string name="player_mode_song">Song</string>
+    <string name="player_mode_video">Video</string>
+    <string name="cd_toggle_fullscreen">Toggle fullscreen video</string>
 </resources>

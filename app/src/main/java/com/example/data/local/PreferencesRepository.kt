@@ -14,6 +14,7 @@ import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
 import com.example.model.StreamSourceMode
 import com.example.model.UserPreferences
+import com.example.model.VideoQualityPreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -29,6 +30,7 @@ class PreferencesRepository(private val context: Context) {
         val STREAM_SOURCE = stringPreferencesKey("stream_source_v2")
         val PIPED_INSTANCE_URL = stringPreferencesKey("piped_instance_url")
         val AUDIO_QUALITY = stringPreferencesKey("audio_quality")
+        val VIDEO_QUALITY = stringPreferencesKey("video_quality")
         val AUDIO_FORMAT = stringPreferencesKey("audio_format")
         val PROXY_PIPED_STREAMS = booleanPreferencesKey("proxy_piped_streams")
         val SPONSOR_BLOCK_ENABLED = booleanPreferencesKey("sponsor_block_enabled")
@@ -58,6 +60,9 @@ class PreferencesRepository(private val context: Context) {
             audioQuality = prefs[Keys.AUDIO_QUALITY]?.let {
                 runCatching { AudioQualityPreference.valueOf(it) }.getOrNull()
             } ?: AudioQualityPreference.VERY_HIGH,
+            videoQuality = prefs[Keys.VIDEO_QUALITY]?.let {
+                runCatching { VideoQualityPreference.valueOf(it) }.getOrNull()
+            } ?: VideoQualityPreference.P720,
             audioFormat = prefs[Keys.AUDIO_FORMAT]?.let {
                 runCatching { AudioFormatPreference.valueOf(it) }.getOrNull()
             } ?: AudioFormatPreference.AUTO,
@@ -104,6 +109,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAudioQuality(quality: AudioQualityPreference) {
         context.sonoraDataStore.edit { it[Keys.AUDIO_QUALITY] = quality.name }
+    }
+
+    suspend fun setVideoQuality(quality: VideoQualityPreference) {
+        context.sonoraDataStore.edit { it[Keys.VIDEO_QUALITY] = quality.name }
     }
 
     suspend fun setAudioFormat(format: AudioFormatPreference) {

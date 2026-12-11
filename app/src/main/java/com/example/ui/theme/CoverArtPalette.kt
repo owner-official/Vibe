@@ -78,8 +78,9 @@ fun rememberAnimatedCoverPalette(
         }
         val extracted = withContext(Dispatchers.IO) {
             runCatching {
+                val coilModel = com.example.util.ArtworkUrlHelper.toCoilModel(artworkUrl) ?: artworkUrl
                 val request = ImageRequest.Builder(context)
-                    .data(artworkUrl)
+                    .data(coilModel)
                     .size(96, 96)
                     .allowHardware(false)
                     .build()

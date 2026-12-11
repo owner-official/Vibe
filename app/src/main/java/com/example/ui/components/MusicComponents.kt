@@ -117,8 +117,10 @@ fun ArtworkImage(
     val context = LocalContext.current
     val upgradedUrl = remember(url) { ArtworkUrlHelper.upgrade(url) }
     var activeUrl by remember(upgradedUrl) { mutableStateOf(upgradedUrl) }
+    val coilModel = remember(activeUrl) { ArtworkUrlHelper.toCoilModel(activeUrl) }
+    val isLocalFile = remember(activeUrl) { ArtworkUrlHelper.isLocalUri(activeUrl) }
 
-    if (activeUrl.isNullOrBlank()) {
+    if (coilModel == null) {
         Image(
             painter = painterResource(id = fallbackDrawable),
             contentDescription = contentDescription,
@@ -126,10 +128,10 @@ fun ArtworkImage(
             modifier = modifier.clip(shape)
         )
     } else {
-        val request = remember(activeUrl, context) {
+        val request = remember(coilModel, isLocalFile, context) {
             ImageRequest.Builder(context)
-                .data(activeUrl)
-                .crossfade(220)
+                .data(coilModel)
+                .crossfade(if (isLocalFile) 0 else 220)
                 .allowHardware(true)
                 .build()
         }
@@ -162,6 +164,7 @@ fun SonoraPillChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     minWidth: Dp = 58.dp,
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     selectedContainerColor: Color = MaterialTheme.colorScheme.primary,
     selectedContentColor: Color = MaterialTheme.colorScheme.onPrimary,
     unselectedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
@@ -170,7 +173,7 @@ fun SonoraPillChip(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
+        targetValue = if (isPressed) 0.93f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium
@@ -179,12 +182,12 @@ fun SonoraPillChip(
     )
     val bgColor by animateColorAsState(
         targetValue = if (selected) selectedContainerColor else unselectedContainerColor,
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_bg_color"
     )
     val textColor by animateColorAsState(
         targetValue = if (selected) selectedContentColor else unselectedContentColor,
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_text_color"
     )
     val borderColor by animateColorAsState(
@@ -193,7 +196,7 @@ fun SonoraPillChip(
         } else {
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
         },
-        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_border_color"
     )
 
@@ -213,12 +216,32 @@ fun SonoraPillChip(
                 scaleX = scale
                 scaleY = scale
             }
+            .then(
+                if (selected) {
+                    Modifier.shadow(
+                        elevation = 8.dp,
+                        shape = pillShape,
+                        ambientColor = selectedContainerColor.copy(alpha = 0.45f),
+                        spotColor = selectedContainerColor.copy(alpha = 0.55f)
+                    )
+                } else Modifier
+            )
             .defaultMinSize(minWidth = minWidth, minHeight = 36.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier.padding(horizontal = if (leadingIcon != null) 13.dp else 16.dp, vertical = 8.dp)
         ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = if (selected) textColor else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
@@ -312,24 +335,25 @@ fun TrackListRow(
         label = "track_row_title_color"
     )
 
-    val rowShape = RoundedCornerShape(16.dp)
+    val rowShape = RoundedCornerShape(18.dp)
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.12f),
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f),
                         Color.Transparent
                     )
                 )
             )
             .border(
-                width = 0.85.dp,
+                width = 0.9.dp,
                 brush = Brush.horizontalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.56f),
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                        Color.Transparent
                     )
                 ),
                 shape = rowShape
@@ -345,7 +369,7 @@ fun TrackListRow(
                 scaleX = scale
                 scaleY = scale
             }
-            .padding(vertical = 2.dp)
+            .padding(vertical = 2.5.dp)
             .clip(rowShape)
             .then(rowBgModifier)
             .clickable(
@@ -357,6 +381,23 @@ fun TrackListRow(
             .testTag("track_row_${track.id}"),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isCurrentTrack && rank == null) {
+            Box(
+                modifier = Modifier
+                    .width(3.5.dp)
+                    .height(28.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary,
+                                MaterialTheme.colorScheme.secondary
+                            )
+                        )
+                    )
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         if (rank != null) {
             val rankColor = when (rank) {
                 1 -> Color(0xFFF6C453)
@@ -506,7 +547,7 @@ fun TrackListRow(
             IconButton(
                 onClick = onRemoveClick,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .testTag("track_remove_${track.id}")
             ) {
                 Icon(
@@ -520,7 +561,7 @@ fun TrackListRow(
         IconButton(
             onClick = onMoreClick,
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .testTag("track_more_${track.id}")
         ) {
             Icon(
@@ -638,19 +679,25 @@ fun CompactTrackCard(
                     }
                 } else {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
                         shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
-                            .size(30.dp)
+                            .size(32.dp)
+                            .shadow(
+                                elevation = 8.dp,
+                                shape = CircleShape,
+                                ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            )
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(19.dp)
                             )
                         }
                     }

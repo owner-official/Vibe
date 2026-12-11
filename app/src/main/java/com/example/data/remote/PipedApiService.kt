@@ -31,7 +31,8 @@ data class PipedStreamItemDto(
     val views: Long? = 0L,
     val subscribers: Long? = 0L,
     val videos: Int? = 0,
-    val description: String? = null
+    val description: String? = null,
+    val uploadedDate: String? = null
 )
 
 data class PipedSearchResponseDto(
@@ -44,6 +45,13 @@ data class PipedAudioStreamDto(
     val codec: String? = null,
     val bitrate: Int? = 0,
     val quality: String? = null
+)
+
+data class PipedVideoStreamDto(
+    val url: String? = null,
+    val mimeType: String? = null,
+    val quality: String? = null,
+    val videoOnly: Boolean = false
 )
 
 data class PipedChapterDto(
@@ -61,6 +69,7 @@ data class PipedStreamsResponseDto(
     val hls: String? = null,
     val proxyUrl: String? = null,
     val audioStreams: List<PipedAudioStreamDto>? = emptyList(),
+    val videoStreams: List<PipedVideoStreamDto>? = emptyList(),
     val relatedStreams: List<PipedStreamItemDto>? = emptyList(),
     val chapters: List<PipedChapterDto>? = emptyList()
 )

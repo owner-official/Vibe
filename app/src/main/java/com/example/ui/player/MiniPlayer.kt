@@ -2,7 +2,9 @@ package com.example.ui.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -38,6 +40,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +53,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -87,10 +93,31 @@ fun MiniPlayerBar(
     val rawProgress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val rawBuffered = if (playbackState.durationMs > 0L) {
+        (playbackState.bufferedPositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(rawProgress, 1f)
+    } else 0f
     val animatedProgress by animateFloatAsState(
         targetValue = rawProgress,
         animationSpec = tween(durationMillis = 260, easing = LinearEasing),
         label = "mini_progress"
+    )
+    val animatedBuffered by animateFloatAsState(
+        targetValue = rawBuffered,
+        animationSpec = tween(durationMillis = 320, easing = LinearEasing),
+        label = "mini_buffered"
+    )
+
+    var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
+    var swipeOffsetY by remember(track.id) { mutableFloatStateOf(0f) }
+    val animatedOffsetX by animateFloatAsState(
+        targetValue = swipeOffsetX,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "mini_drag_x"
+    )
+    val animatedOffsetY by animateFloatAsState(
+        targetValue = swipeOffsetY,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "mini_drag_y"
     )
 
     val cardShape = RoundedCornerShape(20.dp)
@@ -102,6 +129,10 @@ fun MiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
+            .graphicsLayer {
+                translationX = animatedOffsetX * 0.32f
+                translationY = animatedOffsetY * 0.28f
+            }
             .shadow(
                 elevation = 18.dp,
                 shape = cardShape,
@@ -110,46 +141,45 @@ fun MiniPlayerBar(
             )
             .clip(cardShape)
             .border(
-                width = 0.75.dp,
+                width = 0.85.dp,
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.18f),
+                        Color.White.copy(alpha = 0.24f),
+                        accentWash.copy(alpha = 0.22f),
                         Color.White.copy(alpha = 0.05f)
                     )
                 ),
                 shape = cardShape
             )
             .pointerInput(track.id) {
-                var dragY = 0f
                 detectVerticalDragGestures(
-                    onDragStart = { dragY = 0f },
-                    onDragCancel = { dragY = 0f },
+                    onDragStart = { swipeOffsetY = 0f },
+                    onDragCancel = { swipeOffsetY = 0f },
                     onDragEnd = {
                         when {
-                            dragY < -44f -> onExpand()
-                            dragY > 76f -> onClose()
+                            swipeOffsetY < -44f -> onExpand()
+                            swipeOffsetY > 76f -> onClose()
                         }
-                        dragY = 0f
+                        swipeOffsetY = 0f
                     },
                     onVerticalDrag = { _, dragAmount ->
-                        dragY += dragAmount
+                        swipeOffsetY = (swipeOffsetY + dragAmount).coerceIn(-96f, 120f)
                     }
                 )
             }
             .pointerInput(track.id) {
-                var dragX = 0f
                 detectHorizontalDragGestures(
-                    onDragStart = { dragX = 0f },
-                    onDragCancel = { dragX = 0f },
+                    onDragStart = { swipeOffsetX = 0f },
+                    onDragCancel = { swipeOffsetX = 0f },
                     onDragEnd = {
                         when {
-                            dragX < -78f -> onSkipNext()
-                            dragX > 78f -> onSkipPrevious()
+                            swipeOffsetX < -78f -> onSkipNext()
+                            swipeOffsetX > 78f -> onSkipPrevious()
                         }
-                        dragX = 0f
+                        swipeOffsetX = 0f
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        dragX += dragAmount
+                        swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-140f, 140f)
                     }
                 )
             }
@@ -309,11 +339,11 @@ fun MiniPlayerBar(
                     }
                 }
 
-                // Hairline Edge-Integrated Progress Line
+                // Hairline Edge-Integrated Progress Line with Buffered Cushion
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.2.dp)
+                        .height(2.4.dp)
                 ) {
                     val h = size.height
                     drawRect(
@@ -321,6 +351,15 @@ fun MiniPlayerBar(
                         topLeft = Offset.Zero,
                         size = size
                     )
+                    val bufferedW = (size.width * animatedBuffered).coerceIn(0f, size.width)
+                    if (bufferedW > 0f) {
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.28f),
+                            topLeft = Offset.Zero,
+                            size = Size(bufferedW, h),
+                            cornerRadius = CornerRadius(h / 2f, h / 2f)
+                        )
+                    }
                     val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
                     if (fillW > 0f) {
                         drawRoundRect(

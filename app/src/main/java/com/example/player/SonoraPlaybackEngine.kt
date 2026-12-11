@@ -1,5 +1,6 @@
 package com.example.player
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.Equalizer
@@ -10,32 +11,43 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.data.remote.NetworkModule
 import java.util.concurrent.atomic.AtomicReference
 import com.example.model.EqualizerPreset
 import com.example.model.PlaybackState
 import com.example.model.RepeatMode
 import com.example.model.ResolvedAudioStream
+import com.example.model.ResolvedVideoStream
 import com.example.model.SponsorSegment
 import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.TrackSource
+import com.example.model.VideoQualityOption
+import com.example.model.VideoQualityPreference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -49,9 +61,32 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
+    private val _appCloseEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val appCloseEvents: SharedFlow<Unit> = _appCloseEvents.asSharedFlow()
+
+    sealed interface EmbeddedVideoCommand {
+        data object Play : EmbeddedVideoCommand
+        data object Pause : EmbeddedVideoCommand
+        data class SeekTo(val positionMs: Long) : EmbeddedVideoCommand
+        data class SetSpeed(val speed: Float) : EmbeddedVideoCommand
+        data class SetQuality(val youtubeQuality: String) : EmbeddedVideoCommand
+    }
+
+    private val _embeddedVideoCommands = MutableSharedFlow<EmbeddedVideoCommand>(extraBufferCapacity = 16)
+    val embeddedVideoCommands: SharedFlow<EmbeddedVideoCommand> = _embeddedVideoCommands.asSharedFlow()
+
+    @Volatile
+    var isClosedByUser: Boolean = false
+        private set
+
+    fun clearClosedState() {
+        isClosedByUser = false
+    }
+
     var onTrackStarted: ((Track) -> Unit)? = null
     var onStreamFallbackNotice: ((String) -> Unit)? = null
     var streamUrlResolver: (suspend (Track, Int) -> ResolvedAudioStream)? = null
+    var videoStreamResolver: (suspend (Track) -> ResolvedVideoStream?)? = null
     var sponsorBlockResolver: (suspend (Track) -> List<SponsorSegment>)? = null
     var lyricsResolver: (suspend (Track) -> TrackLyrics?)? = null
     var relatedTracksResolver: (suspend (Track) -> List<Track>)? = null
@@ -59,59 +94,85 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var equalizer: Equalizer? = null
     private var sleepTimerJob: Job? = null
     private var playJob: Job? = null
+    private var videoSwitchJob: Job? = null
     private var auxJob: Job? = null
     private var radioAppendJob: Job? = null
     private var autoplayNext: Boolean = true
     private var sponsorBlockEnabled: Boolean = true
     private var radioAutoplayEnabled: Boolean = true
+    private var preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.P720
     private var originalQueue: List<Track> = emptyList()
     private val radioAppendedTrackIds = mutableSetOf<String>()
     private var currentAttemptStage: Int = 0
+    private var currentResolvedStream: ResolvedAudioStream? = null
+    private var currentResolvedVideo: ResolvedVideoStream? = null
+    private var currentVideoTrackId: String? = null
+    private var isPlayerLoadedWithVideoSource: Boolean = false
+    private val triedVideoOptionIndices = mutableSetOf<Int>()
+    private var sameStreamRetryCount: Int = 0
     private var bufferingStartedAtMs: Long = 0L
     private var lastStallCheckPositionMs: Long = -1L
+    private var lastStallCheckBufferedMs: Long = -1L
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
-    val exoPlayer: ExoPlayer by lazy {
+    private val baseDataSourceFactory: DefaultDataSource.Factory by lazy {
         val mediaHttpClient = NetworkModule.rawHttpClient.newBuilder()
             .addInterceptor { chain ->
                 val original = chain.request()
                 val headers = activeStreamHeaders.get()
-                if (headers.isEmpty()) {
-                    chain.proceed(original)
-                } else {
-                    val builder = original.newBuilder()
-                    headers.forEach { (k, v) ->
-                        if (v.isNotBlank()) builder.header(k, v)
+                val builder = original.newBuilder()
+                var hasUa = original.header("User-Agent") != null
+                headers.forEach { (k, v) ->
+                    if (v.isNotBlank()) {
+                        builder.header(k, v)
+                        if (k.equals("User-Agent", ignoreCase = true)) {
+                            hasUa = true
+                        }
                     }
-                    chain.proceed(builder.build())
                 }
+                if (!hasUa) {
+                    builder.header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                    )
+                }
+                chain.proceed(builder.build())
             }
             .build()
 
         val okHttpFactory = OkHttpDataSource.Factory(mediaHttpClient)
         val chunkedHttpFactory = YouTubeChunkedDataSource.Factory(okHttpFactory)
-        val dataSourceFactory = DefaultDataSource.Factory(appContext, chunkedHttpFactory)
+        DefaultDataSource.Factory(appContext, chunkedHttpFactory)
+    }
+
+    private val mediaSourceFactory: DefaultMediaSourceFactory by lazy {
+        DefaultMediaSourceFactory(baseDataSourceFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+    }
+
+    val exoPlayer: ExoPlayer by lazy {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // Generous 3-minute forward buffer + 30s back-buffer with ultra-fast 450ms startup
-        // eliminates initial M4A startup delay and mid-song lag/rebuffering
+        // Rolling 1-minute progressive buffer:
+        // Loads ~60 seconds ahead and pauses network fetching; after ~30 seconds of playback
+        // (when buffered audio ahead drops to 30s), smoothly loads the next ~1-minute window.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                25_000,  // minBufferMs
-                180_000, // maxBufferMs (pre-buffers up to 3 full minutes ahead!)
-                450,     // bufferForPlaybackMs (instant M4A/AAC startup once first frames arrive)
-                1_200    // bufferForPlaybackAfterRebufferMs (quick resume)
+                30_000, // minBufferMs (triggers next window when 30s remains buffered)
+                60_000, // maxBufferMs (caps forward buffer at ~1 minute instead of full 3-min song)
+                650,    // bufferForPlaybackMs (instant startup)
+                1_800   // bufferForPlaybackAfterRebufferMs (smooth rebuffer cushion)
             )
-            .setBackBuffer(30_000, true)
+            .setBackBuffer(15_000, false)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         ExoPlayer.Builder(appContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -136,18 +197,24 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     if (bufferingStartedAtMs == 0L) {
                         bufferingStartedAtMs = System.currentTimeMillis()
                         lastStallCheckPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        lastStallCheckBufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                     }
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
                 }
                 Player.STATE_READY -> {
                     bufferingStartedAtMs = 0L
                     lastStallCheckPositionMs = -1L
+                    lastStallCheckBufferedMs = -1L
                     val currentTrack = _state.value.currentTrack
                     val expectedDurMs = (currentTrack?.durationSeconds ?: 0) * 1000L
                     val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
 
-                    // Guard against truncated ~1:31 streams when the full song is significantly longer
+                    // Guard against truncated ~1:31 audio streams when the full song is significantly longer
+                    val activeMediaId = exoPlayer.currentMediaItem?.mediaId
                     if (currentTrack != null &&
+                        activeMediaId == currentTrack.id &&
+                        !_state.value.isVideoMode &&
+                        !currentTrack.isLocal &&
                         currentTrack.source != TrackSource.LOCAL &&
                         expectedDurMs >= 130_000L &&
                         playerDur in 1_000L..105_000L &&
@@ -173,6 +240,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         it.copy(
                             isBuffering = false,
                             durationMs = dur,
+                            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                             errorMessage = null
                         )
                     }
@@ -182,20 +250,27 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     bufferingStartedAtMs = 0L
                     val cur = _state.value
                     val activeTrack = cur.currentTrack
-                    val expectedDurMs = (activeTrack?.durationSeconds ?: 0) * 1000L
+                    val activeMediaId = exoPlayer.currentMediaItem?.mediaId
+                    if (activeTrack == null || (activeMediaId != null && activeMediaId != activeTrack.id)) {
+                        return
+                    }
+                    val actualDurMs = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
+                        ?: cur.durationMs.takeIf { it > 0L }
+                        ?: (activeTrack.durationSeconds * 1000L)
                     val endedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
 
-                    // Guard against premature mid-song EOF cutoff before the song genuinely finishes
-                    if (activeTrack != null &&
+                    // Guard against genuine premature mid-song EOF (audio-only mode)
+                    if (!cur.isVideoMode &&
+                        !activeTrack.isLocal &&
                         activeTrack.source != TrackSource.LOCAL &&
-                        expectedDurMs >= 90_000L &&
-                        endedPosMs in 10_000L..(expectedDurMs - 15_000L) &&
+                        actualDurMs >= 90_000L &&
+                        endedPosMs in 10_000L..(actualDurMs - 18_000L) &&
                         currentAttemptStage < MAX_RECOVERY_STAGE &&
                         cur.currentIndex in cur.queue.indices
                     ) {
                         val nextStage = currentAttemptStage + 1
                         currentAttemptStage = nextStage
-                        Log.w("SonoraPlayer", "Premature EOF at ${endedPosMs / 1000}s for '${activeTrack.title}' (expected ${expectedDurMs / 1000}s); recovering via stage $nextStage")
+                        Log.w("SonoraPlayer", "Premature EOF at ${endedPosMs / 1000}s for '${activeTrack.title}' (actual ${actualDurMs / 1000}s); recovering via stage $nextStage")
                         loadAndPlayIndex(
                             index = cur.currentIndex,
                             attemptStage = nextStage,
@@ -215,7 +290,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             exoPlayer.play()
                         }
                         cur.repeatMode == RepeatMode.ALL -> {
-                            // Strictly loop the active playlist/queue without fetching external tracks
                             skipNext(fromAutoAdvance = true)
                         }
                         autoplayNext -> {
@@ -234,26 +308,146 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             attachEqualizer(audioSessionId)
         }
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                val pixelRatio = if (videoSize.pixelWidthHeightRatio > 0f) {
+                    videoSize.pixelWidthHeightRatio
+                } else {
+                    1f
+                }
+                val ratio = (videoSize.width.toFloat() * pixelRatio) / videoSize.height.toFloat()
+                if (ratio.isFinite() && ratio > 0.25f) {
+                    _state.update {
+                        it.copy(videoAspectRatio = ratio.coerceIn(0.50f, 2.35f))
+                    }
+                }
+            }
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             bufferingStartedAtMs = 0L
-            Log.w("SonoraPlayer", "Playback error (stage $currentAttemptStage): ${error.errorCodeName} - ${error.message}", error)
+            Log.w("SonoraPlayer", "Playback error (stage $currentAttemptStage, video=${_state.value.isVideoMode}): ${error.errorCodeName} - ${error.message}", error)
             val current = _state.value.currentTrack
             val activeIdx = _state.value.currentIndex
+            val activeMediaId = exoPlayer.currentMediaItem?.mediaId
             if (current != null &&
+                activeMediaId != null &&
+                activeMediaId != current.id
+            ) {
+                // Ignore stale ExoPlayer error from a previously replaced track
+                return
+            }
+            if (current != null &&
+                !current.isLocal &&
                 current.source != TrackSource.LOCAL &&
-                currentAttemptStage < MAX_RECOVERY_STAGE &&
                 activeIdx in _state.value.queue.indices
             ) {
                 val savedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val nextStage = currentAttemptStage + 1
-                currentAttemptStage = nextStage
-                Log.i("SonoraPlayer", "Recovering '${current.title}' via stage $nextStage at ${savedPosMs}ms")
-                loadAndPlayIndex(
-                    index = activeIdx,
-                    attemptStage = nextStage,
-                    resumePositionMs = savedPosMs
-                )
-                return
+
+                // If currently in Video mode, try alternate quality options first, then cleanly fall back to Audio mode!
+                if (_state.value.isVideoMode) {
+                    val resolvedVideo = currentResolvedVideo
+                    if (resolvedVideo != null && currentVideoTrackId == current.id) {
+                        val nextOptionIdx = resolvedVideo.options.indices.firstOrNull { idx ->
+                            idx !in triedVideoOptionIndices
+                        }
+                        if (nextOptionIdx != null) {
+                            triedVideoOptionIndices.add(nextOptionIdx)
+                            Log.i("SonoraPlayer", "Video option failed; trying quality index $nextOptionIdx for '${current.title}'")
+                            _state.update {
+                                it.copy(
+                                    selectedVideoQualityIndex = nextOptionIdx,
+                                    isBuffering = true,
+                                    videoErrorMessage = null,
+                                    errorMessage = null
+                                )
+                            }
+                            prepareVideoOption(
+                                track = current,
+                                resolved = resolvedVideo,
+                                optionIndex = nextOptionIdx,
+                                resumePositionMs = savedPosMs,
+                                autoPlay = true
+                            )
+                            return
+                        }
+                    }
+
+                    // All native ExoPlayer video options failed — seamlessly promote to Official Embedded YouTube Player!
+                    val fallbackVid = resolvedVideo?.videoId?.takeIf { it.length == 11 }
+                    if (fallbackVid != null) {
+                        Log.i("SonoraPlayer", "Native video CDN failed for '${current.title}'; switching seamlessly to Embedded YouTube Player")
+                        val embedded = com.example.data.remote.YouTubeVideoClient.buildEmbeddedFallbackStream(
+                            videoId = fallbackVid,
+                            durationMs = resolvedVideo.durationMs.takeIf { it > 0L } ?: _state.value.durationMs,
+                            aspectRatio = resolvedVideo.aspectRatio,
+                            videoQuality = preferredVideoQuality
+                        )
+                        currentResolvedVideo = embedded
+                        currentVideoTrackId = current.id
+                        prepareVideoOption(
+                            track = current,
+                            resolved = embedded,
+                            optionIndex = 0,
+                            resumePositionMs = savedPosMs,
+                            autoPlay = true
+                        )
+                        return
+                    }
+
+                    // No valid YouTube videoId — switch smoothly to Audio mode instead of stopping playback!
+                    Log.w("SonoraPlayer", "All video streams failed for '${current.title}'; falling back to audio mode")
+                    isPlayerLoadedWithVideoSource = false
+                    _state.update {
+                        it.copy(
+                            isVideoMode = false,
+                            isVideoLoading = false,
+                            isEmbeddedVideoActive = false,
+                            embeddedVideoId = null,
+                            videoErrorMessage = "Video stream unavailable — switched to audio",
+                            errorMessage = null
+                        )
+                    }
+                    onStreamFallbackNotice?.invoke("Video stream unavailable — playing audio")
+                    loadAndPlayIndex(
+                        index = activeIdx,
+                        attemptStage = 0,
+                        resumePositionMs = savedPosMs
+                    )
+                    return
+                }
+
+                // First try seamlessly resuming the SAME stream URL at savedPosMs on a mid-song drop
+                // before ever switching audio sources!
+                val activeStream = currentResolvedStream
+                if (savedPosMs > 3_000L && sameStreamRetryCount < 1 && activeStream != null) {
+                    sameStreamRetryCount += 1
+                    Log.i("SonoraPlayer", "Retrying same stream for '${current.title}' at ${savedPosMs}ms before switching sources")
+                    playJob?.cancel()
+                    playJob = scope.launch {
+                        delay(350L)
+                        if (isClosedByUser || _state.value.currentTrack?.id != current.id) return@launch
+                        activeStreamHeaders.set(activeStream.requestHeaders)
+                        val mediaItem = buildMediaItem(current, activeStream)
+                        exoPlayer.setMediaItem(mediaItem)
+                        exoPlayer.seekTo(savedPosMs)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                    }
+                    return
+                }
+
+                if (currentAttemptStage < MAX_RECOVERY_STAGE) {
+                    val nextStage = currentAttemptStage + 1
+                    currentAttemptStage = nextStage
+                    Log.i("SonoraPlayer", "Recovering '${current.title}' via stage $nextStage at ${savedPosMs}ms")
+                    loadAndPlayIndex(
+                        index = activeIdx,
+                        attemptStage = nextStage,
+                        resumePositionMs = savedPosMs
+                    )
+                    return
+                }
             }
             _state.update {
                 it.copy(
@@ -274,20 +468,32 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             while (isActive) {
                 val curState = _state.value
                 val track = curState.currentTrack
+                if (curState.isEmbeddedVideoActive) {
+                    delay(400L)
+                    continue
+                }
                 if (track != null && (exoPlayer.isPlaying || curState.isBuffering)) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val bufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(pos)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
-                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                    _state.update {
+                        it.copy(
+                            positionMs = pos,
+                            bufferedPositionMs = bufferedPos,
+                            durationMs = dur
+                        )
+                    }
 
-                    // Fast Startup & Mid-Song Buffering Stall Watchdog:
-                    // - On initial startup (pos <= 1500ms), if a stream hasn't started playing within 3.2s,
-                    //   immediately switch to the next recovery stage instead of waiting 9-10s!
-                    // - Mid-song (pos > 1500ms), recover if stuck buffering > 5.5s.
+                    // Smart Buffer-Aware Stall Watchdog:
+                    // NEVER kills a stream mid-song while bytes are actively downloading (`bufferedPos` advancing)!
+                    // Only recovers when completely frozen with zero buffered progress past generous thresholds.
                     if (exoPlayer.playbackState == Player.STATE_BUFFERING &&
                         exoPlayer.playWhenReady &&
+                        !track.isLocal &&
                         track.source != TrackSource.LOCAL &&
-                        playJob?.isActive != true
+                        playJob?.isActive != true &&
+                        videoSwitchJob?.isActive != true
                     ) {
                         val now = System.currentTimeMillis()
                         val stallThresholdMs = if (pos <= 1_500L) {
@@ -295,25 +501,68 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         } else {
                             BUFFERING_STALL_TIMEOUT_MS
                         }
-                        if (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs) {
+                        val isActivelyDownloading = lastStallCheckBufferedMs >= 0L &&
+                            bufferedPos > lastStallCheckBufferedMs + 500L
+                        if (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs || isActivelyDownloading) {
                             bufferingStartedAtMs = now
                             lastStallCheckPositionMs = pos
+                            lastStallCheckBufferedMs = bufferedPos
                         } else if (now - bufferingStartedAtMs >= stallThresholdMs &&
-                            currentAttemptStage < MAX_RECOVERY_STAGE &&
                             curState.currentIndex in curState.queue.indices
                         ) {
-                            val nextStage = currentAttemptStage + 1
-                            currentAttemptStage = nextStage
                             bufferingStartedAtMs = 0L
-                            Log.w("SonoraPlayer", "Buffering stall (>${stallThresholdMs}ms) at ${pos / 1000}s for '${track.title}'; switching to stage $nextStage")
-                            loadAndPlayIndex(
-                                index = curState.currentIndex,
-                                attemptStage = nextStage,
-                                resumePositionMs = pos
-                            )
+                            lastStallCheckBufferedMs = -1L
+
+                            // In Video mode, NEVER kick the user back to Audio mode on a stall!
+                            // Step to the next untried quality option or Embedded YouTube fallback instead.
+                            if (curState.isVideoMode) {
+                                val resolvedVideo = currentResolvedVideo
+                                if (resolvedVideo != null && currentVideoTrackId == track.id) {
+                                    val nextOptIdx = resolvedVideo.options.indices.firstOrNull { it !in triedVideoOptionIndices }
+                                    if (nextOptIdx != null) {
+                                        triedVideoOptionIndices.add(nextOptIdx)
+                                        Log.w("SonoraPlayer", "Video stall at ${pos / 1000}s; switching to option $nextOptIdx for '${track.title}'")
+                                        _state.update { it.copy(selectedVideoQualityIndex = nextOptIdx, isBuffering = true) }
+                                        prepareVideoOption(
+                                            track = track,
+                                            resolved = resolvedVideo,
+                                            optionIndex = nextOptIdx,
+                                            resumePositionMs = pos,
+                                            autoPlay = true
+                                        )
+                                    } else if (resolvedVideo.videoId.length == 11 && !resolvedVideo.isEmbeddedFallback) {
+                                        Log.w("SonoraPlayer", "Native video stalled across all options; promoting '${track.title}' to Embedded Player")
+                                        val embedded = com.example.data.remote.YouTubeVideoClient.buildEmbeddedFallbackStream(
+                                            videoId = resolvedVideo.videoId,
+                                            durationMs = resolvedVideo.durationMs.takeIf { it > 0L } ?: curState.durationMs,
+                                            aspectRatio = resolvedVideo.aspectRatio,
+                                            videoQuality = preferredVideoQuality
+                                        )
+                                        currentResolvedVideo = embedded
+                                        currentVideoTrackId = track.id
+                                        prepareVideoOption(
+                                            track = track,
+                                            resolved = embedded,
+                                            optionIndex = 0,
+                                            resumePositionMs = pos,
+                                            autoPlay = true
+                                        )
+                                    }
+                                }
+                            } else if (currentAttemptStage < MAX_RECOVERY_STAGE) {
+                                val nextStage = currentAttemptStage + 1
+                                currentAttemptStage = nextStage
+                                Log.w("SonoraPlayer", "True stall (>${stallThresholdMs}ms with 0 buffer progress) at ${pos / 1000}s for '${track.title}'; recovering via stage $nextStage")
+                                loadAndPlayIndex(
+                                    index = curState.currentIndex,
+                                    attemptStage = nextStage,
+                                    resumePositionMs = pos
+                                )
+                            }
                         }
                     } else {
                         bufferingStartedAtMs = 0L
+                        lastStallCheckBufferedMs = -1L
                     }
 
                     // LibreTube SponsorBlock live auto-skip
@@ -351,13 +600,64 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         radioAutoplayEnabled = enabled
     }
 
+    /**
+     * Applies the user's Settings -> Video Stream Quality preference to both Media3 ExoPlayer
+     * track selection constraints (for LibreTube DASH/HLS ABR) AND the active video option!
+     */
+    fun setVideoQualityPreference(quality: VideoQualityPreference) {
+        val changed = preferredVideoQuality != quality
+        preferredVideoQuality = quality
+        _state.update { it.copy(preferredVideoQuality = quality) }
+
+        applyVideoQualityTrackConstraints(quality, videoDisabled = !_state.value.isVideoMode)
+
+        if (!changed) return
+        val cur = _state.value
+        if (!cur.isVideoMode) return
+
+        if (cur.isEmbeddedVideoActive) {
+            _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SetQuality(quality.youtubeEmbedQuality))
+            return
+        }
+
+        val resolved = currentResolvedVideo ?: return
+        val track = cur.currentTrack ?: return
+        if (currentVideoTrackId != track.id || resolved.options.isEmpty()) return
+
+        val desiredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(resolved.options, quality)
+        if (desiredIdx != cur.selectedVideoQualityIndex) {
+            selectVideoQuality(desiredIdx)
+        }
+    }
+
+    private fun applyVideoQualityTrackConstraints(
+        quality: VideoQualityPreference,
+        videoDisabled: Boolean
+    ) {
+        runCatching {
+            val builder = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, videoDisabled)
+            if (quality == VideoQualityPreference.AUTO) {
+                builder.clearVideoSizeConstraints()
+            } else {
+                // Allow both 16:9 landscape and 9:16 portrait videos up to the selected resolution tier
+                val maxLongSide = (quality.maxHeight * 16) / 9 + 64
+                builder.setMaxVideoSize(maxLongSide, quality.maxHeight)
+            }
+            exoPlayer.trackSelectionParameters = builder.build()
+        }
+    }
+
     fun playQueue(
         tracks: List<Track>,
         startIndex: Int = 0,
         sourceLabel: String = "Queue",
-        shuffle: Boolean = false
+        shuffle: Boolean = false,
+        startInVideoMode: Boolean = false
     ) {
         if (tracks.isEmpty()) return
+        isClosedByUser = false
+        videoSwitchJob?.cancel()
         radioAppendJob?.cancel()
         radioAppendedTrackIds.clear()
         originalQueue = tracks
@@ -376,10 +676,388 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 currentIndex = activeIndex,
                 shuffleEnabled = shuffle,
                 playbackSourceLabel = sourceLabel,
+                isVideoMode = startInVideoMode && !queueToUse[activeIndex].isLocal,
+                isVideoLoading = startInVideoMode && !queueToUse[activeIndex].isLocal,
+                videoQualityOptions = emptyList(),
+                selectedVideoQualityIndex = 0,
+                videoErrorMessage = null,
                 errorMessage = null
             )
         }
         loadAndPlayIndex(activeIndex)
+    }
+
+    fun playVideoQueue(
+        tracks: List<Track>,
+        startIndex: Int = 0,
+        sourceLabel: String = "Videos"
+    ) {
+        playQueue(
+            tracks = tracks,
+            startIndex = startIndex,
+            sourceLabel = sourceLabel,
+            shuffle = false,
+            startInVideoMode = true
+        )
+    }
+
+    /**
+     * Switches the currently playing song seamlessly between Song (audio-only) and Video mode
+     * inside the main player frame while preserving exact playback position.
+     */
+    fun setVideoMode(enabled: Boolean) {
+        val cur = _state.value
+        val track = cur.currentTrack ?: return
+        if (track.isLocal) {
+            if (enabled) onStreamFallbackNotice?.invoke("Video mode is unavailable for local audio files")
+            return
+        }
+        if (cur.isVideoMode == enabled && (!enabled || ((isPlayerLoadedWithVideoSource || cur.isEmbeddedVideoActive) && !cur.isVideoLoading))) {
+            return
+        }
+
+        videoSwitchJob?.cancel()
+        val wasEmbedded = cur.isEmbeddedVideoActive
+        val resumePos = if (wasEmbedded) cur.positionMs else exoPlayer.currentPosition.coerceAtLeast(cur.positionMs)
+        val shouldPlay = if (wasEmbedded) cur.isPlaying else (exoPlayer.playWhenReady || cur.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING)
+
+        if (!enabled) {
+            _state.update {
+                it.copy(
+                    isVideoMode = false,
+                    isVideoLoading = false,
+                    isEmbeddedVideoActive = false,
+                    embeddedVideoId = null,
+                    videoErrorMessage = null
+                )
+            }
+            // Disable video track decoding immediately so audio keeps playing at the exact millisecond with zero stutter!
+            runCatching {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+            }
+            if (wasEmbedded || exoPlayer.playbackState == Player.STATE_IDLE || cur.errorMessage != null) {
+                loadAndPlayIndex(
+                    index = cur.currentIndex.coerceAtLeast(0),
+                    attemptStage = 0,
+                    resumePositionMs = resumePos
+                )
+            }
+            return
+        }
+
+        // Switching TO Video mode
+        val cachedVideo = currentResolvedVideo
+        if (cachedVideo != null && currentVideoTrackId == track.id && cachedVideo.options.isNotEmpty()) {
+            val safeIdx = cur.selectedVideoQualityIndex.coerceIn(0, cachedVideo.options.lastIndex)
+            if (cachedVideo.isEmbeddedFallback) {
+                prepareVideoOption(
+                    track = track,
+                    resolved = cachedVideo,
+                    optionIndex = 0,
+                    resumePositionMs = resumePos,
+                    autoPlay = shouldPlay
+                )
+                return
+            }
+            _state.update {
+                it.copy(
+                    isVideoMode = true,
+                    isVideoLoading = false,
+                    isEmbeddedVideoActive = false,
+                    embeddedVideoId = null,
+                    videoAspectRatio = cachedVideo.aspectRatio,
+                    videoQualityOptions = cachedVideo.options,
+                    videoErrorMessage = null
+                )
+            }
+            runCatching {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                    .build()
+            }
+            if (!isPlayerLoadedWithVideoSource) {
+                triedVideoOptionIndices.clear()
+                triedVideoOptionIndices.add(safeIdx)
+                prepareVideoOption(
+                    track = track,
+                    resolved = cachedVideo,
+                    optionIndex = safeIdx,
+                    resumePositionMs = resumePos,
+                    autoPlay = shouldPlay
+                )
+            }
+            return
+        }
+
+        _state.update {
+            it.copy(
+                isVideoMode = true,
+                isVideoLoading = true,
+                isEmbeddedVideoActive = false,
+                embeddedVideoId = null,
+                videoErrorMessage = null
+            )
+        }
+
+        videoSwitchJob = scope.launch {
+            val resolved = runCatching { videoStreamResolver?.invoke(track) }.getOrNull()
+            if (isClosedByUser || _state.value.currentTrack?.id != track.id || !_state.value.isVideoMode) {
+                return@launch
+            }
+            if (resolved == null || resolved.options.isEmpty()) {
+                _state.update {
+                    it.copy(
+                        isVideoMode = false,
+                        isVideoLoading = false,
+                        isEmbeddedVideoActive = false,
+                        embeddedVideoId = null,
+                        videoErrorMessage = "No video available for this track"
+                    )
+                }
+                onStreamFallbackNotice?.invoke("Video unavailable for this song — continuing audio")
+                return@launch
+            }
+
+            currentResolvedVideo = resolved
+            currentVideoTrackId = track.id
+            val startOpt = resolved.defaultOptionIndex.coerceIn(0, resolved.options.lastIndex)
+            triedVideoOptionIndices.clear()
+            triedVideoOptionIndices.add(startOpt)
+
+            val livePos = exoPlayer.currentPosition.coerceAtLeast(resumePos)
+            val livePlay = exoPlayer.playWhenReady || _state.value.isPlaying || shouldPlay
+
+            _state.update {
+                it.copy(
+                    isVideoMode = true,
+                    isVideoLoading = false,
+                    videoAspectRatio = resolved.aspectRatio,
+                    videoQualityOptions = resolved.options,
+                    selectedVideoQualityIndex = startOpt,
+                    videoErrorMessage = null,
+                    errorMessage = null
+                )
+            }
+            prepareVideoOption(
+                track = track,
+                resolved = resolved,
+                optionIndex = startOpt,
+                resumePositionMs = livePos,
+                autoPlay = livePlay
+            )
+        }
+    }
+
+    fun selectVideoQuality(optionIndex: Int) {
+        val cur = _state.value
+        val track = cur.currentTrack ?: return
+        val resolved = currentResolvedVideo ?: return
+        if (resolved.isEmbeddedFallback) return
+        if (optionIndex !in resolved.options.indices) return
+        if (optionIndex == cur.selectedVideoQualityIndex && isPlayerLoadedWithVideoSource) return
+
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(cur.positionMs)
+        val shouldPlay = exoPlayer.playWhenReady || cur.isPlaying
+        triedVideoOptionIndices.add(optionIndex)
+        _state.update {
+            it.copy(
+                selectedVideoQualityIndex = optionIndex,
+                isBuffering = true,
+                videoErrorMessage = null
+            )
+        }
+        prepareVideoOption(
+            track = track,
+            resolved = resolved,
+            optionIndex = optionIndex,
+            resumePositionMs = resumePos,
+            autoPlay = shouldPlay
+        )
+    }
+
+    /**
+     * Called by the Official Embedded YouTube WebView Engine to keep playback state,
+     * scrubber progress, aspect ratio, and auto-advance 100% synchronized.
+     */
+    fun onEmbeddedVideoProgress(
+        videoId: String,
+        positionMs: Long,
+        durationMs: Long,
+        isPlaying: Boolean,
+        isBuffering: Boolean
+    ) {
+        val cur = _state.value
+        if (!cur.isEmbeddedVideoActive || cur.embeddedVideoId != videoId) return
+        val bestDur = when {
+            durationMs > 1_000L -> durationMs
+            cur.durationMs > 0L -> cur.durationMs
+            else -> (cur.currentTrack?.durationSeconds ?: 0) * 1000L
+        }
+        _state.update {
+            it.copy(
+                positionMs = positionMs.coerceAtLeast(0L),
+                bufferedPositionMs = positionMs.coerceAtLeast(0L),
+                durationMs = bestDur,
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                isVideoLoading = false,
+                errorMessage = null,
+                videoErrorMessage = null
+            )
+        }
+    }
+
+    fun onEmbeddedVideoAspectRatio(videoId: String, ratio: Float) {
+        val cur = _state.value
+        if (!cur.isEmbeddedVideoActive || cur.embeddedVideoId != videoId) return
+        if (ratio.isFinite() && ratio > 0.25f) {
+            _state.update { it.copy(videoAspectRatio = ratio.coerceIn(0.50f, 2.35f)) }
+        }
+    }
+
+    fun onEmbeddedVideoEnded(videoId: String) {
+        val cur = _state.value
+        if (!cur.isEmbeddedVideoActive || cur.embeddedVideoId != videoId) return
+        _state.update { it.copy(isPlaying = false, isBuffering = false) }
+        when {
+            cur.sleepTimerEndOfTrack -> {
+                cancelSleepTimer()
+                _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Pause)
+            }
+            cur.repeatMode == RepeatMode.ONE -> {
+                _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SeekTo(0L))
+                _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Play)
+            }
+            cur.repeatMode == RepeatMode.ALL -> {
+                skipNext(fromAutoAdvance = true)
+            }
+            autoplayNext -> {
+                skipNext(fromAutoAdvance = true)
+            }
+        }
+    }
+
+    private fun prepareVideoOption(
+        track: Track,
+        resolved: ResolvedVideoStream,
+        optionIndex: Int,
+        resumePositionMs: Long,
+        autoPlay: Boolean
+    ) {
+        if (resolved.isEmbeddedFallback) {
+            // Stop ExoPlayer audio cleanly so the Embedded YouTube WebView owns both video & audio with zero echo!
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
+            bufferingStartedAtMs = 0L
+            lastStallCheckPositionMs = -1L
+            lastStallCheckBufferedMs = -1L
+            isPlayerLoadedWithVideoSource = false
+            _state.update { cur ->
+                val bestDur = when {
+                    resolved.durationMs > 0L -> resolved.durationMs
+                    cur.durationMs > 0L -> cur.durationMs
+                    else -> track.durationSeconds * 1000L
+                }
+                cur.copy(
+                    isVideoMode = true,
+                    isVideoLoading = false,
+                    isEmbeddedVideoActive = true,
+                    embeddedVideoId = resolved.videoId,
+                    videoAspectRatio = resolved.aspectRatio.coerceIn(0.50f, 2.35f),
+                    videoQualityOptions = resolved.options,
+                    selectedVideoQualityIndex = 0,
+                    positionMs = resumePositionMs.coerceAtLeast(0L),
+                    durationMs = bestDur,
+                    isPlaying = autoPlay,
+                    isBuffering = true,
+                    audioCodecBadge = "YouTube HD",
+                    videoErrorMessage = null,
+                    errorMessage = null
+                )
+            }
+            return
+        }
+
+        val option = resolved.options.getOrNull(optionIndex) ?: return
+        ensureMediaSessionConnected()
+
+        exoPlayer.stop()
+        bufferingStartedAtMs = 0L
+        lastStallCheckPositionMs = -1L
+        lastStallCheckBufferedMs = -1L
+        isPlayerLoadedWithVideoSource = true
+        activeStreamHeaders.set(resolved.requestHeaders)
+
+        applyVideoQualityTrackConstraints(preferredVideoQuality, videoDisabled = false)
+
+        val metadata = buildMediaMetadata(track)
+        val dashXml = option.dashManifestXml
+        val dashManifest = if (option.isDash && !dashXml.isNullOrBlank()) {
+            LibreTubeDashHelper.parseDashManifest(dashXml)
+        } else {
+            null
+        }
+
+        if (dashManifest != null) {
+            // LibreTube-style native MPEG-DASH MediaSource with in-memory synthesized MPD!
+            val dashSource = DashMediaSource.Factory(baseDataSourceFactory)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+                .createMediaSource(dashManifest)
+            exoPlayer.setMediaSource(dashSource)
+        } else {
+            val videoItemBuilder = MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(Uri.parse(option.videoUrl))
+                .setMediaMetadata(metadata)
+            if (option.isHls) {
+                videoItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            val videoItem = videoItemBuilder.build()
+
+            if (!option.audioUrl.isNullOrBlank()) {
+                val videoSource = mediaSourceFactory.createMediaSource(videoItem)
+                val audioSource = mediaSourceFactory.createMediaSource(
+                    MediaItem.Builder().setUri(Uri.parse(option.audioUrl)).build()
+                )
+                exoPlayer.setMediaSource(MergingMediaSource(true, videoSource, audioSource))
+            } else {
+                exoPlayer.setMediaItem(videoItem)
+            }
+        }
+
+        if (resumePositionMs > 1_000L) {
+            exoPlayer.seekTo(resumePositionMs)
+        }
+        exoPlayer.playbackParameters = PlaybackParameters(
+            _state.value.playbackSpeed,
+            _state.value.playbackPitch
+        )
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = autoPlay
+
+        _state.update { cur ->
+            val bestDur = when {
+                resolved.durationMs > 0L -> resolved.durationMs
+                cur.durationMs > 0L -> cur.durationMs
+                else -> track.durationSeconds * 1000L
+            }
+            cur.copy(
+                durationMs = bestDur,
+                audioCodecBadge = option.label,
+                isVideoLoading = false,
+                isEmbeddedVideoActive = false,
+                embeddedVideoId = null,
+                videoAspectRatio = resolved.aspectRatio.coerceIn(0.42f, 2.50f),
+                errorMessage = null
+            )
+        }
     }
 
     fun playSingleTrack(track: Track, sourceLabel: String = "Now Playing") {
@@ -466,6 +1144,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     fun togglePlayPause() {
         val cur = _state.value
         if (cur.currentTrack == null) return
+        if (cur.isEmbeddedVideoActive) {
+            if (cur.isPlaying) {
+                _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Pause)
+                _state.update { it.copy(isPlaying = false) }
+            } else {
+                _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Play)
+                _state.update { it.copy(isPlaying = true) }
+            }
+            return
+        }
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()
         } else {
@@ -477,6 +1165,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
                 exoPlayer.play()
             }
+        }
+    }
+
+    fun pause() {
+        if (_state.value.isEmbeddedVideoActive) {
+            _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Pause)
+            _state.update { it.copy(isPlaying = false) }
+            return
+        }
+        if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
+            exoPlayer.pause()
         }
     }
 
@@ -494,8 +1193,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 loadAndPlayIndex(0)
             }
             else -> {
-                exoPlayer.pause()
-                exoPlayer.seekTo(0L)
+                if (cur.isEmbeddedVideoActive) {
+                    _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.Pause)
+                    _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SeekTo(0L))
+                } else {
+                    exoPlayer.pause()
+                    exoPlayer.seekTo(0L)
+                }
                 _state.update { it.copy(isPlaying = false, positionMs = 0L) }
             }
         }
@@ -504,9 +1208,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     fun skipPrevious() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        if (exoPlayer.currentPosition > 3_500L) {
-            exoPlayer.seekTo(0L)
-            _state.update { it.copy(positionMs = 0L) }
+        val activePos = if (cur.isEmbeddedVideoActive) cur.positionMs else exoPlayer.currentPosition
+        if (activePos > 3_500L) {
+            seekTo(0L)
             return
         }
         val prevIndex = if (cur.currentIndex > 0) cur.currentIndex - 1 else cur.queue.lastIndex
@@ -515,16 +1219,23 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     fun seekTo(positionMs: Long) {
-        val dur = _state.value.durationMs
+        val cur = _state.value
+        val dur = cur.durationMs
         val maxSeek = if (dur > 4_000L) (dur - 1_200L).coerceAtLeast(0L) else dur.coerceAtLeast(0L)
         val clamped = if (maxSeek > 0L) positionMs.coerceIn(0L, maxSeek) else positionMs.coerceAtLeast(0L)
         bufferingStartedAtMs = 0L
-        exoPlayer.seekTo(clamped)
+        if (cur.isEmbeddedVideoActive) {
+            _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SeekTo(clamped))
+        } else {
+            exoPlayer.seekTo(clamped)
+        }
         _state.update { it.copy(positionMs = clamped) }
     }
 
     fun seekRelative(deltaMs: Long) {
-        val target = (exoPlayer.currentPosition + deltaMs).coerceIn(0L, _state.value.durationMs.coerceAtLeast(0L))
+        val cur = _state.value
+        val basePos = if (cur.isEmbeddedVideoActive) cur.positionMs else exoPlayer.currentPosition
+        val target = (basePos + deltaMs).coerceIn(0L, cur.durationMs.coerceAtLeast(0L))
         seekTo(target)
     }
 
@@ -588,6 +1299,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val s = speed.coerceIn(0.5f, 2.0f)
         val p = pitch.coerceIn(0.5f, 2.0f)
         exoPlayer.playbackParameters = PlaybackParameters(s, p)
+        if (_state.value.isEmbeddedVideoActive) {
+            _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SetSpeed(s))
+        }
         _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
     }
 
@@ -617,7 +1331,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 _state.update { it.copy(sleepTimerRemainingMs = remaining) }
             }
             if (isActive) {
-                exoPlayer.pause()
+                pause()
                 _state.update { it.copy(sleepTimerRemainingMs = 0L, isPlaying = false) }
             }
         }
@@ -634,18 +1348,73 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         _state.update { it.copy(sleepTimerRemainingMs = 0L, sleepTimerEndOfTrack = false) }
     }
 
-    fun stopAndClear() {
+    fun stopAndClear(stopService: Boolean = true) {
         playJob?.cancel()
+        playJob = null
+        videoSwitchJob?.cancel()
+        videoSwitchJob = null
+        auxJob?.cancel()
+        auxJob = null
+        radioAppendJob?.cancel()
+        radioAppendJob = null
         cancelSleepTimer()
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        bufferingStartedAtMs = 0L
+        lastStallCheckPositionMs = -1L
+        lastStallCheckBufferedMs = -1L
+        currentResolvedStream = null
+        currentResolvedVideo = null
+        currentVideoTrackId = null
+        isPlayerLoadedWithVideoSource = false
+        triedVideoOptionIndices.clear()
+        sameStreamRetryCount = 0
+        activeStreamHeaders.set(emptyMap())
+        runCatching {
+            exoPlayer.playWhenReady = false
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
         _state.update {
             PlaybackState(
                 playbackSpeed = it.playbackSpeed,
                 playbackPitch = it.playbackPitch,
                 eqPreset = it.eqPreset,
-                eqBands = it.eqBands
+                eqBands = it.eqBands,
+                preferredVideoQuality = it.preferredVideoQuality
             )
+        }
+        releaseMediaController()
+        if (stopService) {
+            stopPlaybackServiceAndNotification()
+        }
+    }
+
+    /**
+     * Permanently stops playback, tears down the foreground MediaSessionService + notification,
+     * and notifies MainActivity to close the app so the notification cannot return.
+     */
+    fun shutdownAndCloseApp() {
+        isClosedByUser = true
+        stopAndClear(stopService = true)
+        _appCloseEvents.tryEmit(Unit)
+    }
+
+    private fun releaseMediaController() {
+        val existing = controllerFuture
+        controllerFuture = null
+        if (existing != null) {
+            runCatching {
+                androidx.media3.session.MediaController.releaseFuture(existing)
+            }
+        }
+    }
+
+    private fun stopPlaybackServiceAndNotification() {
+        runCatching {
+            appContext.stopService(Intent(appContext, SonoraPlaybackService::class.java))
+        }
+        runCatching {
+            val nm = appContext.getSystemService(NotificationManager::class.java)
+            nm?.cancel(SonoraPlaybackService.NOTIFICATION_ID)
         }
     }
 
@@ -685,20 +1454,37 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         attemptStage: Int = 0,
         resumePositionMs: Long = 0L
     ) {
+        if (isClosedByUser) return
         val track = _state.value.queue.getOrNull(index) ?: return
         val isRecovery = attemptStage > 0
+        val wantsVideoMode = _state.value.isVideoMode && !track.isLocal && !isRecovery
         playJob?.cancel()
+        videoSwitchJob?.cancel()
         if (!isRecovery) {
             auxJob?.cancel()
             currentAttemptStage = 0
+            currentResolvedStream = null
+            currentResolvedVideo = null
+            currentVideoTrackId = null
+            isPlayerLoadedWithVideoSource = false
+            triedVideoOptionIndices.clear()
+            sameStreamRetryCount = 0
             skippedSegmentUuids.clear()
+            // Immediately silence any previous track before resolving the newly selected track
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
         }
         _state.update {
             it.copy(
                 currentTrack = track,
                 currentIndex = index,
+                isPlaying = false,
                 isBuffering = true,
                 positionMs = if (isRecovery) resumePositionMs else 0L,
+                bufferedPositionMs = if (isRecovery) resumePositionMs else 0L,
                 durationMs = if (isRecovery && it.durationMs > 0L) it.durationMs else track.durationSeconds * 1000L,
                 activeStreamEngine = "",
                 audioCodecBadge = if (isRecovery) it.audioCodecBadge else "",
@@ -706,6 +1492,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 chapters = if (isRecovery) it.chapters else emptyList(),
                 lyrics = if (isRecovery) it.lyrics else null,
                 isLoadingLyrics = !isRecovery,
+                isVideoMode = wantsVideoMode,
+                isVideoLoading = wantsVideoMode,
+                isEmbeddedVideoActive = false,
+                embeddedVideoId = null,
+                videoAspectRatio = if (isRecovery) it.videoAspectRatio else 16f / 9f,
+                videoQualityOptions = if (isRecovery) it.videoQualityOptions else emptyList(),
+                selectedVideoQualityIndex = if (isRecovery) it.selectedVideoQualityIndex else 0,
+                videoErrorMessage = null,
                 errorMessage = null
             )
         }
@@ -730,10 +1524,52 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         playJob = scope.launch {
+            // Direct Video Mode start (e.g. user tapped a video in Search or skipped while in Video mode)
+            if (wantsVideoMode) {
+                val resolvedVideo = runCatching { videoStreamResolver?.invoke(track) }.getOrNull()
+                if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+                if (resolvedVideo != null && resolvedVideo.options.isNotEmpty()) {
+                    currentResolvedVideo = resolvedVideo
+                    currentVideoTrackId = track.id
+                    val startOpt = resolvedVideo.defaultOptionIndex.coerceIn(0, resolvedVideo.options.lastIndex)
+                    triedVideoOptionIndices.clear()
+                    triedVideoOptionIndices.add(startOpt)
+                    _state.update {
+                        it.copy(
+                            isVideoMode = true,
+                            isVideoLoading = false,
+                            videoQualityOptions = resolvedVideo.options,
+                            selectedVideoQualityIndex = startOpt,
+                            videoErrorMessage = null,
+                            errorMessage = null
+                        )
+                    }
+                    prepareVideoOption(
+                        track = track,
+                        resolved = resolvedVideo,
+                        optionIndex = startOpt,
+                        resumePositionMs = resumePositionMs,
+                        autoPlay = true
+                    )
+                    return@launch
+                } else {
+                    // Gracefully fall back to audio resolution so playback always works!
+                    _state.update {
+                        it.copy(
+                            isVideoMode = false,
+                            isVideoLoading = false,
+                            videoErrorMessage = "Video unavailable — playing audio"
+                        )
+                    }
+                    onStreamFallbackNotice?.invoke("Video unavailable — playing audio")
+                }
+            }
+
             val resolved = runCatching {
                 streamUrlResolver?.invoke(track, attemptStage)
                     ?: ResolvedAudioStream(url = track.streamUrl, resolvedVia = "Direct")
             }.getOrElse { err ->
+                if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
                 val cleanErr = err.message
                     ?.takeUnless { it.contains("not a bot", ignoreCase = true) || it.contains("Sign in", ignoreCase = true) }
                     ?: "Stream temporarily unavailable. Tap Play to retry."
@@ -749,11 +1585,24 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 return@launch
             }
 
+            if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+
             // Stop any previous stream BEFORE swapping HTTP headers so old requests never inherit new headers
             exoPlayer.stop()
+            isPlayerLoadedWithVideoSource = false
             bufferingStartedAtMs = 0L
             lastStallCheckPositionMs = -1L
+            lastStallCheckBufferedMs = -1L
+            currentResolvedStream = resolved
+            sameStreamRetryCount = 0
             activeStreamHeaders.set(resolved.requestHeaders)
+
+            runCatching {
+                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                    .build()
+            }
 
             val codecBadge = buildString {
                 if (resolved.audioCodecLabel.isNotBlank()) append(resolved.audioCodecLabel)
@@ -763,13 +1612,28 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
             }
 
+            val activeTrackForPlayback = if (!resolved.localArtworkUri.isNullOrBlank()) {
+                track.copy(artworkUrl = resolved.localArtworkUri)
+            } else {
+                track
+            }
+
             _state.update { cur ->
                 val bestDur = when {
                     resolved.durationMs > 0L -> resolved.durationMs
                     cur.durationMs > 0L -> cur.durationMs
                     else -> track.durationSeconds * 1000L
                 }
+                val updatedQueue = if (!resolved.localArtworkUri.isNullOrBlank() && index in cur.queue.indices) {
+                    cur.queue.toMutableList().apply {
+                        this[index] = this[index].copy(artworkUrl = resolved.localArtworkUri)
+                    }
+                } else {
+                    cur.queue
+                }
                 cur.copy(
+                    currentTrack = if (cur.currentTrack?.id == track.id) activeTrackForPlayback else cur.currentTrack,
+                    queue = updatedQueue,
                     activeStreamEngine = "",
                     audioCodecBadge = codecBadge,
                     durationMs = bestDur,
@@ -778,7 +1642,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             }
 
             // Auto-Radio: ONLY populate upcoming related tracks when Repeat mode is OFF.
-            // When Repeat All or Repeat One is active, strictly repeat the active playlist/queue only!
             val stateSnapshot = _state.value
             if (radioAutoplayEnabled &&
                 stateSnapshot.repeatMode == RepeatMode.OFF &&
@@ -790,7 +1653,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
                         val fetched = runCatching { relatedTracksResolver?.invoke(track) }.getOrNull().orEmpty()
-                        if (_state.value.repeatMode == RepeatMode.OFF) {
+                        if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
                             appendRelatedToQueueIfMissing(fetched)
                         }
                     }
@@ -799,28 +1662,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
             ensureMediaSessionConnected()
 
-            val artistLine = if (track.artistName.isNotBlank()) {
-                "${track.artistName} • Streaming from Owner Vibe"
-            } else {
-                "Streaming from Owner Vibe"
-            }
-            val metadata = MediaMetadata.Builder()
-                .setTitle(track.title)
-                .setDisplayTitle(track.title)
-                .setArtist(artistLine)
-                .setSubtitle("Streaming from Owner Vibe")
-                .setAlbumTitle("Streaming from Owner Vibe")
-                .setStation("Streaming from Owner Vibe")
-                .apply {
-                    track.artworkUrl?.takeIf { it.startsWith("http") }?.let { setArtworkUri(Uri.parse(it)) }
-                }
-                .build()
-
-            val mediaItem = MediaItem.Builder()
-                .setMediaId(track.id)
-                .setUri(Uri.parse(resolved.url))
-                .setMediaMetadata(metadata)
-                .build()
+            val mediaItem = buildMediaItem(activeTrackForPlayback, resolved)
 
             exoPlayer.setMediaItem(mediaItem)
             if (resumePositionMs > 2_000L) {
@@ -835,9 +1677,54 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
+    private fun buildMediaMetadata(track: Track): MediaMetadata {
+        val artistLine = if (track.artistName.isNotBlank()) {
+            "${track.artistName} • Streaming from Owner Vibe"
+        } else {
+            "Streaming from Owner Vibe"
+        }
+        return MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setDisplayTitle(track.title)
+            .setArtist(artistLine)
+            .setSubtitle("Streaming from Owner Vibe")
+            .setAlbumTitle("Streaming from Owner Vibe")
+            .setStation("Streaming from Owner Vibe")
+            .apply {
+                track.artworkUrl
+                    ?.trim()
+                    ?.takeIf {
+                        it.startsWith("http", ignoreCase = true) ||
+                            it.startsWith("file://", ignoreCase = true) ||
+                            it.startsWith("content://", ignoreCase = true)
+                    }
+                    ?.let { setArtworkUri(Uri.parse(it)) }
+            }
+            .build()
+    }
+
+    private fun buildMediaItem(track: Track, stream: ResolvedAudioStream): MediaItem {
+        val builder = MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.parse(stream.url))
+            .setMediaMetadata(buildMediaMetadata(track))
+
+        val lowerUrl = stream.url.lowercase()
+        when {
+            com.example.data.remote.BotBypassAudioResolver.isHlsStream(stream) -> {
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            lowerUrl.contains(".mpd") || stream.audioCodecLabel.contains("DASH", ignoreCase = true) -> {
+                builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            }
+        }
+        return builder.build()
+    }
+
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.MediaController>? = null
 
     private fun ensureMediaSessionConnected() {
+        if (isClosedByUser) return
         runCatching {
             val existing = controllerFuture
             if (existing == null || existing.isCancelled) {
@@ -895,8 +1782,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
-        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 3_200L
-        private const val BUFFERING_STALL_TIMEOUT_MS = 5_500L
+        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 10_000L
+        private const val BUFFERING_STALL_TIMEOUT_MS = 18_000L
 
         @Volatile
         private var INSTANCE: SonoraPlaybackEngine? = null

@@ -1,0 +1,1394 @@
+package com.example.ui.player
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
+import android.view.TextureView
+import android.view.ViewGroup
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Hd
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.data.remote.NetworkModule
+import com.example.model.ResolvedVideoStream
+import com.example.model.VideoQualityOption
+import com.example.model.YouTubeVideoItem
+import com.example.model.formatDuration
+import com.example.model.formatMillis
+import com.example.player.YouTubeChunkedDataSource
+import com.example.ui.components.AnimatedSoundBars
+import com.example.ui.components.ArtworkImage
+import com.example.ui.theme.LocalCoverPalette
+import kotlinx.coroutines.delay
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Dual-Mode In-App YouTube Video & Audio-Only Streaming Player.
+ *
+ * - Fetches BOTH multi-quality Video+Audio streams AND dedicated Audio-Only streams.
+ * - Lets users toggle seamlessly between **Video** and **Audio Only** at the exact current
+ *   playback position without restarting, or hand the audio off to **Background Audio**
+ *   (MiniPlayer + notification controls) in one tap.
+ * - Uses rolling 1-minute progressive buffering (`minBufferMs = 20s`, `maxBufferMs = 60s`).
+ */
+@OptIn(UnstableApi::class)
+@Composable
+fun YouTubeVideoPlayerOverlay(
+    video: YouTubeVideoItem,
+    initialAudioOnly: Boolean = false,
+    relatedVideos: List<YouTubeVideoItem>,
+    resolveStream: suspend (String) -> ResolvedVideoStream?,
+    onSelectVideo: (YouTubeVideoItem, Boolean) -> Unit,
+    onPlayInBackgroundAudio: (YouTubeVideoItem, Long) -> Unit = { _, _ -> },
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val coverPalette = LocalCoverPalette.current
+
+    var isAudioOnly by remember(video.videoId, initialAudioOnly) { mutableStateOf(initialAudioOnly) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var showQualityMenu by remember { mutableStateOf(false) }
+
+    var resolvedStream by remember(video.videoId) { mutableStateOf<ResolvedVideoStream?>(null) }
+    var selectedQualityIndex by remember(video.videoId) { mutableIntStateOf(0) }
+    var triedOptionIndices by remember(video.videoId) { mutableStateOf(setOf<Int>()) }
+    var isResolving by remember(video.videoId) { mutableStateOf(true) }
+    var errorMessage by remember(video.videoId) { mutableStateOf<String?>(null) }
+    var retryNonce by remember(video.videoId) { mutableIntStateOf(0) }
+
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var positionMs by remember(video.videoId) { mutableLongStateOf(0L) }
+    var bufferedMs by remember(video.videoId) { mutableLongStateOf(0L) }
+    var durationMs by remember(video.videoId) { mutableLongStateOf(video.durationSeconds * 1000L) }
+    var videoAspectRatio by remember(video.videoId) { mutableFloatStateOf(16f / 9f) }
+
+    // Double-tap seek visual feedback ("-10s" / "+10s")
+    var seekFlashLabel by remember { mutableStateOf<String?>(null) }
+
+    val activeHeadersRef = remember { AtomicReference<Map<String, String>>(emptyMap()) }
+
+    BackHandler {
+        if (isFullscreen) {
+            isFullscreen = false
+        } else {
+            onClose()
+        }
+    }
+
+    LaunchedEffect(seekFlashLabel) {
+        if (seekFlashLabel != null) {
+            delay(650L)
+            seekFlashLabel = null
+        }
+    }
+
+    // Manage orientation cleanly for fullscreen mode (never force landscape in Audio Only mode)
+    LaunchedEffect(isFullscreen, isAudioOnly) {
+        if (isAudioOnly && isFullscreen) {
+            isFullscreen = false
+        }
+        activity?.requestedOrientation = if (isFullscreen && !isAudioOnly) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    val videoDsFactory = remember {
+        val httpClient = NetworkModule.rawHttpClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .addInterceptor { chain ->
+                val headers = activeHeadersRef.get()
+                if (headers.isEmpty()) {
+                    chain.proceed(chain.request())
+                } else {
+                    val rb = chain.request().newBuilder()
+                    headers.forEach { (k, v) -> if (v.isNotBlank()) rb.header(k, v) }
+                    chain.proceed(rb.build())
+                }
+            }
+            .build()
+        val okFactory = OkHttpDataSource.Factory(httpClient)
+        val chunkedFactory = YouTubeChunkedDataSource.Factory(okFactory)
+        DefaultDataSource.Factory(context, chunkedFactory)
+    }
+
+    val videoMediaSourceFactory = remember(videoDsFactory) {
+        DefaultMediaSourceFactory(videoDsFactory)
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+    }
+
+    val exoPlayer = remember {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                20_000, // minBufferMs (refills when ~20s remains)
+                60_000, // maxBufferMs (caps forward buffer at ~1 minute!)
+                1_000,  // bufferForPlaybackMs (fast playback start)
+                2_200   // bufferForPlaybackAfterRebufferMs
+            )
+            .setBackBuffer(10_000, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(videoMediaSourceFactory)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> isBuffering = true
+                    Player.STATE_READY -> {
+                        isBuffering = false
+                        errorMessage = null
+                        val d = exoPlayer.duration
+                        if (d != C.TIME_UNSET && d > 0L) durationMs = d
+                    }
+                    Player.STATE_ENDED -> {
+                        isBuffering = false
+                        isPlaying = false
+                        showControls = true
+                    }
+                    else -> Unit
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoAspectRatio = (videoSize.width.toFloat() / videoSize.height.toFloat())
+                        .coerceIn(0.6f, 2.4f)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val stream = resolvedStream
+                if (!isAudioOnly && stream != null) {
+                    // Cycle smoothly through ALL untried video quality options (including muxed MP4 & HLS)
+                    val updatedTried = triedOptionIndices + selectedQualityIndex
+                    val nextUntried = stream.options.indices.firstOrNull { it !in updatedTried }
+                    if (nextUntried != null) {
+                        triedOptionIndices = updatedTried
+                        selectedQualityIndex = nextUntried
+                        return
+                    }
+                }
+                isBuffering = false
+                isPlaying = false
+                errorMessage = "Could not play this stream right now. Tap Retry."
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.release()
+        }
+    }
+
+    // Resolve both Video + Audio-Only streams whenever active video or retry changes
+    LaunchedEffect(video.videoId, retryNonce) {
+        isResolving = true
+        isBuffering = true
+        errorMessage = null
+        resolvedStream = null
+        triedOptionIndices = emptySet()
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+
+        val resolved = runCatching { resolveStream(video.videoId) }.getOrNull()
+        if (resolved == null || (resolved.options.isEmpty() && resolved.audioOnlyUrl.isNullOrBlank())) {
+            isResolving = false
+            isBuffering = false
+            errorMessage = "Could not fetch video stream. Check connection and tap Retry."
+        } else {
+            resolvedStream = resolved
+            val initialIdx = resolved.defaultOptionIndex.coerceIn(0, (resolved.options.size - 1).coerceAtLeast(0))
+            selectedQualityIndex = initialIdx
+            triedOptionIndices = setOf(initialIdx)
+            if (resolved.durationMs > 0L) durationMs = resolved.durationMs
+            isResolving = false
+        }
+    }
+
+    // Load either Video+Audio OR dedicated Audio-Only stream while preserving exact timestamp!
+    LaunchedEffect(resolvedStream, selectedQualityIndex, isAudioOnly) {
+        val stream = resolvedStream ?: return@LaunchedEffect
+        val resumePos = exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L)
+        activeHeadersRef.set(stream.requestHeaders)
+        errorMessage = null
+        isBuffering = true
+
+        // Disable video decoding completely in Audio-Only mode (saves battery & bandwidth even on HLS/muxed!)
+        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, isAudioOnly)
+            .build()
+
+        val mediaSource = if (isAudioOnly) {
+            val audioUrl = stream.audioOnlyUrl
+                ?: stream.options.firstOrNull { !it.audioUrl.isNullOrBlank() }?.audioUrl
+                ?: stream.options.getOrNull(selectedQualityIndex)?.videoUrl
+                ?: return@LaunchedEffect
+            videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(audioUrl)))
+        } else {
+            val option = stream.options.getOrNull(selectedQualityIndex) ?: return@LaunchedEffect
+            val dashManifest = if (option.isDash && !option.dashManifestXml.isNullOrBlank()) {
+                com.example.player.LibreTubeDashHelper.parseDashManifest(option.dashManifestXml)
+            } else null
+            when {
+                dashManifest != null -> {
+                    androidx.media3.exoplayer.dash.DashMediaSource.Factory(videoDsFactory)
+                        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
+                        .createMediaSource(dashManifest)
+                }
+                !option.isHls && !option.audioUrl.isNullOrBlank() -> {
+                    val videoSrc = videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.videoUrl)))
+                    val audioSrc = videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.audioUrl)))
+                    MergingMediaSource(true, videoSrc, audioSrc)
+                }
+                else -> {
+                    videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.videoUrl)))
+                }
+            }
+        }
+
+        exoPlayer.setMediaSource(mediaSource)
+        if (resumePos > 1_500L) {
+            exoPlayer.seekTo(resumePos)
+        }
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+    }
+
+    // Smooth playhead & rolling buffer poller
+    LaunchedEffect(exoPlayer) {
+        while (true) {
+            val p = exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (p > 0L || exoPlayer.isPlaying) {
+                positionMs = p
+            }
+            bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
+            val d = exoPlayer.duration
+            if (d != C.TIME_UNSET && d > 0L) durationMs = d
+            delay(250L)
+        }
+    }
+
+    // Auto-hide controls after 3.5s in Video mode while playing (keep controls accessible in Audio Only mode)
+    LaunchedEffect(showControls, isPlaying, showQualityMenu, isAudioOnly) {
+        if (!isAudioOnly && showControls && isPlaying && !showQualityMenu) {
+            delay(3500L)
+            showControls = false
+        }
+    }
+
+    val activeOption: VideoQualityOption? = resolvedStream?.options?.getOrNull(selectedQualityIndex)
+    val accentCyan = Color(0xFF00F5FF)
+    val ytNeon = Color(0xFFFF2E63)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF06070B))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .testTag("youtube_video_player_overlay")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (!isFullscreen) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
+        ) {
+            // Stage Viewport: Video Player OR Lush Audio-Only Stage (16:9 Portrait / Fullscreen Landscape)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isFullscreen && !isAudioOnly) {
+                            Modifier.fillMaxSize()
+                        } else {
+                            Modifier.aspectRatio(16f / 9f)
+                        }
+                    )
+                    .background(Color(0xFF05060A))
+                    .pointerInput(isAudioOnly) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!isAudioOnly) showControls = !showControls
+                            },
+                            onDoubleTap = { offset ->
+                                val isBack = offset.x < size.width / 2f
+                                val delta = if (isBack) -10_000L else 10_000L
+                                val next = (exoPlayer.currentPosition + delta).coerceIn(0L, durationMs.coerceAtLeast(1L))
+                                exoPlayer.seekTo(next)
+                                positionMs = next
+                                seekFlashLabel = if (isBack) "-10s" else "+10s"
+                                showControls = true
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                if (!isAudioOnly) {
+                    // Hardware-accelerated TextureView for crisp video rendering
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                                keepScreenOn = true
+                                exoPlayer.setVideoTextureView(this)
+                            }
+                        },
+                        update = { tv ->
+                            exoPlayer.setVideoTextureView(tv)
+                        },
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .aspectRatio(videoAspectRatio, matchHeightConstraintsFirst = true)
+                    )
+                } else {
+                    // Premium Audio-Only Stage: Full-bleed blurred thumbnail + centered glowing art + live sound bars
+                    AudioOnlyStageBackdrop(
+                        thumbnailUrl = video.thumbnailUrl,
+                        title = video.title,
+                        isPlaying = isPlaying,
+                        accentColor = coverPalette.accent
+                    )
+                }
+
+                // Double-tap seek flash badge
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = seekFlashLabel != null,
+                    enter = fadeIn(tween(120)) + scaleIn(initialScale = 0.82f, animationSpec = tween(140)),
+                    exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.9f, animationSpec = tween(160))
+                ) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.72f),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, accentCyan.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = seekFlashLabel.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                // Loading / Resolving Indicator
+                if (isResolving || (isBuffering && errorMessage == null)) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .border(0.8.dp, Color.White.copy(alpha = 0.18f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(
+                            color = accentCyan,
+                            strokeWidth = 3.dp,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                }
+
+                // Error State Overlay with Retry
+                if (errorMessage != null) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.82f))
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                onClick = { retryNonce++ },
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ytNeon,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry")
+                            }
+                            if (!isAudioOnly) {
+                                Surface(
+                                    onClick = {
+                                        errorMessage = null
+                                        isAudioOnly = true
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Headphones,
+                                            contentDescription = null,
+                                            tint = accentCyan,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Try Audio Only", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sleek Frosted Overlay Controls (always visible in Audio-Only mode, auto-hiding in Video mode)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = (showControls || isAudioOnly) && errorMessage == null,
+                    enter = fadeIn(tween(180)),
+                    exit = fadeOut(tween(220)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Black.copy(alpha = if (isAudioOnly) 0.56f else 0.72f),
+                                        0.38f to Color.Black.copy(alpha = 0.14f),
+                                        0.64f to Color.Black.copy(alpha = 0.18f),
+                                        1.0f to Color.Black.copy(alpha = 0.84f)
+                                    )
+                                )
+                            )
+                    ) {
+                        // Top Bar: Back + Live Video/Audio Switcher + Quality Menu (in Video mode)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.TopCenter)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    if (isFullscreen) isFullscreen = false else onClose()
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("video_player_close_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Close player",
+                                    tint = Color.White
+                                )
+                            }
+
+                            Spacer(Modifier.weight(1f))
+
+                            // Live Segmented Video / Audio Only Switcher inside the player!
+                            PlaybackModePillSwitch(
+                                isAudioOnly = isAudioOnly,
+                                onSelectAudioOnly = { targetAudioOnly ->
+                                    isAudioOnly = targetAudioOnly
+                                    if (targetAudioOnly) isFullscreen = false
+                                }
+                            )
+
+                            val options = resolvedStream?.options.orEmpty()
+                            if (!isAudioOnly && options.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                Box {
+                                    Surface(
+                                        onClick = { showQualityMenu = true },
+                                        shape = CircleShape,
+                                        color = Color.Black.copy(alpha = 0.58f),
+                                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.26f)),
+                                        modifier = Modifier.testTag("video_quality_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Hd,
+                                                contentDescription = "Video quality",
+                                                tint = accentCyan,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = activeOption?.label ?: "Auto",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showQualityMenu,
+                                        onDismissRequest = { showQualityMenu = false }
+                                    ) {
+                                        options.forEachIndexed { idx, opt ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = opt.label,
+                                                        fontWeight = if (idx == selectedQualityIndex) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (idx == selectedQualityIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                },
+                                                onClick = {
+                                                    selectedQualityIndex = idx
+                                                    showQualityMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+
+                        // Center Transport Controls (-10s, Play/Pause, +10s)
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalArrangement = Arrangement.spacedBy(26.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val next = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    exoPlayer.seekTo(next)
+                                    positionMs = next
+                                    seekFlashLabel = "-10s"
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+
+                            val playScale by animateFloatAsState(
+                                targetValue = if (isPlaying) 1f else 1.07f,
+                                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+                                label = "video_play_scale"
+                            )
+                            Surface(
+                                onClick = {
+                                    if (exoPlayer.isPlaying) {
+                                        exoPlayer.pause()
+                                    } else {
+                                        if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            exoPlayer.seekTo(0L)
+                                        }
+                                        exoPlayer.play()
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.95f),
+                                contentColor = Color(0xFF0A0B10),
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .scale(playScale)
+                                    .shadow(14.dp, CircleShape, ambientColor = accentCyan, spotColor = Color.Black)
+                                    .testTag("video_play_pause_button")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    val next = (exoPlayer.currentPosition + 10_000L)
+                                        .coerceAtMost(durationMs.coerceAtLeast(1L))
+                                    exoPlayer.seekTo(next)
+                                    positionMs = next
+                                    seekFlashLabel = "+10s"
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+
+                        // Bottom Scrub Bar + Time + Fullscreen Toggle
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            val totalFloat = durationMs.coerceAtLeast(1L).toFloat()
+                            val playFrac = (positionMs.toFloat() / totalFloat).coerceIn(0f, 1f)
+                            val bufFrac = (bufferedMs.toFloat() / totalFloat).coerceIn(playFrac, 1f)
+
+                            VideoScrubberBar(
+                                progress = playFrac,
+                                buffered = bufFrac,
+                                accentColor = if (isAudioOnly) coverPalette.accent else accentCyan,
+                                onSeekFraction = { frac ->
+                                    val target = (frac * totalFloat).toLong().coerceIn(0L, durationMs.coerceAtLeast(1L))
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                }
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${formatMillis(positionMs)} / ${formatMillis(durationMs)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White.copy(alpha = 0.92f)
+                                )
+
+                                if (!isAudioOnly) {
+                                    IconButton(
+                                        onClick = { isFullscreen = !isFullscreen },
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("video_fullscreen_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                            contentDescription = if (isFullscreen) "Exit fullscreen" else "Fullscreen",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = resolvedStream?.audioCodecLabel?.ifBlank { "Audio Only" } ?: "Audio Only",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = accentCyan
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Portrait Mode: Metadata + Mode Actions + Background Audio Handoff + Up Next Videos
+            if (!isFullscreen) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(Color(0xFF0A0C12)),
+                    contentPadding = PaddingValues(bottom = 32.dp)
+                ) {
+                    item(key = "video_meta") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            // Status badges row
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (isAudioOnly) accentCyan.copy(alpha = 0.16f) else ytNeon.copy(alpha = 0.18f),
+                                    border = BorderStroke(
+                                        0.75.dp,
+                                        if (isAudioOnly) accentCyan.copy(alpha = 0.45f) else ytNeon.copy(alpha = 0.45f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isAudioOnly) Icons.Rounded.Headphones else Icons.Rounded.SmartDisplay,
+                                            contentDescription = null,
+                                            tint = if (isAudioOnly) accentCyan else Color(0xFFFF4D73),
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = if (isAudioOnly) "AUDIO ONLY STREAM" else "VIDEO + AUDIO STREAM",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.8.sp
+                                            ),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+
+                                val badgeText = if (isAudioOnly) {
+                                    resolvedStream?.audioCodecLabel.orEmpty()
+                                } else {
+                                    activeOption?.label.orEmpty()
+                                }
+                                if (badgeText.isNotBlank()) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.08f),
+                                        border = BorderStroke(0.6.dp, Color.White.copy(alpha = 0.16f))
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = accentCyan,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+
+                            Spacer(Modifier.height(10.dp))
+
+                            Text(
+                                text = video.title,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 22.sp
+                                ),
+                                color = Color.White,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Spacer(Modifier.height(5.dp))
+
+                            val subtitle = buildString {
+                                append(video.channelName)
+                                if (video.viewCountText.isNotBlank()) append("  •  ${video.viewCountText}")
+                                if (video.publishedText.isNotBlank()) append("  •  ${video.publishedText}")
+                            }
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.66f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+
+                            Spacer(Modifier.height(14.dp))
+
+                            // Prominent Quick Action Row: Switch Video/Audio + Background Audio Player Handoff
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    onClick = { isAudioOnly = !isAudioOnly },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isAudioOnly) {
+                                        ytNeon.copy(alpha = 0.16f)
+                                    } else {
+                                        accentCyan.copy(alpha = 0.14f)
+                                    },
+                                    border = BorderStroke(
+                                        0.9.dp,
+                                        if (isAudioOnly) ytNeon.copy(alpha = 0.45f) else accentCyan.copy(alpha = 0.42f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("toggle_video_audio_action")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isAudioOnly) Icons.Rounded.Videocam else Icons.Rounded.Headphones,
+                                            contentDescription = null,
+                                            tint = if (isAudioOnly) Color(0xFFFF4D73) else accentCyan,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(7.dp))
+                                        Text(
+                                            text = if (isAudioOnly) "Switch to Video" else "Audio Only Mode",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = {
+                                        val currentPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        exoPlayer.pause()
+                                        onPlayInBackgroundAudio(video, currentPos)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.18f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(44.dp)
+                                        .testTag("background_audio_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MusicNote,
+                                            contentDescription = null,
+                                            tint = Color(0xFFA78BFA),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "Background Audio",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val upNext = relatedVideos.filter { it.videoId != video.videoId }
+                    if (upNext.isNotEmpty()) {
+                        item(key = "up_next_header") {
+                            Text(
+                                text = "Up Next Videos",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White.copy(alpha = 0.90f),
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)
+                            )
+                        }
+                        items(upNext, key = { "upnext_${it.videoId}" }) { item ->
+                            UpNextVideoRow(
+                                video = item,
+                                onWatchVideo = { onSelectVideo(item, false) },
+                                onPlayAudioOnly = { onSelectVideo(item, true) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackModePillSwitch(
+    isAudioOnly: Boolean,
+    onSelectAudioOnly: (Boolean) -> Unit
+) {
+    val activeVideoBg by animateColorAsState(
+        targetValue = if (!isAudioOnly) Color(0xFFFF2E63) else Color.Transparent,
+        animationSpec = tween(200),
+        label = "mode_video_bg"
+    )
+    val activeAudioBg by animateColorAsState(
+        targetValue = if (isAudioOnly) Color(0xFF00C2D1) else Color.Transparent,
+        animationSpec = tween(200),
+        label = "mode_audio_bg"
+    )
+
+    Surface(
+        shape = CircleShape,
+        color = Color.Black.copy(alpha = 0.62f),
+        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.24f)),
+        modifier = Modifier.testTag("video_audio_mode_switch")
+    ) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(activeVideoBg)
+                    .clickable { onSelectAudioOnly(false) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("mode_pill_video")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Videocam,
+                        contentDescription = "Video mode",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Video",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (!isAudioOnly) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (!isAudioOnly) Color.White else Color.White.copy(alpha = 0.72f)
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(activeAudioBg)
+                    .clickable { onSelectAudioOnly(true) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("mode_pill_audio")
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Headphones,
+                        contentDescription = "Audio only mode",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Audio",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (isAudioOnly) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        color = if (isAudioOnly) Color.White else Color.White.copy(alpha = 0.72f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioOnlyStageBackdrop(
+    thumbnailUrl: String,
+    title: String,
+    isPlaying: Boolean,
+    accentColor: Color
+) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        // Blurred full-bleed thumbnail wash
+        AsyncImage(
+            model = ImageRequest.Builder(context)
+                .data(thumbnailUrl)
+                .crossfade(300)
+                .build(),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        Modifier.blur(28.dp)
+                    } else Modifier
+                )
+                .alpha(0.45f)
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.34f),
+                                Color(0xCC06070B)
+                            ),
+                            center = Offset(size.width * 0.5f, size.height * 0.5f),
+                            radius = size.width * 0.65f
+                        )
+                    )
+                }
+        )
+
+        // Centered miniature glowing cover art + animated sound bars
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = 52.dp)
+        ) {
+            ArtworkImage(
+                url = thumbnailUrl,
+                contentDescription = title,
+                modifier = Modifier
+                    .size(54.dp)
+                    .shadow(10.dp, RoundedCornerShape(12.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp)),
+                shape = RoundedCornerShape(12.dp)
+            )
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isPlaying) {
+                        AnimatedSoundBars(
+                            barColor = Color(0xFF00F5FF),
+                            barWidth = 2.6.dp,
+                            maxBarHeight = 14.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.GraphicEq,
+                            contentDescription = null,
+                            tint = Color(0xFF00F5FF),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (isPlaying) "Listening in Audio Only" else "Audio Paused",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
+                }
+                Text(
+                    text = "Video paused to save data & battery",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.68f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoScrubberBar(
+    progress: Float,
+    buffered: Float,
+    accentColor: Color,
+    onSeekFraction: (Float) -> Unit
+) {
+    var dragging by remember { mutableStateOf(false) }
+    var dragFraction by remember { mutableFloatStateOf(progress) }
+    val displayProgress = if (dragging) dragFraction else progress
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onSeekFraction(frac)
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        dragging = true
+                        dragFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        dragFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        onSeekFraction(dragFraction)
+                    },
+                    onDragCancel = {
+                        dragging = false
+                    }
+                )
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.24f))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(buffered.coerceIn(0f, 1f))
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.50f))
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(displayProgress.coerceIn(0f, 1f))
+                .height(3.5.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+    }
+}
+
+@Composable
+private fun UpNextVideoRow(
+    video: YouTubeVideoItem,
+    onWatchVideo: () -> Unit,
+    onPlayAudioOnly: () -> Unit
+) {
+    Surface(
+        onClick = onWatchVideo,
+        color = Color.White.copy(alpha = 0.045f),
+        shape = RoundedCornerShape(15.dp),
+        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.09f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(120.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+            ) {
+                ArtworkImage(
+                    url = video.thumbnailUrl,
+                    contentDescription = video.title,
+                    modifier = Modifier.fillMaxSize(),
+                    shape = RoundedCornerShape(10.dp)
+                )
+                if (video.durationSeconds > 0) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.78f),
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                    ) {
+                        Text(
+                            text = formatDuration(video.durationSeconds),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = video.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        append(video.channelName)
+                        if (video.viewCountText.isNotBlank()) append(" · ${video.viewCountText}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.62f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = onPlayAudioOnly,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Headphones,
+                    contentDescription = "Listen audio only",
+                    tint = Color(0xFF00F5FF),
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

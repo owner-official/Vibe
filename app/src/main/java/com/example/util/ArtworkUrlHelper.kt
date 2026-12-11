@@ -1,8 +1,12 @@
 package com.example.util
 
+import java.io.File
+
 /**
  * Normalizes and upgrades album/song cover & artist avatar URLs across all music engines
- * (YouTube Music, YouTube Video, JioSaavn, Apple/iTunes, Deezer, Piped) so covers never look blurry.
+ * (YouTube Music, YouTube Video, JioSaavn, Apple/iTunes, Deezer, Piped) AND preserves
+ * locally cached offline cover art (`file://`, `content://`, or absolute paths) so covers
+ * always render sharply both online and completely offline.
  */
 object ArtworkUrlHelper {
 
@@ -11,8 +15,43 @@ object ArtworkUrlHelper {
     private val deezerSizeRegex = Regex("""/(56|120|250|500)x\1-""")
     private val ytimgPathRegex = Regex("""https?://(i\d*\.ytimg\.com|img\.youtube\.com)/vi(_webp)?/([^/?]+)/([^/?]+).*""")
 
+    fun isLocalUri(rawUrl: String?): Boolean {
+        val raw = rawUrl?.trim().orEmpty()
+        return raw.startsWith("file://", ignoreCase = true) ||
+            raw.startsWith("content://", ignoreCase = true) ||
+            raw.startsWith("/")
+    }
+
+    /**
+     * Converts an artwork string into the fastest, most reliable Coil data model:
+     * a direct [File] for local offline covers (`file://` or `/...`), or an upgraded URL string.
+     */
+    fun toCoilModel(rawUrl: String?): Any? {
+        val upgraded = upgrade(rawUrl) ?: return null
+        if (upgraded.startsWith("file://", ignoreCase = true)) {
+            val filePath = upgraded.removePrefix("file://").removePrefix("FILE://")
+            val file = File(filePath)
+            return if (file.exists() && file.length() > 0L) file else null
+        }
+        return upgraded
+    }
+
     fun upgrade(rawUrl: String?): String? {
-        val raw = rawUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        val raw = rawUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
+
+        // Preserve local offline cover art & content URIs untouched!
+        if (raw.startsWith("file://", ignoreCase = true)) {
+            val path = raw.removePrefix("file://").removePrefix("FILE://")
+            return if (File(path).exists()) raw else null
+        }
+        if (raw.startsWith("content://", ignoreCase = true)) {
+            return raw
+        }
+        if (raw.startsWith("/")) {
+            return if (File(raw).exists()) "file://$raw" else null
+        }
+
+        if (!raw.startsWith("http", ignoreCase = true)) return null
         val url = if (raw.startsWith("http://", ignoreCase = true)) {
             "https://" + raw.removePrefix("http://")
         } else {
@@ -71,6 +110,30 @@ object ArtworkUrlHelper {
         }
 
         return url
+    }
+
+    /**
+     * Ordered candidate list for offline cover art download so a missing `maxresdefault.jpg`
+     * automatically falls back to `sddefault.jpg`, `hqdefault.jpg`, and the original URL.
+     */
+    fun buildDownloadCandidates(rawUrl: String?): List<String> {
+        val raw = rawUrl?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return emptyList()
+        val list = linkedSetOf<String>()
+        val upgraded = upgrade(raw)
+        if (!upgraded.isNullOrBlank()) {
+            list += upgraded
+            if (upgraded.contains("/maxresdefault.jpg")) {
+                list += upgraded.replace("/maxresdefault.jpg", "/sddefault.jpg")
+                list += upgraded.replace("/maxresdefault.jpg", "/hqdefault.jpg")
+            } else if (upgraded.contains("/sddefault.jpg")) {
+                list += upgraded.replace("/sddefault.jpg", "/hqdefault.jpg")
+            }
+        }
+        val normalizedRaw = if (raw.startsWith("http://", ignoreCase = true)) {
+            "https://" + raw.removePrefix("http://")
+        } else raw
+        list += normalizedRaw
+        return list.toList()
     }
 
     /**

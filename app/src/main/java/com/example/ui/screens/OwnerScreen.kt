@@ -76,7 +76,9 @@ import com.example.model.Artist
 import com.example.model.Track
 import com.example.model.UserPreferences
 import com.example.ui.components.ArtistAvatarItem
+import com.example.ui.components.OwnerRgbLogoOrb
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ShimmeringBrandText
 import com.example.ui.components.TrackListRow
 import com.example.ui.theme.LocalCoverPalette
 
@@ -99,6 +101,7 @@ fun OwnerScreen(
     downloadedTrackIds: Set<String> = emptySet(),
     subscribedArtists: List<SubscribedArtistEntity>,
     currentTrackId: String?,
+    isPlaying: Boolean = false,
     likedTrackIds: Set<String>,
     onUpdateOwnerProfile: (String, String) -> Unit,
     onToggleCoverAdaptiveTheme: (Boolean) -> Unit,
@@ -132,7 +135,6 @@ fun OwnerScreen(
             val cardShape = RoundedCornerShape(26.dp)
             val heroBg = lerp(Color(0xFF141620), coverPalette.deepBackdrop, 0.58f)
             val accent = coverPalette.accent
-            val initial = preferences.ownerName.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "O"
 
             Surface(
                 shape = cardShape,
@@ -142,18 +144,20 @@ fun OwnerScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .shadow(
-                        elevation = 16.dp,
+                        elevation = 18.dp,
                         shape = cardShape,
-                        ambientColor = Color.Black.copy(alpha = 0.48f),
-                        spotColor = Color.Black.copy(alpha = 0.62f)
+                        ambientColor = accent.copy(alpha = 0.30f),
+                        spotColor = Color.Black.copy(alpha = 0.65f)
                     )
                     .clip(cardShape)
                     .border(
-                        width = 0.75.dp,
-                        brush = Brush.verticalGradient(
+                        width = 0.9.dp,
+                        brush = Brush.linearGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.20f),
-                                Color.White.copy(alpha = 0.04f)
+                                Color(0xFF00F5FF).copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.16f),
+                                Color(0xFFFF1770).copy(alpha = 0.28f),
+                                Color.White.copy(alpha = 0.05f)
                             )
                         ),
                         shape = cardShape
@@ -185,74 +189,28 @@ fun OwnerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Crisp Initial Emblem Avatar with Royal Crown Crest Badge
-                            Box(
-                                modifier = Modifier.size(66.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(
-                                                colors = listOf(
-                                                    Color(0xFF1C2032),
-                                                    accent.copy(alpha = 0.48f)
-                                                )
-                                            )
-                                        )
-                                        .border(
-                                            width = 1.2.dp,
-                                            brush = Brush.linearGradient(
-                                                colors = listOf(
-                                                    Color(0xFFFFE594).copy(alpha = 0.85f),
-                                                    Color.White.copy(alpha = 0.30f)
-                                                )
-                                            ),
-                                            shape = CircleShape
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = initial,
-                                        style = MaterialTheme.typography.headlineMedium.copy(
-                                            fontWeight = FontWeight.Bold
-                                        ),
-                                        color = Color.White
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF0E111B))
-                                        .border(0.9.dp, Color(0xFFFFD35C), CircleShape),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_owner_crown),
-                                        contentDescription = null,
-                                        tint = Color.Unspecified,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
+                            // Cosmic RGB Blurred Circle Logo Emblem with Expanding RGB Waves
+                            OwnerRgbLogoOrb(
+                                size = 66.dp,
+                                isPlaying = isPlaying,
+                                accentColor = accent,
+                                showWaves = true,
+                                ringWidth = 2.2.dp
+                            )
 
-                            Spacer(Modifier.width(14.dp))
+                            Spacer(Modifier.width(16.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                ShimmeringBrandText(
                                     text = "OWNER'S VIBE",
+                                    accentColor = accent,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 1.4.sp
-                                    ),
-                                    color = Color(0xFFFFE594).copy(alpha = 0.85f)
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 1.6.sp
+                                    )
                                 )
-                                Spacer(Modifier.height(2.dp))
+                                Spacer(Modifier.height(3.dp))
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         text = preferences.ownerName,
@@ -264,12 +222,12 @@ fun OwnerScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(8.dp))
                                     Icon(
-                                        painter = painterResource(id = R.drawable.ic_owner_crown),
-                                        contentDescription = "Owner Crown",
-                                        tint = Color.Unspecified,
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = Icons.Rounded.Verified,
+                                        contentDescription = "Verified Owner",
+                                        tint = Color(0xFF00F5FF),
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                                 Spacer(Modifier.height(2.dp))
@@ -285,7 +243,7 @@ fun OwnerScreen(
                             IconButton(
                                 onClick = { showEditDialog = true },
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(48.dp)
                                     .testTag("owner_edit_profile_button")
                             ) {
                                 Icon(

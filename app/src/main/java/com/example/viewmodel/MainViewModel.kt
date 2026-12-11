@@ -23,10 +23,13 @@ import com.example.model.EqualizerPreset
 import com.example.model.PipedInstanceInfo
 import com.example.model.PlaybackState
 import com.example.model.RemotePlaylist
+import com.example.model.ResolvedVideoStream
 import com.example.model.StreamSourceMode
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.UserPreferences
+import com.example.model.VideoQualityPreference
+import com.example.model.YouTubeVideoItem
 import com.example.player.SonoraPlaybackEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -71,6 +74,7 @@ data class TrendsUiState(
 enum class SearchFilter(val label: String) {
     ALL("All"),
     TRACKS("Songs"),
+    VIDEOS("Videos"),
     ARTISTS("Artists"),
     PLAYLISTS("Playlists")
 }
@@ -91,7 +95,17 @@ data class SearchUiState(
     val canLoadMore: Boolean = false,
     val artists: List<Artist> = emptyList(),
     val playlists: List<RemotePlaylist> = emptyList(),
+    val videos: List<YouTubeVideoItem> = emptyList(),
+    val videosQuery: String = "",
+    val musicQuery: String = "",
+    val isLoadingVideos: Boolean = false,
+    val videoErrorMessage: String? = null,
     val errorMessage: String? = null
+)
+
+data class ActiveVideoSession(
+    val video: YouTubeVideoItem,
+    val startAudioOnly: Boolean = false
 )
 
 data class ArtistDetailUiState(
@@ -197,6 +211,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchState = MutableStateFlow(SearchUiState())
     val searchState: StateFlow<SearchUiState> = _searchState.asStateFlow()
 
+    private val _activeVideo = MutableStateFlow<ActiveVideoSession?>(null)
+    val activeVideo: StateFlow<ActiveVideoSession?> = _activeVideo.asStateFlow()
+
     private val _artistDetailState = MutableStateFlow(ArtistDetailUiState())
     val artistDetailState: StateFlow<ArtistDetailUiState> = _artistDetailState.asStateFlow()
 
@@ -235,6 +252,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 attemptStage = attemptStage
             )
         }
+        playbackEngine.videoStreamResolver = { track ->
+            val currentPrefs = preferences.value
+            repository.resolveVideoStreamForTrack(
+                track = track,
+                pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+                videoQuality = currentPrefs.videoQuality
+            )
+        }
         playbackEngine.sponsorBlockResolver = { track ->
             repository.fetchSponsorBlockSegments(track)
         }
@@ -255,7 +280,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 playbackEngine.setAutoplayNext(prefs.autoplayNext)
                 playbackEngine.setSponsorBlockEnabled(prefs.sponsorBlockEnabled)
                 playbackEngine.setRadioAutoplayEnabled(prefs.radioAutoplayEnabled)
+                playbackEngine.setVideoQualityPreference(prefs.videoQuality)
             }
+        }
+
+        // Quietly cache cover art locally for any previously downloaded songs missing offline covers
+        viewModelScope.launch {
+            runCatching { repository.backfillMissingDownloadCovers() }
         }
 
         viewModelScope.launch {
@@ -403,8 +434,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Personalized Relevance-First Search + Instant Live Suggestions ---
     fun onSearchQueryChanged(query: String) {
         val trimmed = query.trim()
+        val isVideoMode = _searchState.value.activeFilter == SearchFilter.VIDEOS
         val profile = currentTasteProfile()
-        val instantLocal = if (trimmed.length >= 2) {
+        val instantLocal = if (trimmed.length >= 2 && !isVideoMode) {
             SearchPersonalizer.buildInstantLocalSuggestions(trimmed, profile)
         } else {
             emptyList()
@@ -421,7 +453,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (trimmed.length >= 2) {
             suggestionJob = viewModelScope.launch {
                 kotlinx.coroutines.delay(180L)
-                val hits = repository.fetchSearchSuggestions(trimmed, currentTasteProfile())
+                val hits = if (_searchState.value.activeFilter == SearchFilter.VIDEOS) {
+                    repository.fetchGeneralYouTubeSuggestions(trimmed)
+                } else {
+                    repository.fetchSearchSuggestions(trimmed, currentTasteProfile())
+                }
                 _searchState.update { cur ->
                     if (cur.query.trim() == trimmed && !cur.hasSearched) {
                         cur.copy(suggestions = hits)
@@ -431,8 +467,132 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private var videoSearchJob: kotlinx.coroutines.Job? = null
+
+    fun openYouTubeVideo(video: YouTubeVideoItem, startAudioOnly: Boolean = false) {
+        playbackEngine.pause()
+        _activeVideo.value = ActiveVideoSession(video = video, startAudioOnly = startAudioOnly)
+    }
+
+    fun closeYouTubeVideo() {
+        _activeVideo.value = null
+    }
+
+    fun playYouTubeVideoInBackgroundAudio(
+        video: YouTubeVideoItem,
+        relatedVideos: List<YouTubeVideoItem> = _searchState.value.videos,
+        resumePositionMs: Long = 0L
+    ) {
+        _activeVideo.value = null
+        val targetTrack = video.toAudioTrack()
+        val audioQueue = buildList {
+            add(targetTrack)
+            relatedVideos.forEach { rel ->
+                if (rel.videoId != video.videoId) add(rel.toAudioTrack())
+            }
+        }
+        playbackEngine.playQueue(
+            tracks = audioQueue,
+            startIndex = 0,
+            sourceLabel = "YouTube Audio",
+            shuffle = false
+        )
+        if (resumePositionMs > 1_500L) {
+            viewModelScope.launch {
+                kotlinx.coroutines.delay(900L)
+                if (playbackEngine.state.value.currentTrack?.id == targetTrack.id) {
+                    playbackEngine.seekTo(resumePositionMs)
+                }
+            }
+        }
+        _snackbarMessages.tryEmit("Playing audio only: ${video.title}")
+    }
+
+    fun playYouTubeVideoList(
+        videos: List<YouTubeVideoItem>,
+        startIndex: Int,
+        sourceLabel: String = "Videos",
+        startInVideoMode: Boolean = true
+    ) {
+        if (videos.isEmpty()) return
+        _activeVideo.value = null
+        val tracks = videos.map { it.toAudioTrack() }
+        val safeIdx = startIndex.coerceIn(0, tracks.lastIndex)
+        if (startInVideoMode) {
+            playbackEngine.playVideoQueue(
+                tracks = tracks,
+                startIndex = safeIdx,
+                sourceLabel = sourceLabel
+            )
+        } else {
+            playbackEngine.playQueue(
+                tracks = tracks,
+                startIndex = safeIdx,
+                sourceLabel = sourceLabel,
+                shuffle = false,
+                startInVideoMode = false
+            )
+        }
+    }
+
+    fun setVideoMode(enabled: Boolean) {
+        playbackEngine.setVideoMode(enabled)
+    }
+
+    fun selectVideoQuality(index: Int) {
+        playbackEngine.selectVideoQuality(index)
+    }
+
+    suspend fun resolveYouTubeVideoStream(videoId: String): ResolvedVideoStream? {
+        val currentPrefs = preferences.value
+        return repository.resolveYouTubeVideoStream(
+            videoId = videoId,
+            pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+            videoQuality = currentPrefs.videoQuality
+        )
+    }
+
     fun onSearchFilterSelected(filter: SearchFilter) {
+        val prev = _searchState.value
         _searchState.update { it.copy(activeFilter = filter) }
+        val clean = prev.query.trim()
+        if (prev.hasSearched && clean.isNotBlank()) {
+            if (filter == SearchFilter.VIDEOS) {
+                if (prev.videosQuery != clean && !prev.isLoadingVideos) {
+                    fetchYouTubeVideosForQuery(clean)
+                }
+            } else if (prev.musicQuery != clean && !prev.isLoading) {
+                executeSearch(clean, filter)
+            }
+        }
+    }
+
+    private fun fetchYouTubeVideosForQuery(clean: String) {
+        videoSearchJob?.cancel()
+        videoSearchJob = viewModelScope.launch {
+            val prefs = preferencesRepo.preferencesFlow.first()
+            _searchState.update {
+                it.copy(
+                    isLoadingVideos = true,
+                    videoErrorMessage = null
+                )
+            }
+            val result = repository.searchYouTubeVideos(clean, prefs.pipedInstanceUrl)
+            val list = result.getOrDefault(emptyList())
+            val err = if (list.isEmpty()) {
+                result.exceptionOrNull()?.localizedMessage ?: "No YouTube videos found for \"$clean\"."
+            } else null
+            _searchState.update {
+                if (it.query.trim() == clean) {
+                    it.copy(
+                        isLoadingVideos = false,
+                        videos = list,
+                        videosQuery = clean,
+                        videoErrorMessage = err
+                    )
+                } else it
+            }
+        }
     }
 
     fun executeSearch(
@@ -443,6 +603,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isBlank()) return
         suggestionJob?.cancel()
         searchJob?.cancel()
+        videoSearchJob?.cancel()
+
+        // Dedicated YouTube Video-only search path when Videos section is selected
+        if (filter == SearchFilter.VIDEOS) {
+            searchJob = viewModelScope.launch {
+                val prefs = preferencesRepo.preferencesFlow.first()
+                repository.saveSearchQuery(clean, prefs.pauseSearchHistory)
+                _searchState.update {
+                    it.copy(
+                        query = clean,
+                        activeFilter = SearchFilter.VIDEOS,
+                        suggestions = emptyList(),
+                        isLoading = false,
+                        isLoadingVideos = true,
+                        hasSearched = true,
+                        errorMessage = null,
+                        videoErrorMessage = null
+                    )
+                }
+                val result = repository.searchYouTubeVideos(clean, prefs.pipedInstanceUrl)
+                val list = result.getOrDefault(emptyList())
+                val err = if (list.isEmpty()) {
+                    result.exceptionOrNull()?.localizedMessage ?: "No YouTube videos found for \"$clean\"."
+                } else null
+                _searchState.update {
+                    it.copy(
+                        isLoadingVideos = false,
+                        videos = list,
+                        videosQuery = clean,
+                        videoErrorMessage = err
+                    )
+                }
+            }
+            return
+        }
+
         searchJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
             val tasteProfile = currentTasteProfile()
@@ -457,7 +653,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasSearched = true,
                     currentPage = 1,
                     canLoadMore = false,
-                    errorMessage = null
+                    errorMessage = null,
+                    videoErrorMessage = null
                 )
             }
             val tracksDeferred = async { repository.searchTracksPage(clean, page = 1, tasteProfile = tasteProfile) }
@@ -486,6 +683,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _searchState.update {
                 it.copy(
                     isLoading = false,
+                    musicQuery = clean,
                     allFetchedTracks = allTracks,
                     tracks = firstBatch,
                     personalizedTrackIds = personalizedIds,
@@ -918,6 +1116,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             preferencesRepo.setAudioQuality(quality)
             _snackbarMessages.tryEmit("Audio quality: ${quality.label}")
+        }
+    }
+
+    fun setVideoQuality(quality: VideoQualityPreference) {
+        viewModelScope.launch {
+            preferencesRepo.setVideoQuality(quality)
+            playbackEngine.setVideoQualityPreference(quality)
+            _snackbarMessages.tryEmit("Video quality: ${quality.label}")
         }
     }
 

@@ -184,4 +184,3 @@ class SearchPersonalizerTest {
         assertEquals("ytm_top", result.tracks.first().id)
     }
 }
-

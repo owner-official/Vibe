@@ -149,6 +149,12 @@ interface SonoraDao {
     @Query("SELECT * FROM downloaded_tracks WHERE trackId = :trackId LIMIT 1")
     suspend fun getDownloadedTrackById(trackId: String): DownloadedTrackEntity?
 
+    @Query("SELECT * FROM downloaded_tracks")
+    suspend fun getAllDownloadedTracks(): List<DownloadedTrackEntity>
+
+    @Query("UPDATE downloaded_tracks SET localArtworkPath = :path WHERE trackId = :trackId")
+    suspend fun updateDownloadedArtworkPath(trackId: String, path: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDownloadedTrack(track: DownloadedTrackEntity)
 

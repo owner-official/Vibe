@@ -30,6 +30,7 @@ import com.example.data.remote.MusicCatalogSearchClient
 import com.example.data.remote.PipedApiService
 import com.example.data.remote.SaavnApiClient
 import com.example.data.remote.YouTubeMusicInnerTubeClient
+import com.example.data.remote.YouTubeVideoClient
 import com.example.data.remote.toDomain
 import com.example.data.remote.toPipedArtist
 import com.example.data.remote.toPipedPlaylist
@@ -40,11 +41,14 @@ import com.example.model.AudioQualityPreference
 import com.example.model.PipedInstanceInfo
 import com.example.model.RemotePlaylist
 import com.example.model.ResolvedAudioStream
+import com.example.model.ResolvedVideoStream
 import com.example.model.SponsorSegment
 import com.example.model.StreamSourceMode
 import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.TrackSource
+import com.example.model.VideoQualityPreference
+import com.example.model.YouTubeVideoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -400,7 +404,7 @@ class MusicRepository(
                                             query = cleanQuery,
                                             requireFullLength = false,
                                             continuationToken = null,
-                                            customParams = exactTop?.songsChipParams
+                                            customParams = exactTop.songsChipParams
                                         )
                                     }.getOrNull()
                                 }
@@ -962,11 +966,13 @@ class MusicRepository(
         // 1. Offline-First Playback: if downloaded on device, play local file directly with zero network!
         val offlineFile = downloadManager.getVerifiedLocalFile(track.id)
         if (offlineFile != null) {
+            val localArt = downloadManager.getVerifiedLocalArtworkUri(track.id)
             return@withContext ResolvedAudioStream(
                 url = Uri.fromFile(offlineFile).toString(),
                 resolvedVia = "Offline",
                 audioCodecLabel = "OFFLINE",
-                durationMs = track.durationSeconds * 1000L
+                durationMs = track.durationSeconds * 1000L,
+                localArtworkUri = localArt
             )
         }
 
@@ -981,7 +987,7 @@ class MusicRepository(
         }
 
         // 3. Fast Stream URL Cache (evict on recovery attempts so retries always fetch a fresh URL)
-        val cacheKey = "${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val cacheKey = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
         if (attemptStage == 0) {
             AppCacheManager.getResolvedStream(cacheKey)?.let { return@withContext it }
         } else {
@@ -1013,7 +1019,10 @@ class MusicRepository(
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val existing = downloadManager.getVerifiedLocalFile(track.id)
-            if (existing != null) return@runCatching
+            if (existing != null) {
+                downloadManager.ensureCoverArtCached(track)
+                return@runCatching
+            }
 
             val candidates = BotBypassAudioResolver.resolveDownloadCandidates(
                 track = track,
@@ -1031,6 +1040,8 @@ class MusicRepository(
             Unit
         }
     }
+
+    suspend fun backfillMissingDownloadCovers() = downloadManager.backfillMissingCoverArt()
 
     suspend fun removeDownloadedTrack(trackId: String) = downloadManager.deleteDownload(trackId)
 
@@ -1055,6 +1066,59 @@ class MusicRepository(
             preferredPipedBaseUrl = pipedBaseUrl,
             audiusApi = audiusApi,
             pipedApi = pipedApi
+        )
+    }
+
+    suspend fun searchYouTubeVideos(
+        query: String,
+        pipedBaseUrl: String
+    ): Result<List<YouTubeVideoItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            YouTubeVideoClient.searchVideosOnly(
+                query = query,
+                pipedApi = pipedApi,
+                pipedBaseUrl = pipedBaseUrl
+            )
+        }
+    }
+
+    suspend fun fetchGeneralYouTubeSuggestions(query: String): List<SearchSuggestionItem> = withContext(Dispatchers.IO) {
+        val raw = YouTubeVideoClient.fetchGeneralYouTubeSuggestions(query)
+        raw.map { text ->
+            SearchSuggestionItem(
+                text = text,
+                kind = SuggestionKind.CATALOG,
+                subtitle = "YouTube"
+            )
+        }
+    }
+
+    suspend fun resolveYouTubeVideoStream(
+        videoId: String,
+        pipedBaseUrl: String,
+        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+    ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
+        YouTubeVideoClient.resolveVideoStream(
+            videoId = videoId,
+            pipedApi = pipedApi,
+            pipedBaseUrl = pipedBaseUrl,
+            videoQuality = videoQuality
+        )
+    }
+
+    suspend fun resolveVideoStreamForTrack(
+        track: Track,
+        pipedBaseUrl: String,
+        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+    ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
+        if (track.isLocal) return@withContext null
+        val videoId = BotBypassAudioResolver.lookupVideoIdForTrack(track)
+        if (videoId.isBlank()) return@withContext null
+        YouTubeVideoClient.resolveVideoStream(
+            videoId = videoId,
+            pipedApi = pipedApi,
+            pipedBaseUrl = pipedBaseUrl,
+            videoQuality = videoQuality
         )
     }
 

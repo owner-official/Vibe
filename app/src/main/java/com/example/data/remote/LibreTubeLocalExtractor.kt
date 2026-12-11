@@ -6,9 +6,14 @@ import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.RemotePlaylist
 import com.example.model.ResolvedAudioStream
+import com.example.model.ResolvedVideoStream
 import com.example.model.Track
 import com.example.model.TrackChapter
 import com.example.model.TrackSource
+import com.example.model.VideoQualityOption
+import com.example.model.VideoQualityPreference
+import com.example.model.YouTubeVideoItem
+import com.example.player.LibreTubeDashHelper
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -86,7 +91,16 @@ private class LibreTubeDownloader(private val client: OkHttpClient) : Downloader
             builder.header("Accept-Language", "en-US,en;q=0.9")
         }
 
-        if (url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true)) {
+        // CRITICAL (LibreTube Downloader fix):
+        // Never inject web consent cookies (`SOCS=CAI`) onto `/youtubei/v1/` mobile/VR/iOS API POSTs —
+        // attaching web cookies to mobile InnerTube requests triggers `LOGIN_REQUIRED` bot walls!
+        // Only attach `SOCS=CAI` on HTML web page GETs (`youtube.com/watch`, search HTML, etc.).
+        val isInnerTubeApi = url.contains("/youtubei/", ignoreCase = true)
+        val isYouTubeWebGet = !isInnerTubeApi &&
+            method.equals("GET", ignoreCase = true) &&
+            (url.contains("youtube.com", ignoreCase = true) || url.contains("youtu.be", ignoreCase = true))
+
+        if (isYouTubeWebGet) {
             val mergedCookie = when {
                 existingCookie.isNullOrBlank() -> "SOCS=CAI"
                 existingCookie.contains("SOCS=", ignoreCase = true) -> existingCookie
@@ -306,6 +320,50 @@ object LibreTubeLocalExtractor {
         }
     }
 
+    /**
+     * LibreTube general YouTube video search (returns all standard YouTube videos with no song bias).
+     */
+    fun searchVideosOnly(query: String): List<YouTubeVideoItem> {
+        ensureInitialized()
+        val service = ServiceList.YouTube
+        val clean = query.trim().ifBlank { return emptyList() }
+        return runCatching {
+            val handler = service.searchQHFactory.fromQuery(
+                clean,
+                listOf(YoutubeSearchQueryHandlerFactory.VIDEOS),
+                ""
+            )
+            SearchInfo.getInfo(service, handler).relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .mapNotNull { item ->
+                    val rawUrl = item.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    val videoId = extractVideoIdFromUrl(rawUrl).takeIf { it.length == 11 } ?: return@mapNotNull null
+                    val bestThumb = com.example.util.ArtworkUrlHelper.upgrade(
+                        item.thumbnails.maxByOrNull { it.width }?.url ?: item.thumbnails.firstOrNull()?.url
+                    ) ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                    val viewsText = if (item.viewCount > 0L) {
+                        "${com.example.model.formatCompactCount(item.viewCount)} views"
+                    } else {
+                        ""
+                    }
+                    YouTubeVideoItem(
+                        videoId = videoId,
+                        title = item.name?.takeIf { it.isNotBlank() } ?: "YouTube Video",
+                        channelName = item.uploaderName?.takeIf { it.isNotBlank() } ?: "YouTube",
+                        channelId = extractChannelId(item.uploaderUrl),
+                        thumbnailUrl = bestThumb,
+                        durationSeconds = item.duration.toInt().coerceAtLeast(0),
+                        viewCountText = viewsText,
+                        publishedText = item.textualUploadDate.orEmpty()
+                    )
+                }
+                .distinctBy { it.videoId }
+                .take(30)
+        }.onFailure {
+            Log.w(TAG, "LibreTube video search failed: ${it.message}")
+        }.getOrDefault(emptyList())
+    }
+
     fun searchArtists(query: String): List<Artist> {
         ensureInitialized()
         val service = ServiceList.YouTube
@@ -467,10 +525,10 @@ object LibreTubeLocalExtractor {
         )
 
         val streamDurationMs = streamInfo.duration.coerceAtLeast(0L) * 1000L
+        // Attach a clean Android mobile User-Agent (no desktop Firefox UA or web cookies) so OkHttpDataSource
+        // never sends `okhttp/4.x`, which googlevideo.com CDNs reject with HTTP 403.
         val matchedHeaders = mapOf(
-            "User-Agent" to DEFAULT_BROWSER_UA,
-            "Origin" to "https://www.youtube.com",
-            "Referer" to "https://www.youtube.com/"
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
         )
 
         if (chosen != null && !chosen.content.isNullOrBlank()) {
@@ -512,8 +570,8 @@ object LibreTubeLocalExtractor {
             return ResolvedAudioStream(
                 url = fallbackMuxed.content,
                 resolvedVia = "NewPipe Direct",
-                audioCodecLabel = "AAC",
-                bitrateKbps = 0,
+                audioCodecLabel = "M4A",
+                bitrateKbps = 128,
                 relatedTracks = relatedTracks,
                 chapters = chapters,
                 requestHeaders = matchedHeaders,
@@ -522,6 +580,207 @@ object LibreTubeLocalExtractor {
         }
 
         throw IllegalStateException("No playable audio stream found for this track.")
+    }
+
+    /**
+     * LibreTube Full-Local Video Extractor (`libre-tube/LibreTube` `DashHelper` + NewPipeExtractor).
+     *
+     * Extracts adaptive `videoOnlyStreams`, `audioStreams`, HLS master playlist, and progressive muxed
+     * streams from YouTube via NewPipeExtractor, synthesizes a real MPEG-DASH `.mpd` manifest with
+     * `SegmentBase` byte ranges for zero-stutter ABR playback, and honors the user's [videoQuality] setting.
+     */
+    fun extractLibreTubeVideoStream(
+        videoId: String,
+        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+    ): ResolvedVideoStream? {
+        val cleanId = videoId.removePrefix("yt://").trim()
+        if (cleanId.length != 11) return null
+        ensureInitialized()
+
+        return runCatching {
+            val service = ServiceList.YouTube
+            val streamInfo = StreamInfo.getInfo(service, "https://www.youtube.com/watch?v=$cleanId")
+            val durationSec = streamInfo.duration.coerceAtLeast(0L)
+            val durationMs = durationSec * 1000L
+
+            val audioStreams = streamInfo.audioStreams
+                .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+
+            val bestAudio = audioStreams
+                .filter { it.format == MediaFormat.M4A }
+                .maxByOrNull { it.averageBitrate }
+                ?: audioStreams
+                    .filter { it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA }
+                    .maxByOrNull { it.averageBitrate }
+                ?: audioStreams.maxByOrNull { it.averageBitrate }
+
+            val bestAudioUrl = bestAudio?.content
+            val audioCodecLabel = when (bestAudio?.format) {
+                MediaFormat.M4A -> "M4A"
+                MediaFormat.WEBMA_OPUS -> "Opus"
+                MediaFormat.WEBMA -> "WebM"
+                else -> bestAudio?.format?.name ?: "AAC"
+            }
+
+            // Build LibreTube MPEG-DASH representations from videoOnlyStreams + audioStreams
+            val dashVideos = streamInfo.videoOnlyStreams
+                .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+                .mapNotNull { vs ->
+                    val h = vs.height.takeIf { it > 0 }
+                        ?: Regex("""(\d{3,4})p""").find(vs.resolution.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: 0
+                    val w = vs.width.takeIf { it > 0 } ?: ((h * 16) / 9)
+                    if (h !in 144..2160) return@mapNotNull null
+                    val mime = vs.format?.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4"
+                    LibreTubeDashHelper.DashVideoRepresentation(
+                        itag = vs.itag,
+                        url = vs.content,
+                        mimeType = mime,
+                        codecs = vs.codec.orEmpty(),
+                        bitrate = vs.bitrate.coerceAtLeast(200_000),
+                        width = w,
+                        height = h,
+                        fps = vs.fps.coerceAtLeast(24),
+                        initStart = vs.initStart.toLong(),
+                        initEnd = vs.initEnd.toLong(),
+                        indexStart = vs.indexStart.toLong(),
+                        indexEnd = vs.indexEnd.toLong()
+                    )
+                }
+
+            val dashAudios = audioStreams.map { aus ->
+                val mime = aus.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
+                LibreTubeDashHelper.DashAudioRepresentation(
+                    itag = aus.itag,
+                    url = aus.content,
+                    mimeType = mime,
+                    codecs = aus.codec.orEmpty(),
+                    bitrate = (aus.averageBitrate.coerceAtLeast(64) * 1000),
+                    sampleRate = 44100,
+                    initStart = aus.initStart.toLong(),
+                    initEnd = aus.initEnd.toLong(),
+                    indexStart = aus.indexStart.toLong(),
+                    indexEnd = aus.indexEnd.toLong()
+                )
+            }
+
+            val options = mutableListOf<VideoQualityOption>()
+            val seenHeights = mutableSetOf<Int>()
+            var detectedAspectRatio = 16f / 9f
+
+            // Compute exact aspect ratio from highest-resolution stream (supports 9:16 Shorts & ultrawide!)
+            val allVideoStreams = streamInfo.videoOnlyStreams + streamInfo.videoStreams
+            val ratioSample = allVideoStreams
+                .filter { it.width > 0 && it.height > 0 }
+                .maxByOrNull { it.height }
+            if (ratioSample != null) {
+                detectedAspectRatio = (ratioSample.width.toFloat() / ratioSample.height.toFloat()).coerceIn(0.42f, 2.5f)
+            }
+
+            // 1. Synthesize LibreTube MPEG-DASH adaptive manifest ("Auto (DASH)")
+            val mpdXml = if (durationSec > 0L) {
+                LibreTubeDashHelper.createManifestXml(durationSec, dashVideos, dashAudios)
+            } else {
+                null
+            }
+            if (!mpdXml.isNullOrBlank() && !bestAudioUrl.isNullOrBlank()) {
+                val primaryDashVideo = dashVideos.firstOrNull { it.hasValidSegmentRanges() && it.height <= 720 }
+                    ?: dashVideos.firstOrNull { it.hasValidSegmentRanges() }
+                if (primaryDashVideo != null) {
+                    val maxDashH = dashVideos.filter { it.hasValidSegmentRanges() }.maxOfOrNull { it.height } ?: 720
+                    options.add(
+                        VideoQualityOption(
+                            label = "Auto (DASH)",
+                            height = maxDashH,
+                            videoUrl = primaryDashVideo.url,
+                            audioUrl = bestAudioUrl,
+                            isHls = false,
+                            isDash = true,
+                            dashManifestXml = mpdXml
+                        )
+                    )
+                }
+            }
+
+            // 2. HLS adaptive stream if provided by NewPipe
+            val hlsUrl = streamInfo.hlsUrl?.takeIf { it.startsWith("http") }
+            if (!hlsUrl.isNullOrBlank()) {
+                options.add(
+                    VideoQualityOption(
+                        label = "Auto (HD)",
+                        height = 1080,
+                        videoUrl = hlsUrl,
+                        audioUrl = null,
+                        isHls = true
+                    )
+                )
+            }
+
+            // 3. Discrete adaptive resolutions (1080p down to 144p, prefer H.264 MP4 over WebM for hardware decode)
+            if (!bestAudioUrl.isNullOrBlank()) {
+                val bestPerHeight = streamInfo.videoOnlyStreams
+                    .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") && it.height in 144..1080 }
+                    .groupBy { it.height }
+                    .mapValues { (_, list) ->
+                        list.sortedWith(
+                            compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                                it.format == MediaFormat.MPEG_4
+                            }.thenByDescending { it.bitrate }
+                        ).first()
+                    }
+                for ((h, vs) in bestPerHeight.entries.sortedByDescending { it.key }) {
+                    if (seenHeights.add(h)) {
+                        options.add(
+                            VideoQualityOption(
+                                label = "${h}p",
+                                height = h,
+                                videoUrl = vs.content,
+                                audioUrl = bestAudioUrl,
+                                isHls = false
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 4. Progressive muxed video+audio streams (720p/360p — single-request ultra-reliable fallback!)
+            val muxedSorted = streamInfo.videoStreams
+                .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+                .sortedByDescending { it.height }
+            for (ms in muxedSorted) {
+                val h = ms.height.takeIf { it > 0 } ?: 360
+                if (seenHeights.add(h)) {
+                    options.add(
+                        VideoQualityOption(
+                            label = "${h}p",
+                            height = h,
+                            videoUrl = ms.content,
+                            audioUrl = null,
+                            isHls = false
+                        )
+                    )
+                }
+            }
+
+            if (options.isEmpty()) return@runCatching null
+
+            val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(options, videoQuality)
+            ResolvedVideoStream(
+                videoId = cleanId,
+                options = options,
+                defaultOptionIndex = defaultIdx,
+                audioOnlyUrl = bestAudioUrl ?: hlsUrl ?: muxedSorted.firstOrNull()?.content,
+                audioCodecLabel = audioCodecLabel,
+                resolvedVia = if (mpdXml != null) "LibreTube DASH" else "LibreTube Direct",
+                requestHeaders = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+                ),
+                durationMs = durationMs,
+                aspectRatio = detectedAspectRatio
+            )
+        }.onFailure {
+            Log.w(TAG, "LibreTube video extract failed for $cleanId: ${it.message}")
+        }.getOrNull()
     }
 
     fun fetchRelatedTracks(videoIdOrUrl: String): List<Track> {

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_owners_vibe_logo_1796550059891"
+        android:drawable="@drawable/img_app_main_logo"
         android:gravity="center" />
 </layer-list>

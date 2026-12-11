@@ -1,7 +1,10 @@
 package com.example
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -26,6 +29,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
@@ -91,6 +95,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -125,10 +130,13 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.Track
 import com.example.ui.components.AddToPlaylistBottomSheet
+import com.example.ui.components.AppOpeningSplashScreen
+import com.example.ui.components.OwnerBrandTitle
 import com.example.ui.components.TextInputDialog
 import com.example.ui.components.TrackOptionsBottomSheet
 import com.example.ui.player.FullPlayerOverlay
 import com.example.ui.player.MiniPlayerBar
+import com.example.ui.player.YouTubeVideoPlayerOverlay
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
@@ -161,13 +169,45 @@ private sealed interface AppScreen {
 }
 
 class MainActivity : ComponentActivity() {
+
+    private var closeReceiverRegistered = false
+
+    private val closeAppReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == com.example.player.SonoraPlaybackService.ACTION_FINISH_ACTIVITY) {
+                closeActivityCleanly()
+            }
+        }
+    }
+
+    private fun closeActivityCleanly() {
+        runCatching { finishAndRemoveTask() }.onFailure { finishAffinity() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.example.player.SonoraPlaybackEngine.getInstance(applicationContext).clearClosedState()
+
+        val filter = IntentFilter(com.example.player.SonoraPlaybackService.ACTION_FINISH_ACTIVITY)
+        ContextCompat.registerReceiver(
+            this,
+            closeAppReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        closeReceiverRegistered = true
+
         setContent {
             val viewModel: MainViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
             val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(Unit) {
+                viewModel.playbackEngine.appCloseEvents.collect {
+                    closeActivityCleanly()
+                }
+            }
 
             SonoraTheme(
                 themeMode = prefs.themeMode,
@@ -180,6 +220,14 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        if (closeReceiverRegistered) {
+            runCatching { unregisterReceiver(closeAppReceiver) }
+            closeReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -191,6 +239,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+    val activeVideo by viewModel.activeVideo.collectAsStateWithLifecycle()
     val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
     val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
@@ -215,6 +264,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val currentScreen = backStack.lastOrNull() ?: AppScreen.RootTabs
 
     var isFullPlayerExpanded by remember { mutableStateOf(false) }
+    var showOpeningSplash by rememberSaveable { mutableStateOf(true) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
     var createPlaylistWithTrack by remember { mutableStateOf<Track?>(null) }
@@ -304,11 +354,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
         )
 
-        // Dynamix-inspired blurred cover-art ambient wash across top of the app
-        val activeArtUrl = remember(playbackState.currentTrack?.artworkUrl) {
-            com.example.util.ArtworkUrlHelper.upgrade(playbackState.currentTrack?.artworkUrl)
+        // Dynamix-inspired blurred cover-art ambient wash across top of the app (supports offline covers too)
+        val activeArtModel = remember(playbackState.currentTrack?.artworkUrl) {
+            com.example.util.ArtworkUrlHelper.toCoilModel(playbackState.currentTrack?.artworkUrl)
         }
-        if (prefs.coverAdaptiveTheme && !activeArtUrl.isNullOrBlank()) {
+        if (prefs.coverAdaptiveTheme && activeArtModel != null) {
             val bgModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 Modifier
                     .fillMaxWidth()
@@ -323,7 +373,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
             AsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(activeArtUrl)
+                    .data(activeArtModel)
                     .crossfade(500)
                     .size(200)
                     .build(),
@@ -468,10 +518,17 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 ),
                                 title = {
                                     OwnerBrandTitle(
-                                        accentColor = MaterialTheme.colorScheme.primary
+                                        accentColor = coverPalette.accent,
+                                        isPlaying = playbackState.isPlaying
                                     )
                                 },
                                 actions = {
+                                    val actionBorderBrush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.24f),
+                                            coverPalette.accent.copy(alpha = 0.16f)
+                                        )
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
@@ -481,10 +538,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         Surface(
                                             onClick = { pushScreen(AppScreen.Search) },
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                                             contentColor = MaterialTheme.colorScheme.onBackground,
                                             border = if (isDarkTheme) {
-                                                BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+                                                BorderStroke(0.85.dp, actionBorderBrush)
                                             } else null,
                                             modifier = Modifier.size(40.dp)
                                         ) {
@@ -508,10 +565,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         Surface(
                                             onClick = { pushScreen(AppScreen.Settings) },
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                                             contentColor = MaterialTheme.colorScheme.onBackground,
                                             border = if (isDarkTheme) {
-                                                BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f))
+                                                BorderStroke(0.85.dp, actionBorderBrush)
                                             } else null,
                                             modifier = Modifier.size(40.dp)
                                         ) {
@@ -623,6 +680,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 downloadedTrackIds = downloadedTrackIds,
                                                 subscribedArtists = subscribedArtists,
                                                 currentTrackId = playbackState.currentTrack?.id,
+                                                isPlaying = playbackState.isPlaying,
                                                 likedTrackIds = likedTrackIds,
                                                 onUpdateOwnerProfile = viewModel::setOwnerProfile,
                                                 onToggleCoverAdaptiveTheme = viewModel::setCoverAdaptiveTheme,
@@ -720,6 +778,37 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         viewModel.openRemotePlaylist(pl)
                                         pushScreen(AppScreen.PlaylistDetail)
                                     },
+                                    onPlayVideoList = { videos, idx, sourceLabel, startInVideo ->
+                                        viewModel.playYouTubeVideoList(
+                                            videos = videos,
+                                            startIndex = idx,
+                                            sourceLabel = sourceLabel,
+                                            startInVideoMode = startInVideo
+                                        )
+                                        isFullPlayerExpanded = true
+                                    },
+                                    onOpenVideo = { video ->
+                                        val list = searchState.videos.ifEmpty { listOf(video) }
+                                        val idx = list.indexOfFirst { it.videoId == video.videoId }.coerceAtLeast(0)
+                                        viewModel.playYouTubeVideoList(
+                                            videos = list,
+                                            startIndex = idx,
+                                            sourceLabel = "Videos · ${searchState.query}",
+                                            startInVideoMode = true
+                                        )
+                                        isFullPlayerExpanded = true
+                                    },
+                                    onPlayVideoAudioOnly = { video ->
+                                        val list = searchState.videos.ifEmpty { listOf(video) }
+                                        val idx = list.indexOfFirst { it.videoId == video.videoId }.coerceAtLeast(0)
+                                        viewModel.playYouTubeVideoList(
+                                            videos = list,
+                                            startIndex = idx,
+                                            sourceLabel = "Videos · ${searchState.query}",
+                                            startInVideoMode = false
+                                        )
+                                        isFullPlayerExpanded = true
+                                    },
                                     bottomContentPadding = listBottomPadding
                                 )
 
@@ -734,6 +823,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     onAmoledChange = viewModel::setAmoledBlack,
                                     onDynamicColorChange = viewModel::setDynamicColor,
                                     onAudioQualityChange = viewModel::setAudioQuality,
+                                    onVideoQualityChange = viewModel::setVideoQuality,
                                     onAudioFormatChange = viewModel::setAudioFormat,
                                     onSponsorBlockChange = viewModel::setSponsorBlockEnabled,
                                     onRadioAutoplayChange = viewModel::setRadioAutoplayEnabled,
@@ -882,9 +972,12 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         AnimatedVisibility(
             visible = isFullPlayerExpanded && playbackState.currentTrack != null,
             enter = slideInVertically(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
                 initialOffsetY = { it }
-            ) + fadeIn(tween(220)),
+            ) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
             exit = slideOutVertically(
                 animationSpec = tween(250, easing = FastOutSlowInEasing),
                 targetOffsetY = { it }
@@ -892,6 +985,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         ) {
             val activeTrackId = playbackState.currentTrack?.id
             FullPlayerOverlay(
+                playbackEngine = viewModel.playbackEngine,
                 playbackState = playbackState,
                 currentQuality = prefs.audioQuality,
                 isLiked = activeTrackId != null && likedTrackIds.contains(activeTrackId),
@@ -926,7 +1020,57 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 onAudioQualityChange = viewModel::setAudioQuality,
                 onStartSleepTimer = { viewModel.playbackEngine.startSleepTimer(it) },
                 onSleepEndOfTrack = { viewModel.playbackEngine.setSleepTimerEndOfTrack() },
-                onCancelSleepTimer = { viewModel.playbackEngine.cancelSleepTimer() }
+                onCancelSleepTimer = { viewModel.playbackEngine.cancelSleepTimer() },
+                onToggleVideoMode = viewModel::setVideoMode,
+                onSelectVideoQuality = viewModel::selectVideoQuality
+            )
+        }
+
+        // Full-Screen In-App YouTube Video & Audio-Only Player Overlay (retained for deep links)
+        AnimatedVisibility(
+            visible = activeVideo != null,
+            enter = slideInVertically(
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                initialOffsetY = { it / 2 }
+            ) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                targetOffsetY = { it / 2 }
+            ) + fadeOut(tween(180))
+        ) {
+            activeVideo?.let { session ->
+                YouTubeVideoPlayerOverlay(
+                    video = session.video,
+                    initialAudioOnly = session.startAudioOnly,
+                    relatedVideos = searchState.videos,
+                    resolveStream = viewModel::resolveYouTubeVideoStream,
+                    onSelectVideo = { nextVideo, audioOnly ->
+                        viewModel.openYouTubeVideo(nextVideo, startAudioOnly = audioOnly)
+                    },
+                    onPlayInBackgroundAudio = { currentVideo, posMs ->
+                        viewModel.playYouTubeVideoInBackgroundAudio(
+                            video = currentVideo,
+                            relatedVideos = searchState.videos,
+                            resumePositionMs = posMs
+                        )
+                    },
+                    onClose = { viewModel.closeYouTubeVideo() }
+                )
+            }
+        }
+
+        // Cinematic Royal Sapphire Opening Splash Screen with new main app logo
+        AnimatedVisibility(
+            visible = showOpeningSplash,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(420, easing = FastOutSlowInEasing)) +
+                scaleOut(targetScale = 1.06f, animationSpec = tween(420, easing = FastOutSlowInEasing))
+        ) {
+            AppOpeningSplashScreen(
+                onFinished = { showOpeningSplash = false }
             )
         }
     }
@@ -1007,7 +1151,11 @@ private fun FloatingNavigationIsland(
     }
     val borderBrush = Brush.verticalGradient(
         colors = if (isDarkTheme) {
-            listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.05f))
+            listOf(
+                Color.White.copy(alpha = 0.24f),
+                coverPalette.accent.copy(alpha = 0.18f),
+                Color.White.copy(alpha = 0.05f)
+            )
         } else {
             listOf(
                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
@@ -1016,25 +1164,25 @@ private fun FloatingNavigationIsland(
         }
     )
     val selectedColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.primary
-    val unselectedColor = if (isDarkTheme) Color.White.copy(alpha = 0.50f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val unselectedColor = if (isDarkTheme) Color.White.copy(alpha = 0.52f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 22.dp),
+            .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = 18.dp,
+                    elevation = 22.dp,
                     shape = capsuleShape,
-                    ambientColor = Color.Black.copy(alpha = 0.45f),
-                    spotColor = Color.Black.copy(alpha = 0.62f)
+                    ambientColor = coverPalette.accent.copy(alpha = 0.28f),
+                    spotColor = Color.Black.copy(alpha = 0.72f)
                 )
                 .clip(capsuleShape)
-                .border(0.75.dp, borderBrush, capsuleShape),
+                .border(0.85.dp, borderBrush, capsuleShape),
             color = capsuleBg,
             contentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface,
             shape = capsuleShape
@@ -1042,6 +1190,19 @@ private fun FloatingNavigationIsland(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .drawBehind {
+                        if (isDarkTheme) {
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        coverPalette.accent.copy(alpha = 0.10f),
+                                        coverPalette.secondary.copy(alpha = 0.08f),
+                                        coverPalette.accent.copy(alpha = 0.10f)
+                                    )
+                                )
+                            )
+                        }
+                    }
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -1050,8 +1211,8 @@ private fun FloatingNavigationIsland(
                     val selected = activeTab == tab
                     val label = stringResource(tab.labelRes)
                     val targetPillBg = if (selected) {
-                        if (isDarkTheme) lerp(Color.White.copy(alpha = 0.14f), coverPalette.accent.copy(alpha = 0.28f), 0.45f)
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                        if (isDarkTheme) lerp(Color.White.copy(alpha = 0.14f), coverPalette.accent.copy(alpha = 0.34f), 0.52f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
                     } else {
                         Color.Transparent
                     }
@@ -1066,8 +1227,8 @@ private fun FloatingNavigationIsland(
                         label = "nav_icon_tint"
                     )
                     val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.08f else 0.96f,
-                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                        targetValue = if (selected) 1.10f else 0.95f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
                         label = "nav_icon_scale"
                     )
 
@@ -1076,6 +1237,15 @@ private fun FloatingNavigationIsland(
                             .weight(1f)
                             .clip(CircleShape)
                             .background(pillBg)
+                            .then(
+                                if (selected && isDarkTheme) {
+                                    Modifier.border(
+                                        width = 0.7.dp,
+                                        color = Color.White.copy(alpha = 0.18f),
+                                        shape = CircleShape
+                                    )
+                                } else Modifier
+                            )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -1107,221 +1277,6 @@ private fun FloatingNavigationIsland(
                     }
                 }
             }
-        }
-    }
-}
-
-/**
- * Crown emblem + Owner's Vibe wordmark linked by a smooth GPU-animated golden glow line
- * sweeping continuously from the crown edge across the brand title.
- */
-@Composable
-private fun OwnerBrandTitle(
-    accentColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "crown_brand_glow")
-    val beamProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "glow_beam_progress"
-    )
-    val crownPulse by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "crown_aura_pulse"
-    )
-
-    val goldBright = Color(0xFFFFE594)
-    val goldMid = Color(0xFFF6B93B)
-    val goldDeep = Color(0xFFD98E14)
-    val cyanSonic = Color(0xFF00E5FF)
-
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(41.dp)
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                goldBright.copy(alpha = 0.42f * crownPulse),
-                                cyanSonic.copy(alpha = 0.16f * crownPulse),
-                                Color.Transparent
-                            ),
-                            center = center,
-                            radius = size.maxDimension * 0.74f
-                        )
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .shadow(
-                        elevation = 9.dp,
-                        shape = RoundedCornerShape(13.dp),
-                        ambientColor = goldMid.copy(alpha = 0.48f),
-                        spotColor = goldDeep.copy(alpha = 0.62f)
-                    )
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF171A28),
-                                Color(0xFF0F111A),
-                                Color(0xFF1E170B)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.25.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                goldBright.copy(alpha = 0.95f),
-                                goldMid.copy(alpha = 0.80f),
-                                cyanSonic.copy(alpha = 0.55f),
-                                goldDeep.copy(alpha = 0.85f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(13.dp)
-                    )
-                    .testTag("top_left_crown_logo"),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_owner_crown),
-                    contentDescription = "Owner's Vibe Crown Logo",
-                    tint = Color.Unspecified,
-                    modifier = Modifier.size(24.dp)
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .padding(start = 2.dp)
-                .width(IntrinsicSize.Max)
-        ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.35).sp
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp)
-            )
-
-            // Animated glow line flowing from the Crown edge seamlessly underneath "Owner's Vibe"
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(7.dp)
-            ) {
-                val cy = size.height / 2f
-                val w = size.width
-
-                // Subtle persistent gold-to-accent bridge rail starting right next to the crown
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to goldBright.copy(alpha = 0.65f),
-                            0.35f to goldMid.copy(alpha = 0.36f),
-                            0.75f to accentColor.copy(alpha = 0.25f),
-                            1.0f to Color.Transparent
-                        )
-                    ),
-                    start = Offset(0f, cy),
-                    end = Offset(w, cy),
-                    strokeWidth = 1.6.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-
-                // Smooth sweeping glow comet originating at the crown (x = 0) and gliding across Owner's Vibe
-                val headX = (beamProgress * (w + 24.dp.toPx())) - 8.dp.toPx()
-                val tailSpan = w * 0.42f
-                val tailStartX = (headX - tailSpan).coerceAtLeast(0f)
-                val clampedEndX = headX.coerceIn(0f, w)
-
-                // Smooth fade in/out envelope so the loop has zero flicker
-                val envelope = kotlin.math.sin(beamProgress * Math.PI).toFloat().coerceIn(0f, 1f)
-
-                if (clampedEndX > tailStartX) {
-                    // Outer soft bloom
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                goldMid.copy(alpha = 0.42f * envelope),
-                                goldBright.copy(alpha = 0.72f * envelope)
-                            ),
-                            startX = tailStartX,
-                            endX = clampedEndX
-                        ),
-                        start = Offset(tailStartX, cy),
-                        end = Offset(clampedEndX, cy),
-                        strokeWidth = 4.5.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    // Bright crisp inner beam
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                goldBright.copy(alpha = 0.85f * envelope),
-                                Color.White.copy(alpha = 0.95f * envelope)
-                            ),
-                            startX = tailStartX,
-                            endX = clampedEndX
-                        ),
-                        start = Offset(tailStartX, cy),
-                        end = Offset(clampedEndX, cy),
-                        strokeWidth = 1.8.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-
-                // Origin spark anchored at crown right edge
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.85f * crownPulse),
-                            goldBright.copy(alpha = 0.48f * crownPulse),
-                            Color.Transparent
-                        ),
-                        center = Offset(1.5.dp.toPx(), cy),
-                        radius = 4.dp.toPx()
-                    ),
-                    radius = 4.dp.toPx(),
-                    center = Offset(1.5.dp.toPx(), cy)
-                )
-            }
-
-            Text(
-                text = "HI-RES AUDIO",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 9.5.sp,
-                    letterSpacing = 1.4.sp,
-                    fontWeight = FontWeight.SemiBold
-                ),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.86f),
-                maxLines = 1,
-                modifier = Modifier.padding(start = 8.dp)
-            )
         }
     }
 }

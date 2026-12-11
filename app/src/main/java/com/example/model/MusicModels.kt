@@ -90,6 +90,72 @@ enum class AudioFormatPreference(val label: String) {
     OPUS("WebM (Opus)")
 }
 
+enum class VideoQualityPreference(
+    val label: String,
+    val subtitle: String,
+    val badge: String,
+    val maxHeight: Int,
+    val dataUsageLabel: String,
+    val youtubeEmbedQuality: String
+) {
+    AUTO(
+        label = "Auto (Adaptive DASH)",
+        subtitle = "LibreTube adaptive streaming — adjusts smoothly to your network",
+        badge = "AUTO",
+        maxHeight = Int.MAX_VALUE,
+        dataUsageLabel = "Smart",
+        youtubeEmbedQuality = "auto"
+    ),
+    P1080(
+        label = "Full HD (1080p)",
+        subtitle = "Sharp 1080p HD video with studio audio",
+        badge = "1080P",
+        maxHeight = 1080,
+        dataUsageLabel = "~25 MB/min",
+        youtubeEmbedQuality = "hd1080"
+    ),
+    P720(
+        label = "HD (720p)",
+        subtitle = "Crisp HD video balanced for fast loading",
+        badge = "720P",
+        maxHeight = 720,
+        dataUsageLabel = "~14 MB/min",
+        youtubeEmbedQuality = "hd720"
+    ),
+    P480(
+        label = "Standard (480p)",
+        subtitle = "Smooth playback with moderate mobile data usage",
+        badge = "480P",
+        maxHeight = 480,
+        dataUsageLabel = "~7 MB/min",
+        youtubeEmbedQuality = "large"
+    ),
+    P360(
+        label = "Data Saver (360p)",
+        subtitle = "Fast start on mobile networks with low data use",
+        badge = "360P",
+        maxHeight = 360,
+        dataUsageLabel = "~4 MB/min",
+        youtubeEmbedQuality = "medium"
+    ),
+    P240(
+        label = "Low Data (240p)",
+        subtitle = "Lightweight video for slow connections",
+        badge = "240P",
+        maxHeight = 240,
+        dataUsageLabel = "~2.5 MB/min",
+        youtubeEmbedQuality = "small"
+    ),
+    P144(
+        label = "Ultra Saver (144p)",
+        subtitle = "Minimum data consumption for weak cellular signal",
+        badge = "144P",
+        maxHeight = 144,
+        dataUsageLabel = "~1.2 MB/min",
+        youtubeEmbedQuality = "tiny"
+    )
+}
+
 data class SponsorSegment(
     val uuid: String,
     val startMs: Long,
@@ -134,7 +200,55 @@ data class ResolvedAudioStream(
     val relatedTracks: List<Track> = emptyList(),
     val chapters: List<TrackChapter> = emptyList(),
     val requestHeaders: Map<String, String> = emptyMap(),
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val localArtworkUri: String? = null
+)
+
+data class YouTubeVideoItem(
+    val videoId: String,
+    val title: String,
+    val channelName: String,
+    val channelId: String = "",
+    val thumbnailUrl: String,
+    val durationSeconds: Int = 0,
+    val viewCountText: String = "",
+    val publishedText: String = ""
+) {
+    fun toAudioTrack(): Track = Track(
+        id = videoId,
+        title = title,
+        artistId = channelId,
+        artistName = channelName.ifBlank { "YouTube" },
+        artworkUrl = thumbnailUrl.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+        streamUrl = "yt://$videoId",
+        durationSeconds = durationSeconds,
+        genre = "YouTube",
+        isLocal = false,
+        source = TrackSource.YOUTUBE_MUSIC
+    )
+}
+
+data class VideoQualityOption(
+    val label: String,
+    val height: Int,
+    val videoUrl: String,
+    val audioUrl: String? = null,
+    val isHls: Boolean = false,
+    val isDash: Boolean = false,
+    val dashManifestXml: String? = null
+)
+
+data class ResolvedVideoStream(
+    val videoId: String,
+    val options: List<VideoQualityOption>,
+    val defaultOptionIndex: Int = 0,
+    val audioOnlyUrl: String? = null,
+    val audioCodecLabel: String = "",
+    val resolvedVia: String = "",
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val durationMs: Long = 0L,
+    val aspectRatio: Float = 16f / 9f,
+    val isEmbeddedFallback: Boolean = false
 )
 
 data class PipedInstanceInfo(
@@ -184,7 +298,8 @@ data class Track(
     val playCount: Long = 0L,
     val favoriteCount: Long = 0L,
     val isLocal: Boolean = false,
-    val source: TrackSource = TrackSource.AUDIUS
+    val source: TrackSource = TrackSource.AUDIUS,
+    val extraArtistCredits: String = ""
 )
 
 data class Artist(
@@ -220,6 +335,7 @@ data class UserPreferences(
     val streamSource: StreamSourceMode = StreamSourceMode.YOUTUBE_MUSIC,
     val pipedInstanceUrl: String = "https://pipedapi.kavin.rocks",
     val audioQuality: AudioQualityPreference = AudioQualityPreference.VERY_HIGH,
+    val videoQuality: VideoQualityPreference = VideoQualityPreference.P720,
     val audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
     val proxyPipedStreams: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
@@ -241,6 +357,7 @@ data class PlaybackState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
@@ -257,6 +374,15 @@ data class PlaybackState(
     val chapters: List<TrackChapter> = emptyList(),
     val lyrics: TrackLyrics? = null,
     val isLoadingLyrics: Boolean = false,
+    val isVideoMode: Boolean = false,
+    val isVideoLoading: Boolean = false,
+    val isEmbeddedVideoActive: Boolean = false,
+    val embeddedVideoId: String? = null,
+    val videoAspectRatio: Float = 16f / 9f,
+    val videoQualityOptions: List<VideoQualityOption> = emptyList(),
+    val selectedVideoQualityIndex: Int = 0,
+    val preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.P720,
+    val videoErrorMessage: String? = null,
     val errorMessage: String? = null
 )
 
