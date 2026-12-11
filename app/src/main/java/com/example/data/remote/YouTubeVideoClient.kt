@@ -20,7 +20,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.URLEncoder
 import java.util.concurrent.atomic.AtomicInteger
@@ -88,6 +87,7 @@ object YouTubeVideoClient {
         val endpointHost: String = "https://www.youtube.com",
         val isEmbedded: Boolean = false,
         val attachWebVisitorContext: Boolean = false,
+        val attachMobileVisitorId: Boolean = false,
         val extraFields: Map<String, Any> = emptyMap()
     )
 
@@ -99,6 +99,7 @@ object YouTubeVideoClient {
             clientVersion = "20.10.4",
             headerClientId = "5",
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            attachMobileVisitorId = true,
             extraFields = mapOf(
                 "deviceMake" to "Apple",
                 "deviceModel" to "iPhone16,2",
@@ -113,6 +114,7 @@ object YouTubeVideoClient {
             clientVersion = "1.65.10",
             headerClientId = "28",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
             extraFields = mapOf(
                 "deviceMake" to "Oculus",
                 "deviceModel" to "Quest 3",
@@ -128,6 +130,7 @@ object YouTubeVideoClient {
             clientVersion = "1.60.19",
             headerClientId = "28",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
             extraFields = mapOf(
                 "deviceMake" to "Oculus",
                 "deviceModel" to "Quest 3",
@@ -136,7 +139,23 @@ object YouTubeVideoClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 4. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
+        // 4. ANDROID_VR 1.43.32 — legacy Oculus client with direct unencrypted streams
+        VideoPlayerClientSpec(
+            label = "YouTube VR Legacy",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.43.32",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest",
+                "osName" to "Android",
+                "osVersion" to "12L",
+                "androidSdkVersion" to 32
+            )
+        ),
+        // 5. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
         VideoPlayerClientSpec(
             label = "YouTube TV Embed",
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -146,20 +165,35 @@ object YouTubeVideoClient {
             isEmbedded = true,
             attachWebVisitorContext = true
         ),
-        // 5. ANDROID_CREATOR 24.30.100 — YouTube Studio Android mobile client
+        // 6. ANDROID_CREATOR 24.30.100 — YouTube Studio Android mobile client
         VideoPlayerClientSpec(
             label = "YouTube Studio",
             clientName = "ANDROID_CREATOR",
             clientVersion = "24.30.100",
             headerClientId = "14",
             userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
+            attachMobileVisitorId = true,
             extraFields = mapOf(
                 "osName" to "Android",
                 "osVersion" to "14",
                 "androidSdkVersion" to 34
             )
         ),
-        // 6. WEB_EMBEDDED_PLAYER — embedded web client with live visitorData
+        // 7. ANDROID_TESTSUITE 1.9 — Google QA test Android client
+        VideoPlayerClientSpec(
+            label = "YouTube TestSuite",
+            clientName = "ANDROID_TESTSUITE",
+            clientVersion = "1.9",
+            headerClientId = "30",
+            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "osName" to "Android",
+                "osVersion" to "11",
+                "androidSdkVersion" to 30
+            )
+        ),
+        // 8. WEB_EMBEDDED_PLAYER — embedded web client with live visitorData
         VideoPlayerClientSpec(
             label = "YouTube Web Embed",
             clientName = "WEB_EMBEDDED_PLAYER",
@@ -612,13 +646,16 @@ object YouTubeVideoClient {
         val aspectRatioDeferred = async {
             runCatching { fetchOEmbedAspectRatio(videoId) }.getOrDefault(16f / 9f)
         }
-        // Warm web session only for embedded clients (non-blocking if already warm)
+        // Warm web & mobile visitor sessions concurrently (non-blocking if already warm)
         val sessionDeferred = async {
             runCatching { ensureYouTubeWebSession() }
         }
+        val mobileVisitorDeferred = async {
+            runCatching { YouTubeMusicInnerTubeClient.getOrFetchMobileVisitorData() }.getOrNull()
+        }
 
         // 1. TRUE FIRST-WINNER PARALLEL RACE across LibreTube Full-Local (NewPipe DASH MPD)
-        //    AND all 6 InnerTube clients (iOS HLS, Android VR DASH, TV Embed, Studio, Web Embed)!
+        //    AND all 8 InnerTube clients (iOS HLS, Android VR DASH, TV Embed, Studio, TestSuite, Web Embed)!
         //    Uses a Channel so the FIRST verified playable stream wins IMMEDIATELY — a slow client
         //    can NEVER cancel or discard a fast winner!
         val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(7_000L) {
@@ -641,14 +678,20 @@ object YouTubeVideoClient {
                     }
                 }
 
-                // Racers B..G: All 6 InnerTube video clients in parallel
+                // Racers B..I: All 8 InnerTube video clients in parallel
                 for (spec in playerClients) {
                     launch(Dispatchers.IO) {
                         try {
-                            if (spec.attachWebVisitorContext) {
-                                withTimeoutOrNull(1_200L) { sessionDeferred.await() }
+                            val vd = when {
+                                spec.attachWebVisitorContext -> {
+                                    withTimeoutOrNull(1_200L) { sessionDeferred.await() }
+                                    cachedVisitorData
+                                }
+                                spec.attachMobileVisitorId -> {
+                                    withTimeoutOrNull(800L) { mobileVisitorDeferred.await() }
+                                }
+                                else -> null
                             }
-                            val vd = if (spec.attachWebVisitorContext) cachedVisitorData else null
                             val keySuffix = if (spec.attachWebVisitorContext) {
                                 cachedApiKey?.takeIf { it.isNotBlank() }?.let { "&key=$it" } ?: ""
                             } else {
@@ -679,6 +722,7 @@ object YouTubeVideoClient {
         }
 
         if (parallelNativeWinner != null) {
+            BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(parallelNativeWinner)
             Log.i(
                 YTV_TAG,
                 "Verified native video stream for $videoId via ${parallelNativeWinner.resolvedVia} (${parallelNativeWinner.options.getOrNull(parallelNativeWinner.defaultOptionIndex)?.label}, pref=${videoQuality.badge})"
@@ -703,9 +747,9 @@ object YouTubeVideoClient {
                 }
                 launch(Dispatchers.IO) {
                     try {
-                        val candidateHosts = linkedSetOf(pipedBaseUrl.trimEnd('/')).apply {
-                            addAll(FALLBACK_PIPED_HOSTS)
-                        }.filter { it.startsWith("https://") }.take(2)
+                        val candidateHosts = BotBypassAudioResolver
+                            .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
+                            .take(3)
                         for (host in candidateHosts) {
                             val hit = runCatching {
                                 val resp = pipedApi.getStreams("$host/streams/$videoId")
@@ -730,6 +774,7 @@ object YouTubeVideoClient {
         }
 
         if (proxyWinner != null) {
+            BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(proxyWinner)
             Log.i(YTV_TAG, "Verified proxy video stream for $videoId via ${proxyWinner.resolvedVia}")
             return@withContext proxyWinner
         }
@@ -743,6 +788,37 @@ object YouTubeVideoClient {
             aspectRatio = detectedRatio,
             videoQuality = videoQuality
         )
+    }
+
+    /**
+     * Resolves a verified Audio-Only stream directly from any playable YouTube video so users can listen
+     * to any video as a pure audio song without streaming video frames.
+     */
+    suspend fun resolveAudioOnlyFromVideo(
+        videoId: String,
+        pipedApi: PipedApiService,
+        pipedBaseUrl: String
+    ): com.example.model.ResolvedAudioStream? {
+        BotBypassAudioResolver.getCachedVerifiedVideoAudio(videoId)?.let { return it }
+        val resolved = resolveVideoStream(
+            videoId = videoId,
+            pipedApi = pipedApi,
+            pipedBaseUrl = pipedBaseUrl,
+            videoQuality = VideoQualityPreference.P360
+        ) ?: return null
+        if (resolved.isEmbeddedFallback) return null
+        val audioUrl = resolved.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        val audioStream = com.example.model.ResolvedAudioStream(
+            url = audioUrl,
+            resolvedVia = resolved.resolvedVia.ifBlank { "Video Audio" },
+            audioCodecLabel = resolved.audioCodecLabel.ifBlank { "M4A" },
+            requestHeaders = resolved.requestHeaders.ifEmpty {
+                mapOf("User-Agent" to BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT)
+            },
+            durationMs = resolved.durationMs
+        )
+        BotBypassAudioResolver.cacheVerifiedVideoAudio(videoId, audioStream)
+        return audioStream
     }
 
     fun buildEmbeddedFallbackStream(
@@ -847,13 +923,21 @@ object YouTubeVideoClient {
 
     /**
      * Probes candidate quality options (starting with the user's Settings-matched option, then DASH/HLS,
-     * then muxed/adaptive) so ExoPlayer NEVER tries to play a 403-blocked URL!
+     * then muxed/adaptive) with URL memoization so ExoPlayer NEVER plays a 403 URL, and repairs
+     * `audioOnlyUrl` if the primary adaptive audio URL failed while HLS or muxed MP4 succeeded.
      */
     private fun selectVerifiedPlayableStream(
         candidate: ResolvedVideoStream,
         videoQuality: VideoQualityPreference = VideoQualityPreference.P720
     ): ResolvedVideoStream? {
         if (candidate.options.isEmpty()) return null
+        val probeCache = HashMap<String, Boolean>()
+        fun checkUrl(url: String, isHls: Boolean): Boolean {
+            return probeCache.getOrPut("$isHls|$url") {
+                isVideoUrlReachable(url, isHls, candidate.requestHeaders)
+            }
+        }
+
         val preferredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(candidate.options, videoQuality)
         val checkOrder = buildList {
             if (preferredIdx in candidate.options.indices) add(preferredIdx)
@@ -872,15 +956,38 @@ object YouTubeVideoClient {
             candidate.options.indices.forEach { idx ->
                 if (idx !in this) add(idx)
             }
-        }.take(5)
+        }
 
         for (idx in checkOrder) {
             val opt = candidate.options[idx]
-            val videoOk = isVideoUrlReachable(opt.videoUrl, opt.isHls, candidate.requestHeaders)
-            val audioOk = opt.audioUrl.isNullOrBlank() ||
-                isVideoUrlReachable(opt.audioUrl, false, candidate.requestHeaders)
+            val videoOk = checkUrl(opt.videoUrl, opt.isHls)
+            val audioOk = opt.audioUrl.isNullOrBlank() || checkUrl(opt.audioUrl, false)
             if (videoOk && audioOk) {
-                return candidate.copy(defaultOptionIndex = idx)
+                val origAudio = candidate.audioOnlyUrl
+                val origAudioOk = !origAudio.isNullOrBlank() && checkUrl(
+                    origAudio,
+                    com.example.player.YouTubeChunkedDataSource.isPassthroughUrl(origAudio)
+                )
+                val repairedAudioUrl = when {
+                    origAudioOk -> origAudio
+                    !opt.audioUrl.isNullOrBlank() && audioOk -> opt.audioUrl
+                    else -> {
+                        candidate.options.firstOrNull { it.isHls && checkUrl(it.videoUrl, true) }?.videoUrl
+                            ?: opt.videoUrl
+                    }
+                }
+                val repairedCodec = if (origAudioOk || (!opt.audioUrl.isNullOrBlank() && repairedAudioUrl == opt.audioUrl)) {
+                    candidate.audioCodecLabel
+                } else if (com.example.player.YouTubeChunkedDataSource.isPassthroughUrl(repairedAudioUrl)) {
+                    "HLS Audio"
+                } else {
+                    "MP4 Audio"
+                }
+                return candidate.copy(
+                    defaultOptionIndex = idx,
+                    audioOnlyUrl = repairedAudioUrl,
+                    audioCodecLabel = repairedCodec
+                )
             }
         }
         return null
@@ -896,6 +1003,19 @@ object YouTubeVideoClient {
         val isGoogleVideo = !treatAsHls && url.contains("googlevideo.com", ignoreCase = true) &&
             url.contains("videoplayback", ignoreCase = true)
 
+        fun applyProbeHeaders(rb: Request.Builder) {
+            var hasUa = false
+            headers.forEach { (k, v) ->
+                if (v.isNotBlank()) {
+                    rb.header(k, v)
+                    if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+                }
+            }
+            if (!hasUa) {
+                rb.header("User-Agent", BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT)
+            }
+        }
+
         fun probeOnce(useQueryRange: Boolean): Boolean {
             return runCatching {
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
@@ -907,7 +1027,7 @@ object YouTubeVideoClient {
                 if (!treatAsHls && !(isGoogleVideo && useQueryRange)) {
                     rb.header("Range", if (isGoogleVideo) "bytes=0-16383" else "bytes=0-4095")
                 }
-                headers.forEach { (k, v) -> if (v.isNotBlank()) rb.header(k, v) }
+                applyProbeHeaders(rb)
                 NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
                     if (resp.code !in 200..299 && resp.code != 301 && resp.code != 302) return@use false
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
@@ -920,17 +1040,21 @@ object YouTubeVideoClient {
                             return@use false
                         }
                         // Verify at least one variant playlist inside the HLS master manifest is reachable
-                        val variantUrls = masterTxt.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.startsWith("http") }
-                            .take(3)
-                            .toList()
+                        val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
+                        val variantUrls = buildList {
+                            masterTxt.lineSequence().forEach { rawLine ->
+                                val line = rawLine.trim()
+                                if (line.startsWith("http")) {
+                                    add(line)
+                                } else if (line.contains("URI=\"http", ignoreCase = true)) {
+                                    uriAttrRegex.find(line)?.groupValues?.getOrNull(1)?.let { add(it) }
+                                }
+                            }
+                        }.distinct().take(3)
                         if (variantUrls.isNotEmpty()) {
                             val anyVariantOk = variantUrls.any { variant ->
                                 runCatching {
-                                    val vReq = Request.Builder().url(variant).apply {
-                                        headers.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
-                                    }.build()
+                                    val vReq = Request.Builder().url(variant).also { applyProbeHeaders(it) }.build()
                                     NetworkModule.fastProbeHttpClient.newCall(vReq).execute().use { vr ->
                                         vr.code in 200..299
                                     }
@@ -954,33 +1078,13 @@ object YouTubeVideoClient {
         videoId: String,
         videoQuality: VideoQualityPreference = VideoQualityPreference.P720
     ): ResolvedVideoStream? {
-        val hosts = runCatching {
-            val req = Request.Builder()
-                .url("https://api.invidious.io/instances.json?sort_by=health")
-                .header("User-Agent", WEB_UA)
-                .build()
-            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList<String>()
-                val arr = JSONArray(resp.body?.string().orEmpty())
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val entry = arr.optJSONArray(i) ?: continue
-                        val meta = entry.optJSONObject(1) ?: continue
-                        if (meta.optString("type") == "https" && meta.optBoolean("api", false)) {
-                            val uri = meta.optString("uri").trimEnd('/')
-                            if (uri.startsWith("https://")) add(uri)
-                        }
-                        if (size >= 3) break
-                    }
-                }
-            }
-        }.getOrDefault(emptyList()).ifEmpty { defaultInvidiousHosts }
+        val hosts = BotBypassAudioResolver.getCachedOrDefaultInvidiousHosts()
 
         for (base in hosts.take(3)) {
             val resolved = runCatching {
                 val req = Request.Builder()
                     .url("$base/api/v1/videos/$videoId?fields=formatStreams,adaptiveFormats,hlsUrl,lengthSeconds")
-                    .header("User-Agent", WEB_UA)
+                    .header("User-Agent", BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT)
                     .build()
                 NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
@@ -1001,7 +1105,7 @@ object YouTubeVideoClient {
                             } else {
                                 fs.optString("url").takeIf { it.startsWith("http") } ?: continue
                             }
-                            if (options.none { !it.isHls && it.height == h }) {
+                            if (options.none { !it.isHls && it.audioUrl == null && it.height == h }) {
                                 options.add(
                                     VideoQualityOption(
                                         label = if (h >= 720) "${h}p HD" else "${h}p",
@@ -1070,7 +1174,7 @@ object YouTubeVideoClient {
                 put("clientVersion", spec.clientVersion)
                 put("hl", "en")
                 put("gl", YouTubeMusicInnerTubeClient.activeRegionCode())
-                if (spec.attachWebVisitorContext && !visitorData.isNullOrBlank()) {
+                if ((spec.attachWebVisitorContext || spec.attachMobileVisitorId) && !visitorData.isNullOrBlank()) {
                     put("visitorData", visitorData)
                 }
                 spec.extraFields.forEach { (k, v) -> put(k, v) }
@@ -1102,13 +1206,13 @@ object YouTubeVideoClient {
                 .header("X-YouTube-Client-Name", spec.headerClientId)
                 .header("X-YouTube-Client-Version", spec.clientVersion)
 
+            if ((spec.attachWebVisitorContext || spec.attachMobileVisitorId) && !visitorData.isNullOrBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+            }
             if (spec.attachWebVisitorContext) {
                 reqBuilder.header("Origin", spec.endpointHost)
                 reqBuilder.header("Referer", "${spec.endpointHost}/")
                 reqBuilder.header("Cookie", "SOCS=CAI")
-                if (!visitorData.isNullOrBlank()) {
-                    reqBuilder.header("X-Goog-Visitor-Id", visitorData)
-                }
             }
 
             NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -1124,9 +1228,6 @@ object YouTubeVideoClient {
                     if (spec.isEmbedded) {
                         put("Origin", spec.endpointHost)
                         put("Referer", "${spec.endpointHost}/")
-                    }
-                    if (spec.attachWebVisitorContext && !visitorData.isNullOrBlank()) {
-                        put("X-Goog-Visitor-Id", visitorData)
                     }
                 }
                 parsePlayerResponse(
@@ -1327,7 +1428,7 @@ object YouTubeVideoClient {
                 }
         }
 
-        // 4. Add direct muxed progressive MP4 formats (itag 18 360p / itag 22 720p — fallback)
+        // 4. Add direct muxed progressive MP4 formats (itag 18 360p / itag 22 720p — always keep available!)
         val formats = streamingData.optJSONArray("formats")
         var fallbackMuxedUrl: String? = null
         if (formats != null) {
@@ -1341,10 +1442,16 @@ object YouTubeVideoClient {
                     detectedAspectRatio = (w.toFloat() / h.toFloat()).coerceIn(0.42f, 2.50f)
                 }
                 val bucket = normalizeQualityBucket(if (w > 0 && h > 0) minOf(w, h) else h)
-                if (options.none { !it.isHls && !it.isDash && it.height == bucket }) {
+                if (options.none { !it.isHls && !it.isDash && it.audioUrl == null && it.height == bucket }) {
+                    val hasAdaptiveSameBucket = options.any { !it.isHls && !it.isDash && it.audioUrl != null && it.height == bucket }
+                    val label = when {
+                        hasAdaptiveSameBucket -> "${bucket}p MP4"
+                        bucket >= 720 -> "${bucket}p HD"
+                        else -> "${bucket}p"
+                    }
                     options.add(
                         VideoQualityOption(
-                            label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
+                            label = label,
                             height = bucket,
                             videoUrl = url,
                             audioUrl = null,
@@ -1373,82 +1480,6 @@ object YouTubeVideoClient {
             requestHeaders = requestHeaders,
             durationMs = durationMs,
             aspectRatio = detectedAspectRatio,
-            isEmbeddedFallback = false
-        )
-    }
-
-    private fun resolveViaNewPipeVideo(videoId: String): ResolvedVideoStream? {
-        LibreTubeLocalExtractor.ensureInitialized()
-        val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$videoId")
-        val options = mutableListOf<VideoQualityOption>()
-        val hls = info.hlsUrl?.takeIf { it.startsWith("http") }
-        if (hls != null) {
-            options.add(VideoQualityOption(label = "Auto (HD)", height = 720, videoUrl = hls, isHls = true))
-        }
-        val bestAudioObj = info.audioStreams
-            .filter { !it.content.isNullOrBlank() }
-            .maxByOrNull { it.averageBitrate + if (it.format?.mimeType?.contains("mp4") == true) 50_000 else 0 }
-        val bestAudio = bestAudioObj?.content
-
-        var detectedRatio = 16f / 9f
-        info.videoOnlyStreams
-            .filter { !it.content.isNullOrBlank() }
-            .sortedByDescending { parseHeightFromQuality(it.resolution) }
-            .distinctBy { normalizeQualityBucket(parseHeightFromQuality(it.resolution)) }
-            .forEach { vs ->
-                val w = vs.width
-                val rawH = vs.height
-                if (w > 0 && rawH > 0) {
-                    detectedRatio = (w.toFloat() / rawH.toFloat()).coerceIn(0.50f, 2.35f)
-                }
-                val h = normalizeQualityBucket(parseHeightFromQuality(vs.resolution))
-                if (h in 240..1080 && bestAudio != null) {
-                    options.add(
-                        VideoQualityOption(
-                            label = if (h >= 720) "${h}p HD" else "${h}p",
-                            height = h,
-                            videoUrl = vs.content,
-                            audioUrl = bestAudio,
-                            isHls = false
-                        )
-                    )
-                }
-            }
-
-        info.videoStreams
-            .filter { !it.content.isNullOrBlank() }
-            .sortedByDescending { parseHeightFromQuality(it.resolution) }
-            .forEach { vs ->
-                val h = normalizeQualityBucket(parseHeightFromQuality(vs.resolution))
-                if (options.none { !it.isHls && it.height == h }) {
-                    options.add(
-                        VideoQualityOption(
-                            label = if (h >= 720) "${h}p HD" else "${h}p",
-                            height = h,
-                            videoUrl = vs.content,
-                            isHls = false
-                        )
-                    )
-                }
-            }
-
-        if (options.isEmpty()) return null
-        val defaultIdx = options.indexOfFirst { !it.isHls && it.height == 720 }.takeIf { it >= 0 }
-            ?: options.indexOfFirst { it.isHls }.takeIf { it >= 0 }
-            ?: 0
-
-        // IMPORTANT: Leave requestHeaders empty for NewPipe URLs so we NEVER send mismatched
-        // Firefox/Origin headers to mobile InnerTube googlevideo CDN URLs (which triggers HTTP 403!).
-        return ResolvedVideoStream(
-            videoId = videoId,
-            options = options,
-            defaultOptionIndex = defaultIdx,
-            audioOnlyUrl = bestAudio ?: hls ?: options.first().videoUrl,
-            audioCodecLabel = if (bestAudioObj?.format?.mimeType?.contains("mp4") == true) "M4A" else "Opus",
-            resolvedVia = "NewPipe",
-            requestHeaders = emptyMap(),
-            durationMs = info.duration.coerceAtLeast(0L) * 1000L,
-            aspectRatio = detectedRatio,
             isEmbeddedFallback = false
         )
     }

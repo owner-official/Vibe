@@ -7,7 +7,9 @@ import com.example.model.ResolvedAudioStream
 import com.example.model.Track
 import com.example.model.TrackChapter
 import com.example.model.TrackSource
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -50,6 +52,12 @@ object BotBypassAudioResolver {
 
     private const val CACHE_TTL_MS = 15 * 60 * 1000L
     private const val STREAM_CACHE_TTL_MS = 12 * 60 * 1000L
+    private val bgRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var isRefreshingPiped = false
+    @Volatile
+    private var isRefreshingInvidious = false
 
     private data class CachedStreamEntry(
         val stream: ResolvedAudioStream,
@@ -58,7 +66,42 @@ object BotBypassAudioResolver {
 
     private val catalogVideoIdCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, CachedStreamEntry>()
+    private val verifiedVideoAudioCache = ConcurrentHashMap<String, CachedStreamEntry>()
     private val lastVerifiedSaavnUrlByTrack = ConcurrentHashMap<String, String>()
+
+    fun cacheVerifiedVideoAudio(videoId: String, stream: ResolvedAudioStream) {
+        val cleanId = videoId.trim()
+        if (cleanId.length != 11) return
+        if (!stream.url.startsWith("http", ignoreCase = true)) return
+        if (stream.url.contains("/embed/")) return
+        verifiedVideoAudioCache[cleanId] = CachedStreamEntry(stream, System.currentTimeMillis())
+    }
+
+    fun cacheVerifiedVideoStreamAudio(resolvedVideo: com.example.model.ResolvedVideoStream) {
+        if (resolvedVideo.isEmbeddedFallback) return
+        val audioUrl = resolvedVideo.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return
+        val audioStream = ResolvedAudioStream(
+            url = audioUrl,
+            resolvedVia = resolvedVideo.resolvedVia.ifBlank { "Video Audio" },
+            audioCodecLabel = resolvedVideo.audioCodecLabel.ifBlank { "M4A" },
+            requestHeaders = resolvedVideo.requestHeaders.ifEmpty {
+                mapOf("User-Agent" to DEFAULT_MOBILE_USER_AGENT)
+            },
+            durationMs = resolvedVideo.durationMs
+        )
+        cacheVerifiedVideoAudio(resolvedVideo.videoId, audioStream)
+    }
+
+    fun getCachedVerifiedVideoAudio(videoId: String): ResolvedAudioStream? {
+        val cleanId = videoId.trim()
+        if (cleanId.length != 11) return null
+        val entry = verifiedVideoAudioCache[cleanId] ?: return null
+        if ((System.currentTimeMillis() - entry.cachedAtMs) >= STREAM_CACHE_TTL_MS) {
+            verifiedVideoAudioCache.remove(cleanId)
+            return null
+        }
+        return entry.stream
+    }
 
     private val defaultInvidiousFallbacks = listOf(
         "https://inv.nadeko.net",
@@ -71,6 +114,88 @@ object BotBypassAudioResolver {
         "https://api.piped.yt",
         "https://pipedapi.kavin.rocks"
     )
+
+    fun getCachedOrDefaultPipedHosts(
+        preferredBaseUrl: String = "",
+        pipedApi: PipedApiService? = null
+    ): List<String> {
+        val now = System.currentTimeMillis()
+        if (pipedApi != null &&
+            (cachedPipedUrls.isEmpty() || now - cachedPipedAtMs > CACHE_TTL_MS) &&
+            !isRefreshingPiped
+        ) {
+            isRefreshingPiped = true
+            bgRefreshScope.launch {
+                try {
+                    val fresh = runCatching {
+                        pipedApi.getPublicInstances()
+                            .mapNotNull { it.toDomain() }
+                            .filter { it.upToDate }
+                            .sortedByDescending { it.uptime24h }
+                            .map { it.apiUrl }
+                            .take(4)
+                    }.getOrDefault(emptyList())
+                    if (fresh.isNotEmpty()) {
+                        cachedPipedUrls = fresh
+                        cachedPipedAtMs = System.currentTimeMillis()
+                    }
+                } finally {
+                    isRefreshingPiped = false
+                }
+            }
+        }
+        return LinkedHashSet<String>().apply {
+            val cleanPreferred = preferredBaseUrl.trim().trimEnd('/')
+            if (cleanPreferred.startsWith("https://")) add(cleanPreferred)
+            addAll(cachedPipedUrls)
+            addAll(defaultPipedFallbacks)
+        }.toList()
+    }
+
+    fun getCachedOrDefaultInvidiousHosts(): List<String> {
+        val now = System.currentTimeMillis()
+        if ((cachedInvidiousUrls.isEmpty() || now - cachedInvidiousAtMs > CACHE_TTL_MS) &&
+            !isRefreshingInvidious
+        ) {
+            isRefreshingInvidious = true
+            bgRefreshScope.launch {
+                try {
+                    val client = NetworkModule.fastProbeHttpClient
+                    val discovered = runCatching {
+                        val req = Request.Builder()
+                            .url("https://api.invidious.io/instances.json?sort_by=health")
+                            .header("User-Agent", DEFAULT_MOBILE_USER_AGENT)
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val arr = JSONArray(resp.body?.string().orEmpty())
+                            val list = mutableListOf<String>()
+                            for (i in 0 until arr.length()) {
+                                val entry = arr.optJSONArray(i) ?: continue
+                                val meta = entry.optJSONObject(1) ?: continue
+                                if (meta.optString("type") == "https" && meta.optBoolean("api", false)) {
+                                    val uri = meta.optString("uri").trimEnd('/')
+                                    if (uri.startsWith("https://")) list.add(uri)
+                                }
+                                if (list.size >= 4) break
+                            }
+                            list
+                        }
+                    }.getOrDefault(emptyList())
+                    if (discovered.isNotEmpty()) {
+                        cachedInvidiousUrls = discovered
+                        cachedInvidiousAtMs = System.currentTimeMillis()
+                    }
+                } finally {
+                    isRefreshingInvidious = false
+                }
+            }
+        }
+        return LinkedHashSet<String>().apply {
+            addAll(cachedInvidiousUrls)
+            addAll(defaultInvidiousFallbacks)
+        }.toList()
+    }
 
     internal const val DEFAULT_MOBILE_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
@@ -200,18 +325,34 @@ object BotBypassAudioResolver {
         val isGeneralYouTubeVideo = track.genre.equals("YouTube", ignoreCase = true)
         val allowCrossCatalog = !isGeneralYouTubeVideo && !isSpecialYouTubeVariant(track.title)
 
+        // 3.8 Reuse verified audio already resolved from Video mode for this exact YouTube video
+        if (attemptStage == 0 && videoId.length == 11) {
+            val cachedVideoAudio = getCachedVerifiedVideoAudio(videoId)
+            if (cachedVideoAudio != null &&
+                (audioFormat != AudioFormatPreference.OPUS || cachedVideoAudio.audioCodecLabel.contains("Opus", ignoreCase = true)) &&
+                !YouTubeMusicInnerTubeClient.isStreamDurationTruncated(cachedVideoAudio.durationMs, track.durationSeconds)
+            ) {
+                resolvedStreamCache[streamCacheKey] = CachedStreamEntry(cachedVideoAudio, System.currentTimeMillis())
+                Log.i(BYPASS_TAG, "Reusing verified Video-Audio stream for '${track.title}' (${cachedVideoAudio.audioCodecLabel})")
+                return cachedVideoAudio
+            }
+        }
+
         // 4. Fast Parallel First-Winner Stage 0 Resolution for YouTube Music / Video-ID tracks:
         //    Races LibreTube Full-Local (NewPipe) + 8-Client Parallel InnerTube (Direct M4A + staggered iOS HLS)
-        //    + STRICT verified JioSaavn 320kbps AAC (for standard songs) concurrently via a Channel
+        //    + Video-to-Audio Bridge (for YouTube video tracks) + STRICT verified JioSaavn 320kbps AAC concurrently
         //    so the FIRST verified full-length engine wins immediately with zero sequential stalls!
         if (attemptStage == 0 && videoId.isNotBlank()) {
+            val includeVideoAudioBridge = isGeneralYouTubeVideo || track.streamUrl.startsWith("yt://")
             val validator: (ResolvedAudioStream) -> Boolean = { candidate ->
                 isStreamPlayableAndFullLength(candidate, track.durationSeconds)
             }
             val parallelHit = withTimeoutOrNull(9_500L) {
                 coroutineScope {
                     val winnerChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
-                    val totalRacers = if (allowCrossCatalog && audioFormat != AudioFormatPreference.OPUS) 3 else 2
+                    val totalRacers = 2 +
+                        (if (allowCrossCatalog && audioFormat != AudioFormatPreference.OPUS) 1 else 0) +
+                        (if (includeVideoAudioBridge) 1 else 0)
                     val remaining = AtomicInteger(totalRacers)
 
                     // Racer 1: Strict verified JioSaavn 320kbps studio AAC (only for standard songs, kept intact!)
@@ -254,19 +395,45 @@ object BotBypassAudioResolver {
                         }
                     }
 
-                    // Racer 3: LibreTube Full-Local (NewPipeExtractor direct YouTube M4A extraction)
+                    // Racer 3: LibreTube Full-Local (NewPipeExtractor direct YouTube M4A/Opus/HLS extraction)
                     launch(Dispatchers.IO) {
                         try {
                             val npHit = withTimeoutOrNull(8_000L) {
                                 runCatching {
-                                    LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                                    LibreTubeLocalExtractor.resolveDetailedStream(
+                                        videoIdOrUrl = videoId,
+                                        quality = audioQuality,
+                                        format = audioFormat,
+                                        streamValidator = validator
+                                    )
                                 }.getOrNull()
                             }
-                            if (npHit != null && validator(npHit)) {
+                            if (npHit != null) {
                                 winnerChannel.trySend(npHit)
                             }
                         } finally {
                             if (remaining.decrementAndGet() == 0) winnerChannel.close()
+                        }
+                    }
+
+                    // Racer 4: Direct YouTube Video-Audio Bridge (ensures ANY video playable in Video mode
+                    // also plays directly as Song audio without waiting for fallback!)
+                    if (includeVideoAudioBridge) {
+                        launch(Dispatchers.IO) {
+                            try {
+                                val videoAudio = withTimeoutOrNull(7_800L) {
+                                    YouTubeVideoClient.resolveAudioOnlyFromVideo(
+                                        videoId = videoId,
+                                        pipedApi = pipedApi,
+                                        pipedBaseUrl = preferredPipedBaseUrl
+                                    )
+                                }
+                                if (videoAudio != null && validator(videoAudio)) {
+                                    winnerChannel.trySend(videoAudio)
+                                }
+                            } finally {
+                                if (remaining.decrementAndGet() == 0) winnerChannel.close()
+                            }
                         }
                     }
 
@@ -335,9 +502,14 @@ object BotBypassAudioResolver {
                     launch(Dispatchers.IO) {
                         try {
                             val npHit = runCatching {
-                                LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                                LibreTubeLocalExtractor.resolveDetailedStream(
+                                    videoIdOrUrl = videoId,
+                                    quality = audioQuality,
+                                    format = audioFormat,
+                                    streamValidator = validator
+                                )
                             }.getOrNull()
-                            if (npHit != null && validator(npHit)) {
+                            if (npHit != null) {
                                 winnerChannel.trySend(npHit)
                             }
                         } finally {
@@ -379,9 +551,14 @@ object BotBypassAudioResolver {
                         launch(Dispatchers.IO) {
                             try {
                                 val freshNewPipe = runCatching {
-                                    LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                                    LibreTubeLocalExtractor.resolveDetailedStream(
+                                        videoIdOrUrl = videoId,
+                                        quality = audioQuality,
+                                        format = audioFormat,
+                                        streamValidator = validator
+                                    )
                                 }.getOrNull()
-                                if (freshNewPipe != null && validator(freshNewPipe)) {
+                                if (freshNewPipe != null) {
                                     winnerChannel.trySend(freshNewPipe)
                                 }
                             } finally {
@@ -545,24 +722,23 @@ object BotBypassAudioResolver {
         val allowCrossCatalog = !isGeneralYouTubeVideo && !isSpecialYouTubeVariant(track.title)
 
         // 3. Race YouTube InnerTube direct non-HLS stream + STRICT verified JioSaavn 320kbps AAC in parallel
+        val downloadValidator: (ResolvedAudioStream) -> Boolean = { cand ->
+            !isHlsStream(cand) && isStreamPlayableAndFullLength(cand, track.durationSeconds)
+        }
         val (ytDirect, saavnDirect) = coroutineScope {
             val ytJob = async {
                 if (videoId.isNotBlank()) {
                     withTimeoutOrNull(7_500L) {
-                        val candidate = runCatching {
+                        runCatching {
                             YouTubeMusicInnerTubeClient.resolveAudioStream(
                                 videoId = videoId,
                                 audioQuality = audioQuality,
                                 audioFormat = audioFormat,
                                 preferHls = false,
-                                expectedDurationSeconds = track.durationSeconds
+                                expectedDurationSeconds = track.durationSeconds,
+                                streamValidator = downloadValidator
                             )
                         }.getOrNull()
-                        if (candidate != null && !isHlsStream(candidate) &&
-                            isStreamPlayableAndFullLength(candidate, track.durationSeconds)
-                        ) {
-                            candidate
-                        } else null
                     }
                 } else null
             }
@@ -589,20 +765,25 @@ object BotBypassAudioResolver {
         if (out.size < 2 && videoId.isNotBlank()) {
             val newPipe = withTimeoutOrNull(5_500L) {
                 runCatching {
-                    LibreTubeLocalExtractor.resolveDetailedStream(videoId, audioQuality, audioFormat)
+                    LibreTubeLocalExtractor.resolveDetailedStream(
+                        videoIdOrUrl = videoId,
+                        quality = audioQuality,
+                        format = audioFormat,
+                        streamValidator = downloadValidator
+                    )
                 }.getOrNull()
             }
-            if (newPipe != null && !isHlsStream(newPipe) && isStreamPlayableAndFullLength(newPipe, track.durationSeconds)) {
+            if (newPipe != null) {
                 addIfDirect(newPipe)
             }
         }
 
         if (out.isEmpty() && videoId.isNotBlank()) {
             withTimeoutOrNull(4_500L) {
-                tryPipedInstances(videoId, preferredPipedBaseUrl, pipedApi, audioQuality, audioFormat, proxyPipedStreams)
+                tryPipedInstances(videoId, preferredPipedBaseUrl, pipedApi, audioQuality, audioFormat, proxyPipedStreams, track.durationSeconds)
             }?.let { addIfDirect(it) }
             withTimeoutOrNull(4_500L) {
-                tryInvidiousInstances(videoId, audioQuality, audioFormat)
+                tryInvidiousInstances(videoId, audioQuality, audioFormat, track.durationSeconds)
             }?.let { addIfDirect(it) }
         }
 
@@ -677,11 +858,17 @@ object BotBypassAudioResolver {
                         if (!playlistText.contains("#EXTM3U")) {
                             return@use false
                         }
-                        val childUrls = playlistText.lineSequence()
-                            .map { it.trim() }
-                            .filter { it.startsWith("http") }
-                            .take(2)
-                            .toList()
+                        val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
+                        val childUrls = buildList {
+                            playlistText.lineSequence().forEach { rawLine ->
+                                val line = rawLine.trim()
+                                if (line.startsWith("http")) {
+                                    add(line)
+                                } else if (line.contains("URI=\"http", ignoreCase = true)) {
+                                    uriAttrRegex.find(line)?.groupValues?.getOrNull(1)?.let { add(it) }
+                                }
+                            }
+                        }.distinct().take(3)
                         if (childUrls.isNotEmpty()) {
                             val childOk = childUrls.any { child ->
                                 runCatching {
@@ -714,7 +901,12 @@ object BotBypassAudioResolver {
                         }
                         if (totalBytes > 0L) {
                             val estSeconds = (totalBytes * 8L) / (stream.bitrateKbps.toLong() * 1000L)
-                            if (estSeconds in 1L..105L && estSeconds < (expectedDurationSeconds * 65L / 100L)) {
+                            val clearlyTruncated = estSeconds in 1L..55L ||
+                                (expectedDurationSeconds >= 210 &&
+                                    stream.bitrateKbps >= 64 &&
+                                    estSeconds in 1L..95L &&
+                                    estSeconds < (expectedDurationSeconds * 55L / 100L))
+                            if (clearlyTruncated) {
                                 Log.w(BYPASS_TAG, "Rejected truncated stream (~${estSeconds}s vs expected ${expectedDurationSeconds}s)")
                                 return@use false
                             }
@@ -856,19 +1048,19 @@ object BotBypassAudioResolver {
         val codecLabel: String
     )
 
-    private fun pickCandidateByQuality(
+    private fun rankCandidatesByQuality(
         candidates: List<CandidateFormat>,
         quality: AudioQualityPreference
-    ): CandidateFormat? {
-        if (candidates.isEmpty()) return null
-        val sorted = candidates.sortedBy { it.bitrateKbps }
+    ): List<CandidateFormat> {
+        if (candidates.isEmpty()) return emptyList()
+        val sortedAsc = candidates.sortedBy { it.bitrateKbps }
         return when (quality) {
             AudioQualityPreference.LOSSLESS,
-            AudioQualityPreference.VERY_HIGH -> sorted.lastOrNull()
-            AudioQualityPreference.HIGH -> sorted.minByOrNull { abs(it.bitrateKbps - 256) } ?: sorted.lastOrNull()
-            AudioQualityPreference.MEDIUM -> sorted.minByOrNull { abs(it.bitrateKbps - 160) } ?: sorted[sorted.size / 2]
-            AudioQualityPreference.LOW -> sorted.minByOrNull { abs(it.bitrateKbps - 96) } ?: sorted.firstOrNull()
-            AudioQualityPreference.ULTRA_LOW -> sorted.firstOrNull { it.bitrateKbps >= 32 } ?: sorted.firstOrNull()
+            AudioQualityPreference.VERY_HIGH -> sortedAsc.reversed()
+            AudioQualityPreference.HIGH -> sortedAsc.sortedBy { abs(it.bitrateKbps - 256) }
+            AudioQualityPreference.MEDIUM -> sortedAsc.sortedBy { abs(it.bitrateKbps - 160) }
+            AudioQualityPreference.LOW -> sortedAsc.sortedBy { abs(it.bitrateKbps - 96) }
+            AudioQualityPreference.ULTRA_LOW -> sortedAsc.sortedBy { if (it.bitrateKbps >= 32) it.bitrateKbps else Int.MAX_VALUE }
         }
     }
 
@@ -884,31 +1076,10 @@ object BotBypassAudioResolver {
         proxyPipedStreams: Boolean,
         expectedDurationSeconds: Int = 0
     ): ResolvedAudioStream? {
-        val candidates = LinkedHashSet<String>()
-        val cleanPreferred = preferredBaseUrl.trim().trimEnd('/')
-        if (cleanPreferred.startsWith("https://")) candidates.add(cleanPreferred)
-
-        val now = System.currentTimeMillis()
-        if (cachedPipedUrls.isEmpty() || now - cachedPipedAtMs > CACHE_TTL_MS) {
-            val fresh = runCatching {
-                pipedApi.getPublicInstances()
-                    .mapNotNull { it.toDomain() }
-                    .filter { it.upToDate }
-                    .sortedByDescending { it.uptime24h }
-                    .map { it.apiUrl }
-                    .take(4)
-            }.getOrDefault(emptyList())
-            if (fresh.isNotEmpty()) {
-                cachedPipedUrls = fresh
-                cachedPipedAtMs = now
-            }
-        }
-        candidates.addAll(cachedPipedUrls)
-        candidates.addAll(defaultPipedFallbacks)
-
+        val candidates = getCachedOrDefaultPipedHosts(preferredBaseUrl, pipedApi)
         val headers = mapOf("User-Agent" to DEFAULT_MOBILE_USER_AGENT)
         for (base in candidates.take(3)) {
-            val resolved = runCatching {
+            val streamList = runCatching {
                 val resp = pipedApi.getStreams("$base/streams/$videoId")
                 val related = resp.relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }.take(15)
                 val chapters = resp.chapters.orEmpty().mapNotNull { ch ->
@@ -920,8 +1091,8 @@ object BotBypassAudioResolver {
                     )
                 }
 
-                val streamCandidates = resp.audioStreams.orEmpty()
-                    .filter { !it.url.isNullOrBlank() }
+                val rawAudio = resp.audioStreams.orEmpty()
+                    .filter { !it.url.isNullOrBlank() && it.url.startsWith("http") }
                     .map { dto ->
                         val mime = dto.mimeType.orEmpty().lowercase()
                         val codec = when {
@@ -937,37 +1108,71 @@ object BotBypassAudioResolver {
                         )
                     }
 
-                val filtered = when (audioFormat) {
-                    AudioFormatPreference.M4A -> streamCandidates.filter { it.mime.contains("mp4") }
-                    AudioFormatPreference.OPUS -> streamCandidates.filter { it.mime.contains("webm") || it.mime.contains("opus") }
-                    AudioFormatPreference.AUTO -> streamCandidates.filter { it.mime.contains("mp4") }
-                }.ifEmpty { streamCandidates }
-
-                val picked = pickCandidateByQuality(filtered, audioQuality)
-                when {
-                    picked != null && picked.url.startsWith("http") -> ResolvedAudioStream(
-                        url = picked.url,
-                        resolvedVia = if (proxyPipedStreams) "Piped Proxy" else "Direct",
-                        audioCodecLabel = picked.codecLabel,
-                        bitrateKbps = picked.bitrateKbps,
-                        relatedTracks = related,
-                        chapters = chapters,
-                        requestHeaders = headers
-                    )
-                    !resp.hls.isNullOrBlank() && resp.hls.startsWith("http") -> ResolvedAudioStream(
-                        url = resp.hls,
-                        resolvedVia = "Piped HLS",
-                        audioCodecLabel = "HLS",
-                        relatedTracks = related,
-                        chapters = chapters,
-                        requestHeaders = headers
-                    )
-                    else -> null
+                val preferredBucket = when (audioFormat) {
+                    AudioFormatPreference.M4A,
+                    AudioFormatPreference.AUTO -> rawAudio.filter { it.mime.contains("mp4") }
+                    AudioFormatPreference.OPUS -> rawAudio.filter { it.mime.contains("webm") || it.mime.contains("opus") }
                 }
-            }.getOrNull()
+                val alternateBucket = rawAudio.filterNot { it in preferredBucket }
+                val orderedAudio = rankCandidatesByQuality(preferredBucket, audioQuality) +
+                    rankCandidatesByQuality(alternateBucket, audioQuality)
 
-            if (resolved != null && isStreamPlayableAndFullLength(resolved, expectedDurationSeconds)) {
-                return resolved
+                val out = mutableListOf<ResolvedAudioStream>()
+                val seenUrls = HashSet<String>()
+                orderedAudio.forEach { cand ->
+                    if (seenUrls.add(cand.url)) {
+                        out.add(
+                            ResolvedAudioStream(
+                                url = cand.url,
+                                resolvedVia = if (proxyPipedStreams) "Piped Proxy" else "Direct",
+                                audioCodecLabel = cand.codecLabel,
+                                bitrateKbps = cand.bitrateKbps,
+                                relatedTracks = related,
+                                chapters = chapters,
+                                requestHeaders = headers
+                            )
+                        )
+                    }
+                }
+                val hlsUrl = resp.hls?.takeIf { it.startsWith("http") }
+                if (hlsUrl != null && seenUrls.add(hlsUrl)) {
+                    out.add(
+                        ResolvedAudioStream(
+                            url = hlsUrl,
+                            resolvedVia = "Piped HLS",
+                            audioCodecLabel = "HLS",
+                            relatedTracks = related,
+                            chapters = chapters,
+                            requestHeaders = headers
+                        )
+                    )
+                }
+                // Muxed progressive MP4 streams as last-ditch Piped fallback
+                resp.videoStreams.orEmpty()
+                    .filter { !it.videoOnly && !it.url.isNullOrBlank() && it.url.startsWith("http") }
+                    .forEach { vs ->
+                        val url = vs.url.orEmpty()
+                        if (seenUrls.add(url)) {
+                            out.add(
+                                ResolvedAudioStream(
+                                    url = url,
+                                    resolvedVia = if (proxyPipedStreams) "Piped Proxy" else "Direct",
+                                    audioCodecLabel = "MP4",
+                                    bitrateKbps = 128,
+                                    relatedTracks = related,
+                                    chapters = chapters,
+                                    requestHeaders = headers
+                                )
+                            )
+                        }
+                    }
+                out
+            }.getOrDefault(emptyList())
+
+            for (cand in streamList) {
+                if (isStreamPlayableAndFullLength(cand, expectedDurationSeconds)) {
+                    return cand
+                }
             }
         }
         return null
@@ -983,95 +1188,135 @@ object BotBypassAudioResolver {
         expectedDurationSeconds: Int = 0
     ): ResolvedAudioStream? {
         val client = NetworkModule.fastProbeHttpClient
-        val now = System.currentTimeMillis()
+        val hosts = getCachedOrDefaultInvidiousHosts()
+        val headers = mapOf("User-Agent" to DEFAULT_MOBILE_USER_AGENT)
 
-        if (cachedInvidiousUrls.isEmpty() || now - cachedInvidiousAtMs > CACHE_TTL_MS) {
-            val discovered = runCatching {
+        for (base in hosts.take(3)) {
+            val streamList = runCatching {
                 val req = Request.Builder()
-                    .url("https://api.invidious.io/instances.json?sort_by=health")
+                    .url("$base/api/v1/videos/$videoId?fields=adaptiveFormats,formatStreams,hlsUrl,lengthSeconds")
                     .header("User-Agent", DEFAULT_MOBILE_USER_AGENT)
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use emptyList()
-                    val arr = JSONArray(resp.body?.string().orEmpty())
-                    val list = mutableListOf<String>()
-                    for (i in 0 until arr.length()) {
-                        val entry = arr.optJSONArray(i) ?: continue
-                        val meta = entry.optJSONObject(1) ?: continue
-                        if (meta.optString("type") == "https" && meta.optBoolean("api", false)) {
-                            val uri = meta.optString("uri").trimEnd('/')
-                            if (uri.startsWith("https://")) list.add(uri)
+                    if (!resp.isSuccessful) return@use emptyList<ResolvedAudioStream>()
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    val durationMs = json.optLong("lengthSeconds", 0L) * 1000L
+
+                    data class InvFormat(val itag: String, val directUrl: String?, val mime: String, val kbps: Int)
+                    val adaptiveList = mutableListOf<InvFormat>()
+                    val adaptive = json.optJSONArray("adaptiveFormats")
+                    if (adaptive != null) {
+                        for (i in 0 until adaptive.length()) {
+                            val fmt = adaptive.optJSONObject(i) ?: continue
+                            val type = fmt.optString("type").lowercase()
+                            if (!type.startsWith("audio/")) continue
+                            val bitrateBps = fmt.optString("bitrate").toIntOrNull() ?: fmt.optInt("bitrate", 0)
+                            val kbps = (bitrateBps / 1000).coerceAtLeast(1)
+                            val itag = fmt.optString("itag").trim()
+                            val direct = fmt.optString("url").takeIf { it.startsWith("http") }
+                            if (itag.isNotBlank() || direct != null) {
+                                adaptiveList.add(InvFormat(itag, direct, type, kbps))
+                            }
                         }
-                        if (list.size >= 4) break
                     }
-                    list
+
+                    val preferredAdaptive = when (audioFormat) {
+                        AudioFormatPreference.M4A,
+                        AudioFormatPreference.AUTO -> adaptiveList.filter { it.mime.contains("mp4") }
+                        AudioFormatPreference.OPUS -> adaptiveList.filter { it.mime.contains("webm") || it.mime.contains("opus") }
+                    }
+                    val alternateAdaptive = adaptiveList.filterNot { it in preferredAdaptive }
+
+                    fun rankInv(items: List<InvFormat>): List<InvFormat> {
+                        val sortedAsc = items.sortedBy { it.kbps }
+                        return when (audioQuality) {
+                            AudioQualityPreference.LOSSLESS,
+                            AudioQualityPreference.VERY_HIGH -> sortedAsc.reversed()
+                            AudioQualityPreference.HIGH -> sortedAsc.sortedBy { abs(it.kbps - 256) }
+                            AudioQualityPreference.MEDIUM -> sortedAsc.sortedBy { abs(it.kbps - 160) }
+                            AudioQualityPreference.LOW -> sortedAsc.sortedBy { abs(it.kbps - 96) }
+                            AudioQualityPreference.ULTRA_LOW -> sortedAsc.sortedBy { if (it.kbps >= 32) it.kbps else Int.MAX_VALUE }
+                        }
+                    }
+
+                    val out = mutableListOf<ResolvedAudioStream>()
+                    val seenUrls = HashSet<String>()
+                    (rankInv(preferredAdaptive) + rankInv(alternateAdaptive)).forEach { fmt ->
+                        val codec = if (fmt.mime.contains("opus")) "Opus" else "M4A"
+                        if (fmt.itag.isNotBlank()) {
+                            val proxied = "$base/latest_version?id=$videoId&itag=${fmt.itag}&local=true"
+                            if (seenUrls.add(proxied)) {
+                                out.add(
+                                    ResolvedAudioStream(
+                                        url = proxied,
+                                        resolvedVia = "Invidious Proxy",
+                                        audioCodecLabel = codec,
+                                        bitrateKbps = fmt.kbps,
+                                        requestHeaders = headers,
+                                        durationMs = durationMs
+                                    )
+                                )
+                            }
+                        }
+                        if (fmt.directUrl != null && seenUrls.add(fmt.directUrl)) {
+                            out.add(
+                                ResolvedAudioStream(
+                                    url = fmt.directUrl,
+                                    resolvedVia = "Invidious Direct",
+                                    audioCodecLabel = codec,
+                                    bitrateKbps = fmt.kbps,
+                                    requestHeaders = headers,
+                                    durationMs = durationMs
+                                )
+                            )
+                        }
+                    }
+
+                    val hls = json.optString("hlsUrl").takeIf { it.startsWith("http") }
+                    if (hls != null && seenUrls.add(hls)) {
+                        out.add(
+                            ResolvedAudioStream(
+                                url = hls,
+                                resolvedVia = "Invidious HLS",
+                                audioCodecLabel = "HLS",
+                                requestHeaders = headers,
+                                durationMs = durationMs
+                            )
+                        )
+                    }
+
+                    val formatStreams = json.optJSONArray("formatStreams")
+                    if (formatStreams != null) {
+                        for (i in 0 until formatStreams.length()) {
+                            val fs = formatStreams.optJSONObject(i) ?: continue
+                            val itag = fs.optString("itag").trim()
+                            val streamUrl = if (itag.isNotBlank()) {
+                                "$base/latest_version?id=$videoId&itag=$itag&local=true"
+                            } else {
+                                fs.optString("url").takeIf { it.startsWith("http") } ?: continue
+                            }
+                            if (seenUrls.add(streamUrl)) {
+                                out.add(
+                                    ResolvedAudioStream(
+                                        url = streamUrl,
+                                        resolvedVia = "Invidious MP4",
+                                        audioCodecLabel = "MP4",
+                                        bitrateKbps = 128,
+                                        requestHeaders = headers,
+                                        durationMs = durationMs
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    out
                 }
             }.getOrDefault(emptyList())
 
-            cachedInvidiousUrls = discovered.ifEmpty { defaultInvidiousFallbacks }
-            cachedInvidiousAtMs = now
-        }
-
-        val headers = mapOf("User-Agent" to DEFAULT_MOBILE_USER_AGENT)
-        for (base in cachedInvidiousUrls.take(3)) {
-            val resolved = runCatching {
-                val req = Request.Builder()
-                    .url("$base/api/v1/videos/$videoId?fields=adaptiveFormats,formatStreams")
-                    .header("User-Agent", DEFAULT_MOBILE_USER_AGENT)
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val json = JSONObject(resp.body?.string().orEmpty())
-                    val adaptive = json.optJSONArray("adaptiveFormats") ?: return@use null
-
-                    data class InvFormat(val itag: String, val directUrl: String?, val mime: String, val kbps: Int)
-                    val list = mutableListOf<InvFormat>()
-                    for (i in 0 until adaptive.length()) {
-                        val fmt = adaptive.optJSONObject(i) ?: continue
-                        val type = fmt.optString("type").lowercase()
-                        if (!type.startsWith("audio/")) continue
-                        val bitrateBps = fmt.optString("bitrate").toIntOrNull() ?: fmt.optInt("bitrate", 0)
-                        val kbps = (bitrateBps / 1000).coerceAtLeast(1)
-                        val itag = fmt.optString("itag")
-                        val direct = fmt.optString("url").takeIf { it.startsWith("http") }
-                        if (itag.isNotBlank() || direct != null) {
-                            list.add(InvFormat(itag, direct, type, kbps))
-                        }
-                    }
-
-                    val filtered = when (audioFormat) {
-                        AudioFormatPreference.M4A -> list.filter { it.mime.contains("mp4") }
-                        AudioFormatPreference.OPUS -> list.filter { it.mime.contains("webm") || it.mime.contains("opus") }
-                        AudioFormatPreference.AUTO -> list.filter { it.mime.contains("mp4") }
-                    }.ifEmpty { list }
-
-                    val sorted = filtered.sortedBy { it.kbps }
-                    val picked = when (audioQuality) {
-                        AudioQualityPreference.LOSSLESS,
-                        AudioQualityPreference.VERY_HIGH -> sorted.lastOrNull()
-                        AudioQualityPreference.HIGH -> sorted.minByOrNull { abs(it.kbps - 256) } ?: sorted.lastOrNull()
-                        AudioQualityPreference.MEDIUM -> sorted.minByOrNull { abs(it.kbps - 160) }
-                        AudioQualityPreference.LOW -> sorted.minByOrNull { abs(it.kbps - 96) }
-                        AudioQualityPreference.ULTRA_LOW -> sorted.firstOrNull { it.kbps >= 32 } ?: sorted.firstOrNull()
-                    } ?: return@use null
-
-                    val streamUrl = if (picked.itag.isNotBlank()) {
-                        "$base/latest_version?id=$videoId&itag=${picked.itag}&local=true"
-                    } else {
-                        picked.directUrl ?: return@use null
-                    }
-                    ResolvedAudioStream(
-                        url = streamUrl,
-                        resolvedVia = "Invidious Proxy",
-                        audioCodecLabel = if (picked.mime.contains("opus")) "Opus" else "M4A",
-                        bitrateKbps = picked.kbps,
-                        requestHeaders = headers
-                    )
+            for (cand in streamList) {
+                if (isStreamPlayableAndFullLength(cand, expectedDurationSeconds)) {
+                    return cand
                 }
-            }.getOrNull()
-
-            if (resolved != null && isStreamPlayableAndFullLength(resolved, expectedDurationSeconds)) {
-                return resolved
             }
         }
         return null

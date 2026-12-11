@@ -1,7 +1,11 @@
 package com.example
 
 import com.example.data.remote.BotBypassAudioResolver
+import com.example.model.ResolvedVideoStream
+import com.example.model.VideoQualityOption
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -215,6 +219,48 @@ class BotBypassAudioResolverTest {
             candDurationSec = 265
         )
         assertEquals("Different song from same movie must still be rejected", 0.0, diffScore, 0.0001)
+    }
+
+    @Test
+    fun cacheVerifiedVideoStreamAudioStoresPlayableAudioAndRejectsEmbeds() {
+        val validVideoId = "dQw4w9WgXcQ"
+        val embedVideoId = "9bZkp7q19f0"
+
+        BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(
+            ResolvedVideoStream(
+                videoId = validVideoId,
+                options = listOf(
+                    VideoQualityOption(
+                        label = "720p",
+                        height = 720,
+                        videoUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=136",
+                        audioUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140"
+                    )
+                ),
+                audioOnlyUrl = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&clen=4000000",
+                audioCodecLabel = "M4A",
+                resolvedVia = "NewPipe Video",
+                durationMs = 212_000L,
+                isEmbeddedFallback = false
+            )
+        )
+
+        val cached = BotBypassAudioResolver.getCachedVerifiedVideoAudio(validVideoId)
+        assertNotNull(cached)
+        assertEquals("M4A", cached?.audioCodecLabel)
+        assertEquals(212_000L, cached?.durationMs)
+
+        BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(
+            ResolvedVideoStream(
+                videoId = embedVideoId,
+                options = emptyList(),
+                audioOnlyUrl = "https://www.youtube.com/embed/$embedVideoId",
+                audioCodecLabel = "M4A",
+                resolvedVia = "Embed",
+                isEmbeddedFallback = true
+            )
+        )
+        assertNull(BotBypassAudioResolver.getCachedVerifiedVideoAudio(embedVideoId))
     }
 }
 

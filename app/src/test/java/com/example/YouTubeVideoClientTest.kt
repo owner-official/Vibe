@@ -265,4 +265,102 @@ class YouTubeVideoClientTest {
         assertEquals(1, portrait.options.size)
         assertEquals("https://www.youtube.com/embed/BddP6PYo2gs", portrait.options.first().videoUrl)
     }
+
+    @Test
+    fun `parsePlayerResponse preserves muxed 360p MP4 option even when adaptive 360p track exists`() {
+        val playerJson = JSONObject(
+            """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "lengthSeconds": "210" },
+              "streamingData": {
+                "formats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=18",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "width": 640,
+                    "height": 360
+                  }
+                ],
+                "adaptiveFormats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 129000
+                  },
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=134",
+                    "mimeType": "video/mp4; codecs=\"avc1.4d401e\"",
+                    "width": 640,
+                    "height": 360,
+                    "averageBitrate": 650000
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+
+        val stream = YouTubeVideoClient.parsePlayerResponse(
+            videoId = "dQw4w9WgXcQ",
+            json = playerJson,
+            resolvedVia = "YouTube VR",
+            requestHeaders = emptyMap()
+        )
+
+        assertNotNull(stream)
+        assertTrue(stream!!.options.any { !it.isHls && it.height == 360 && it.audioUrl != null })
+        assertTrue(stream.options.any { !it.isHls && it.height == 360 && it.audioUrl == null && it.label == "360p MP4" })
+    }
+
+    @Test
+    fun `parsePlayerAudioCandidates returns ordered M4A, Opus, HLS, and muxed MP4 fallbacks`() {
+        val playerJson = JSONObject(
+            """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "lengthSeconds": "240" },
+              "streamingData": {
+                "hlsManifestUrl": "https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8",
+                "formats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=18",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "height": 360
+                  }
+                ],
+                "adaptiveFormats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=251",
+                    "mimeType": "audio/webm; codecs=\"opus\"",
+                    "averageBitrate": 160000
+                  },
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 129000
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+
+        val candidates = com.example.data.remote.YouTubeMusicInnerTubeClient.parsePlayerAudioCandidates(
+            json = playerJson,
+            engineLabel = "YouTube VR",
+            audioQuality = com.example.model.AudioQualityPreference.HIGH,
+            audioFormat = com.example.model.AudioFormatPreference.M4A,
+            preferHls = false,
+            streamHeaders = mapOf("User-Agent" to "TestUA")
+        )
+
+        assertEquals(4, candidates.size)
+        assertEquals("M4A", candidates[0].audioCodecLabel)
+        assertTrue(candidates[0].url.contains("itag=140"))
+        assertEquals("Opus", candidates[1].audioCodecLabel)
+        assertTrue(candidates[1].url.contains("itag=251"))
+        assertEquals("HLS", candidates[2].audioCodecLabel)
+        assertTrue(candidates[3].url.contains("itag=18"))
+    }
 }

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
@@ -1078,6 +1079,11 @@ fun SearchScreen(
                                                         true
                                                     )
                                                 },
+                                                onPlayAudioOnly = {
+                                                    focusManager.clearFocus()
+                                                    keyboard?.hide()
+                                                    onPlayVideoAudioOnly(video)
+                                                },
                                                 onMoreClick = {
                                                     onTrackMoreClick(video.toAudioTrack())
                                                 },
@@ -1431,6 +1437,7 @@ private fun YouTubeVideoListRow(
     isLiked: Boolean = false,
     isDownloaded: Boolean = false,
     onClick: () -> Unit,
+    onPlayAudioOnly: () -> Unit,
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1571,6 +1578,28 @@ private fun YouTubeVideoListRow(
                         modifier = Modifier.size(12.dp)
                     )
                 }
+            }
+        }
+
+        IconButton(
+            onClick = onPlayAudioOnly,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("yt_video_audio_${video.videoId}")
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = stringResource(R.string.cd_play_video_as_song),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
 

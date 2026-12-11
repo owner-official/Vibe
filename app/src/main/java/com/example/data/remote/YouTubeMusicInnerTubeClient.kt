@@ -103,6 +103,8 @@ object YouTubeMusicInnerTubeClient {
     // -------------------------------------------------------------------------
     // Dynamic Session Bootstrap (visitorData + clientVersion + public web key)
     // -------------------------------------------------------------------------
+    fun getOrFetchMobileVisitorData(): String? = ensureMobileVisitorData()
+
     private fun ensureMobileVisitorData(): String? {
         val now = System.currentTimeMillis()
         val existing = cachedMobileVisitorData
@@ -728,7 +730,7 @@ object YouTubeMusicInnerTubeClient {
     }
 
     // -------------------------------------------------------------------------
-    // Full-Length Audio Stream Resolution (6-Client Isolated InnerTube Rotation)
+    // Full-Length Audio Stream Resolution (8-Client Isolated InnerTube Rotation)
     // -------------------------------------------------------------------------
     private data class PlayerClientSpec(
         val label: String,
@@ -812,6 +814,7 @@ object YouTubeMusicInnerTubeClient {
             clientVersion = "1.60.19",
             headerClientId = "28",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
             extraClientFields = mapOf(
                 "deviceMake" to "Oculus",
                 "deviceModel" to "Quest 3",
@@ -882,7 +885,8 @@ object YouTubeMusicInnerTubeClient {
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
         preferHls: Boolean,
-        expectedDurationSeconds: Int
+        expectedDurationSeconds: Int,
+        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null
     ): ResolvedAudioStream? {
         return runCatching {
             val activeVisitorData = when {
@@ -957,25 +961,29 @@ object YouTubeMusicInnerTubeClient {
                     Log.d(YTM_TAG, "${spec.label} $status: ${playability?.optString("reason")}")
                     return@use null
                 }
+                // Keep media CDN headers strictly scoped (avoid X-Goog-Visitor-Id on googlevideo.com CDN nodes)
                 val streamHeaders = buildMap {
                     put("User-Agent", spec.userAgent)
                     if (spec.isEmbedded) {
                         put("Origin", spec.endpointHost)
                         put("Referer", "${spec.endpointHost}/")
                     }
-                    if (!activeVisitorData.isNullOrBlank()) {
-                        put("X-Goog-Visitor-Id", activeVisitorData)
-                    }
                 }
-                parsePlayerStreamingData(
+                val candidates = parsePlayerAudioCandidates(
                     json = json,
                     engineLabel = spec.label,
                     audioQuality = audioQuality,
                     audioFormat = audioFormat,
                     preferHls = preferHls,
-                    streamHeaders = streamHeaders,
-                    expectedDurationSeconds = expectedDurationSeconds
+                    streamHeaders = streamHeaders
                 )
+                for (cand in candidates) {
+                    if (isStreamDurationTruncated(cand.durationMs, expectedDurationSeconds)) continue
+                    if (streamValidator == null || streamValidator(cand)) {
+                        return@use cand
+                    }
+                }
+                null
             }
         }.getOrNull()
     }
@@ -1028,14 +1036,11 @@ object YouTubeMusicInnerTubeClient {
                                 audioQuality = audioQuality,
                                 audioFormat = audioFormat,
                                 preferHls = preferHls,
-                                expectedDurationSeconds = expectedDurationSeconds
+                                expectedDurationSeconds = expectedDurationSeconds,
+                                streamValidator = streamValidator
                             )
                             if (resolved != null) {
-                                val truncated = isStreamDurationTruncated(resolved.durationMs, expectedDurationSeconds)
-                                val passes = streamValidator == null || streamValidator(resolved)
-                                if (!truncated && passes) {
-                                    winnerChannel.trySend(resolved)
-                                }
+                                winnerChannel.trySend(resolved)
                             }
                         } finally {
                             if (remaining.decrementAndGet() == 0) {
@@ -1061,14 +1066,11 @@ object YouTubeMusicInnerTubeClient {
                                     audioQuality = audioQuality,
                                     audioFormat = audioFormat,
                                     preferHls = true,
-                                    expectedDurationSeconds = expectedDurationSeconds
+                                    expectedDurationSeconds = expectedDurationSeconds,
+                                    streamValidator = streamValidator
                                 )
                                 if (hlsResolved != null) {
-                                    val truncated = isStreamDurationTruncated(hlsResolved.durationMs, expectedDurationSeconds)
-                                    val passes = streamValidator == null || streamValidator(hlsResolved)
-                                    if (!truncated && passes) {
-                                        winnerChannel.trySend(hlsResolved)
-                                    }
+                                    winnerChannel.trySend(hlsResolved)
                                 }
                             }
                         } finally {
@@ -1108,8 +1110,6 @@ object YouTubeMusicInnerTubeClient {
             playerClients
         }
 
-        var fallbackTruncated: ResolvedAudioStream? = null
-
         for (spec in orderedClients) {
             val resolved = resolveAudioViaSingleClient(
                 spec = spec,
@@ -1120,26 +1120,14 @@ object YouTubeMusicInnerTubeClient {
                 audioQuality = audioQuality,
                 audioFormat = audioFormat,
                 preferHls = preferHls,
-                expectedDurationSeconds = expectedDurationSeconds
+                expectedDurationSeconds = expectedDurationSeconds,
+                streamValidator = streamValidator
             )
-
             if (resolved != null) {
-                val isSuspiciouslyTruncated = isStreamDurationTruncated(
-                    streamDurationMs = resolved.durationMs,
-                    expectedDurationSeconds = expectedDurationSeconds
-                )
-                val passesProbe = streamValidator == null || streamValidator(resolved)
-                if (!isSuspiciouslyTruncated && passesProbe) {
-                    return resolved
-                } else if (passesProbe) {
-                    Log.w(YTM_TAG, "Skipping truncated stream (${resolved.durationMs / 1000}s vs expected ${expectedDurationSeconds}s) from ${spec.label}")
-                    if (fallbackTruncated == null) fallbackTruncated = resolved
-                } else {
-                    Log.d(YTM_TAG, "Stream from ${spec.label} failed reachability probe; cycling to next InnerTube client")
-                }
+                return resolved
             }
         }
-        return fallbackTruncated
+        return null
     }
 
     fun isStreamDurationTruncated(streamDurationMs: Long, expectedDurationSeconds: Int): Boolean {
@@ -1152,24 +1140,23 @@ object YouTubeMusicInnerTubeClient {
         return false
     }
 
-    private fun parsePlayerStreamingData(
+    internal fun parsePlayerAudioCandidates(
         json: JSONObject,
         engineLabel: String,
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
         preferHls: Boolean,
-        streamHeaders: Map<String, String>,
-        expectedDurationSeconds: Int = 0
-    ): ResolvedAudioStream? {
-        val streamingData = json.optJSONObject("streamingData") ?: return null
+        streamHeaders: Map<String, String>
+    ): List<ResolvedAudioStream> {
+        val streamingData = json.optJSONObject("streamingData") ?: return emptyList()
         val videoDurationMs = (json.optJSONObject("videoDetails")
             ?.optString("lengthSeconds")
             ?.toLongOrNull() ?: 0L) * 1000L
 
         val hlsManifest = streamingData.optString("hlsManifestUrl").takeIf { it.startsWith("http") }
-        if (preferHls && hlsManifest != null) {
-            return ResolvedAudioStream(
-                url = hlsManifest,
+        val hlsStream = hlsManifest?.let {
+            ResolvedAudioStream(
+                url = it,
                 resolvedVia = "$engineLabel HLS",
                 audioCodecLabel = "HLS",
                 requestHeaders = streamHeaders,
@@ -1191,14 +1178,6 @@ object YouTubeMusicInnerTubeClient {
                 val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
                 val clen = fmt.optString("contentLength").toLongOrNull() ?: 0L
 
-                // Guard against truncated ~1:31 progressive payloads where contentLength is far shorter than full audio
-                if (clen > 0L && bitrateBps > 16_000 && videoDurationMs >= 130_000L) {
-                    val estSecondsFromBytes = (clen * 8L) / bitrateBps.toLong()
-                    if (estSecondsFromBytes in 1L..105L && estSecondsFromBytes < (videoDurationMs / 1000L) * 65 / 100) {
-                        continue
-                    }
-                }
-
                 val codec = when {
                     mime.contains("opus") || mime.contains("webm") -> "Opus"
                     mime.contains("mp4") -> "M4A"
@@ -1208,21 +1187,36 @@ object YouTubeMusicInnerTubeClient {
             }
         }
 
-        val formatFiltered = when (audioFormat) {
+        val preferredSet = when (audioFormat) {
             AudioFormatPreference.M4A -> candidates.filter { it.mime.contains("mp4") }
             AudioFormatPreference.OPUS -> candidates.filter { it.mime.contains("webm") || it.mime.contains("opus") }
             AudioFormatPreference.AUTO -> candidates.filter { it.mime.contains("mp4") }
-        }.ifEmpty { candidates }
+        }
+        val alternateSet = candidates.filter { it !in preferredSet }
+        val rankedAdaptive = rankCandidatesByQuality(preferredSet, audioQuality) +
+            rankCandidatesByQuality(alternateSet, audioQuality)
 
-        val chosen = pickCandidateByQuality(formatFiltered, audioQuality)
-        if (chosen != null) {
+        val out = ArrayList<ResolvedAudioStream>(rankedAdaptive.size + 4)
+        val seenUrls = HashSet<String>()
+
+        fun addStream(stream: ResolvedAudioStream) {
+            if (stream.url.startsWith("http") && seenUrls.add(stream.url)) {
+                out.add(stream)
+            }
+        }
+
+        if (preferHls && hlsStream != null) {
+            addStream(hlsStream)
+        }
+
+        for (chosen in rankedAdaptive) {
             val effectiveDurMs = if (chosen.approxDurationMs > 0L && videoDurationMs > 0L) {
                 minOf(chosen.approxDurationMs, videoDurationMs)
             } else {
                 chosen.approxDurationMs.coerceAtLeast(videoDurationMs)
             }
-            if (!isStreamDurationTruncated(effectiveDurMs, expectedDurationSeconds) || hlsManifest == null) {
-                return ResolvedAudioStream(
+            addStream(
+                ResolvedAudioStream(
                     url = chosen.url,
                     resolvedVia = engineLabel,
                     audioCodecLabel = chosen.codecLabel,
@@ -1230,51 +1224,54 @@ object YouTubeMusicInnerTubeClient {
                     requestHeaders = streamHeaders,
                     durationMs = effectiveDurMs
                 )
-            }
-        }
-
-        if (hlsManifest != null) {
-            return ResolvedAudioStream(
-                url = hlsManifest,
-                resolvedVia = "$engineLabel HLS",
-                audioCodecLabel = "HLS",
-                requestHeaders = streamHeaders,
-                durationMs = videoDurationMs
             )
         }
 
+        if (!preferHls && hlsStream != null) {
+            addStream(hlsStream)
+        }
+
+        // Progressive muxed formats (itag 18 360p / itag 22 720p) ordered lowest-height first for fast audio rescue
         val formats = streamingData.optJSONArray("formats")
         if (formats != null) {
+            val muxed = mutableListOf<Triple<Int, String, Long>>()
             for (i in 0 until formats.length()) {
                 val fmt = formats.optJSONObject(i) ?: continue
                 val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val height = fmt.optInt("height", 360)
                 val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
-                return ResolvedAudioStream(
-                    url = url,
-                    resolvedVia = engineLabel,
-                    audioCodecLabel = "M4A",
-                    bitrateKbps = 128,
-                    requestHeaders = streamHeaders,
-                    durationMs = approxDur
+                muxed.add(Triple(height, url, approxDur))
+            }
+            for ((_, url, approxDur) in muxed.sortedBy { it.first }) {
+                addStream(
+                    ResolvedAudioStream(
+                        url = url,
+                        resolvedVia = engineLabel,
+                        audioCodecLabel = "M4A",
+                        bitrateKbps = 128,
+                        requestHeaders = streamHeaders,
+                        durationMs = approxDur
+                    )
                 )
             }
         }
-        return null
+        return out
     }
 
-    private fun pickCandidateByQuality(
+    private fun rankCandidatesByQuality(
         candidates: List<AudioFormatCandidate>,
         quality: AudioQualityPreference
-    ): AudioFormatCandidate? {
-        if (candidates.isEmpty()) return null
-        val sorted = candidates.sortedBy { it.bitrateKbps }
+    ): List<AudioFormatCandidate> {
+        if (candidates.isEmpty()) return emptyList()
         return when (quality) {
             AudioQualityPreference.LOSSLESS,
-            AudioQualityPreference.VERY_HIGH -> sorted.lastOrNull()
-            AudioQualityPreference.HIGH -> sorted.minByOrNull { abs(it.bitrateKbps - 256) } ?: sorted.lastOrNull()
-            AudioQualityPreference.MEDIUM -> sorted.minByOrNull { abs(it.bitrateKbps - 160) } ?: sorted[sorted.size / 2]
-            AudioQualityPreference.LOW -> sorted.minByOrNull { abs(it.bitrateKbps - 96) } ?: sorted.firstOrNull()
-            AudioQualityPreference.ULTRA_LOW -> sorted.firstOrNull { it.bitrateKbps >= 32 } ?: sorted.firstOrNull()
+            AudioQualityPreference.VERY_HIGH -> candidates.sortedByDescending { it.bitrateKbps }
+            AudioQualityPreference.HIGH -> candidates.sortedBy { abs(it.bitrateKbps - 256) }
+            AudioQualityPreference.MEDIUM -> candidates.sortedBy { abs(it.bitrateKbps - 160) }
+            AudioQualityPreference.LOW -> candidates.sortedBy { abs(it.bitrateKbps - 96) }
+            AudioQualityPreference.ULTRA_LOW -> candidates.sortedBy {
+                if (it.bitrateKbps >= 32) it.bitrateKbps else (10_000 + it.bitrateKbps)
+            }
         }
     }
 

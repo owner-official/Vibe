@@ -56,4 +56,7 @@
     <string name="player_mode_song">Song</string>
     <string name="player_mode_video">Video</string>
     <string name="cd_toggle_fullscreen">Toggle fullscreen video</string>
+    <string name="cd_play_video_as_song">Play audio only as song</string>
+    <string name="action_play_as_song">Play audio only (Song)</string>
+    <string name="action_watch_video">Watch video</string>
 </resources>

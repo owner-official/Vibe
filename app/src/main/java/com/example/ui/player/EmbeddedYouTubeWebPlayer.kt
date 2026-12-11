@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -57,7 +58,10 @@ internal fun EmbeddedYouTubeWebPlayer(
     var loadedVideoId by remember { mutableStateOf<String?>(null) }
     var useMobileWatchFallback by remember(videoId) { mutableStateOf(false) }
 
-    val startSeconds = remember(videoId) {
+    val latestStartSeconds by rememberUpdatedState(
+        (startPositionMs / 1000L).coerceAtLeast(0L)
+    )
+    val initialStartSeconds = remember(videoId) {
         (startPositionMs / 1000L).coerceAtLeast(0L)
     }
 
@@ -177,7 +181,7 @@ internal fun EmbeddedYouTubeWebPlayer(
                             if (!useMobileWatchFallback) {
                                 useMobileWatchFallback = true
                                 val wv = webViewRef ?: return@post
-                                loadMobileWatchFallback(wv, vid, startSeconds)
+                                loadMobileWatchFallback(wv, vid, latestStartSeconds)
                             }
                         }
                     }
@@ -203,7 +207,7 @@ internal fun EmbeddedYouTubeWebPlayer(
                             injectMobileWatchTheatreBridge(
                                 webView = view,
                                 videoId = activeVid,
-                                startSeconds = startSeconds,
+                                startSeconds = latestStartSeconds,
                                 playbackSpeed = playbackSpeed
                             )
                         }
@@ -215,7 +219,7 @@ internal fun EmbeddedYouTubeWebPlayer(
                 loadYouTubeIFrameStage(
                     webView = this,
                     videoId = videoId,
-                    startSeconds = startSeconds,
+                    startSeconds = initialStartSeconds,
                     playbackSpeed = playbackSpeed,
                     preferredQuality = preferredQuality
                 )
@@ -228,7 +232,7 @@ internal fun EmbeddedYouTubeWebPlayer(
                 loadYouTubeIFrameStage(
                     webView = wv,
                     videoId = videoId,
-                    startSeconds = startSeconds,
+                    startSeconds = initialStartSeconds,
                     playbackSpeed = playbackSpeed,
                     preferredQuality = preferredQuality
                 )
@@ -269,9 +273,11 @@ private fun loadYouTubeIFrameStage(
           <script>
             var VID = "$safeVid";
             var START_SEC = $startSeconds;
+            var pendingSeekSec = -1;
             var INIT_RATE = $playbackSpeed;
             var INIT_QUALITY = "$safeQuality";
             var ytPlayer = null;
+            var playerReady = false;
             var hasStartedPlaying = false;
             var endedReported = false;
             var blockedTriggered = false;
@@ -310,7 +316,16 @@ private fun loadYouTubeIFrameStage(
               try { if (ytPlayer && ytPlayer.pauseVideo) ytPlayer.pauseVideo(); } catch (e) {}
             };
             window.__sonoraSeek = function(sec) {
-              try { if (ytPlayer && ytPlayer.seekTo) ytPlayer.seekTo(sec, true); } catch (e) {}
+              try {
+                if (isFinite(sec) && sec >= 0) {
+                  START_SEC = sec;
+                  pendingSeekSec = sec;
+                  if (playerReady && ytPlayer && ytPlayer.seekTo) {
+                    ytPlayer.seekTo(sec, true);
+                    if (ytPlayer.playVideo) ytPlayer.playVideo();
+                  }
+                }
+              } catch (e) {}
             };
             window.__sonoraSetRate = function(rate) {
               try { if (ytPlayer && ytPlayer.setPlaybackRate) ytPlayer.setPlaybackRate(rate); } catch (e) {}
@@ -356,6 +371,7 @@ private fun loadYouTubeIFrameStage(
                 },
                 events: {
                   onReady: function(ev) {
+                    playerReady = true;
                     try {
                       ev.target.setVolume(100);
                       ev.target.unMute();
@@ -363,7 +379,9 @@ private fun loadYouTubeIFrameStage(
                         ev.target.setPlaybackQuality(INIT_QUALITY);
                       }
                       if (INIT_RATE && INIT_RATE !== 1.0) ev.target.setPlaybackRate(INIT_RATE);
-                      if (START_SEC > 0) ev.target.seekTo(START_SEC, true);
+                      var targetSeek = (pendingSeekSec >= 0) ? pendingSeekSec : START_SEC;
+                      pendingSeekSec = -1;
+                      if (targetSeek > 0) ev.target.seekTo(targetSeek, true);
                       ev.target.playVideo();
                     } catch (e) {}
                     setInterval(pushProgress, 350);
@@ -373,6 +391,16 @@ private fun loadYouTubeIFrameStage(
                     if (st === 1) {
                       hasStartedPlaying = true;
                       endedReported = false;
+                      if (pendingSeekSec > 1 && ytPlayer && ytPlayer.getCurrentTime) {
+                        var nowCur = ytPlayer.getCurrentTime() || 0;
+                        if (Math.abs(nowCur - pendingSeekSec) > 3) {
+                          var s = pendingSeekSec;
+                          pendingSeekSec = -1;
+                          ytPlayer.seekTo(s, true);
+                        } else {
+                          pendingSeekSec = -1;
+                        }
+                      }
                     }
                     if (st === 0 && !endedReported) {
                       endedReported = true;
@@ -433,7 +461,9 @@ private fun injectMobileWatchTheatreBridge(
           var START_SEC = $startSeconds;
           var INIT_RATE = $playbackSpeed;
           var seekApplied = false;
+          var pendingSeekSec = (START_SEC > 0) ? START_SEC : -1;
           var endedReported = false;
+          window.__sonoraUserPaused = false;
 
           if (!document.getElementById('sonora-theatre-css')) {
             var style = document.createElement('style');
@@ -453,16 +483,35 @@ private fun injectMobileWatchTheatreBridge(
           }
 
           window.__sonoraPlay = function() {
+            window.__sonoraUserPaused = false;
             var v = findVideo();
-            if (v) { v.muted = false; v.volume = 1.0; v.play().catch(function(){}); }
+            if (v) {
+              v.muted = false;
+              v.volume = 1.0;
+              v.play().catch(function(){});
+            }
+            try {
+              var playBtn = document.querySelector('.ytp-large-play-button, button[aria-label="Play"]');
+              if (playBtn && (!v || v.paused)) playBtn.click();
+            } catch (e) {}
           };
           window.__sonoraPause = function() {
+            window.__sonoraUserPaused = true;
             var v = findVideo();
             if (v) v.pause();
           };
           window.__sonoraSeek = function(sec) {
+            if (!isFinite(sec) || sec < 0) return;
+            START_SEC = sec;
+            seekApplied = true;
+            pendingSeekSec = sec;
             var v = findVideo();
-            if (v && isFinite(sec)) v.currentTime = sec;
+            if (v) {
+              v.currentTime = sec;
+              if (!window.__sonoraUserPaused) {
+                v.play().catch(function(){});
+              }
+            }
           };
           window.__sonoraSetRate = function(rate) {
             var v = findVideo();
@@ -480,14 +529,25 @@ private fun injectMobileWatchTheatreBridge(
               var unmuteBtn = document.querySelector('.ytp-unmute, button[aria-label*="Unmute"], button[aria-label*="unmute"]');
               if (unmuteBtn) unmuteBtn.click();
               if (v.muted) v.muted = false;
-              if (!seekApplied && START_SEC > 0 && v.readyState >= 1) {
+              if (pendingSeekSec >= 0 && v.readyState >= 1) {
+                if (Math.abs(v.currentTime - pendingSeekSec) > 2.5) {
+                  v.currentTime = pendingSeekSec;
+                } else {
+                  pendingSeekSec = -1;
+                  seekApplied = true;
+                }
+              } else if (!seekApplied && START_SEC > 0 && v.readyState >= 1) {
                 seekApplied = true;
                 v.currentTime = START_SEC;
               }
               if (INIT_RATE && INIT_RATE !== 1.0 && Math.abs(v.playbackRate - INIT_RATE) > 0.05) {
                 v.playbackRate = INIT_RATE;
               }
-              if (v.paused && v.currentTime < 0.5 && v.readyState >= 2) {
+              if (!window.__sonoraUserPaused && v.paused && v.readyState >= 2) {
+                if (v.currentTime < 0.5) {
+                  var playBtn = document.querySelector('.ytp-large-play-button, button[aria-label="Play"]');
+                  if (playBtn) playBtn.click();
+                }
                 v.play().catch(function(){});
               }
               if (v.videoWidth > 0 && v.videoHeight > 0 && window.SonoraVideoBridge) {

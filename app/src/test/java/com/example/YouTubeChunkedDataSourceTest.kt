@@ -160,4 +160,99 @@ class YouTubeChunkedDataSourceTest {
             )
         )
     }
+
+    @Test
+    fun isVideoStreamUrlDetectsVideoMimeAndVideoItags() {
+        assertTrue(
+            YouTubeChunkedDataSource.isVideoStreamUrl(
+                "https://rr1---sn.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4"
+            )
+        )
+        assertTrue(
+            YouTubeChunkedDataSource.isVideoStreamUrl(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=170000&itag=248&clen=9000000"
+            )
+        )
+        assertFalse(
+            YouTubeChunkedDataSource.isVideoStreamUrl(
+                "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4"
+            )
+        )
+    }
+
+    @Test
+    fun dashVideoSubsegmentUnderTwoMegabytesReadsCleanlyInSingleShot() {
+        val totalSize = 1600 * 1024
+        val expected = ByteArray(totalSize) { idx -> (idx and 0x7F).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4&clen=$totalSize"
+
+        val fakeUpstream = FakeRangeYouTubeDataSource(
+            fullPayload = expected,
+            rejectQueryRangeAfterOffset = Long.MAX_VALUE
+        )
+        val ds = YouTubeChunkedDataSource(fakeUpstream)
+        try {
+            val segLen = 900L * 1024L
+            val segOffset = 100L * 1024L
+            val opened = ds.open(DataSpec(Uri.parse(url), segOffset, segLen, null))
+            assertEquals(segLen, opened)
+
+            val out = ByteArray(segLen.toInt())
+            var readTotal = 0
+            val tmp = ByteArray(32 * 1024)
+            while (readTotal < segLen.toInt()) {
+                val n = ds.read(tmp, 0, minOf(tmp.size, segLen.toInt() - readTotal))
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, readTotal, n)
+                readTotal += n
+            }
+            assertEquals(segLen.toInt(), readTotal)
+            val slice = expected.copyOfRange(segOffset.toInt(), (segOffset + segLen).toInt())
+            assertArrayEquals(slice, out)
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun midStreamSeekAfterQueryRange403ReadsExactTargetSlice() {
+        val totalSize = 600 * 1024
+        val seekOffset = 400L * 1024L
+        val expected = ByteArray(totalSize) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=$totalSize"
+
+        val fakeUpstream = FakeRangeYouTubeDataSource(
+            fullPayload = expected,
+            rejectQueryRangeAfterOffset = 300L * 1024L
+        )
+        val ds = YouTubeChunkedDataSource(fakeUpstream)
+        try {
+            val opened = ds.open(DataSpec(Uri.parse(url), seekOffset, C.LENGTH_UNSET.toLong(), null))
+            val expectedLen = totalSize - seekOffset.toInt()
+            assertEquals(expectedLen.toLong(), opened)
+
+            val out = ByteArray(expectedLen)
+            var totalRead = 0
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = ds.read(buf, 0, buf.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(buf, 0, out, totalRead, n)
+                totalRead += n
+            }
+            assertEquals(expectedLen, totalRead)
+            assertArrayEquals(expected.copyOfRange(seekOffset.toInt(), totalSize), out)
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun stripRangeQueryParamRemovesRangeOnly() {
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=136&range=0-1048575&clen=5000000"
+        val stripped = YouTubeChunkedDataSource.stripRangeQueryParam(url)
+        assertFalse(stripped.contains("range="))
+        assertTrue(stripped.contains("itag=136"))
+        assertTrue(stripped.contains("clen=5000000"))
+    }
 }

@@ -478,7 +478,8 @@ object LibreTubeLocalExtractor {
     fun resolveDetailedStream(
         videoIdOrUrl: String,
         quality: AudioQualityPreference,
-        format: AudioFormatPreference
+        format: AudioFormatPreference,
+        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null
     ): ResolvedAudioStream {
         ensureInitialized()
         val service = ServiceList.YouTube
@@ -503,26 +504,19 @@ object LibreTubeLocalExtractor {
         }
 
         val audioStreams = streamInfo.audioStreams
-            .filter { !it.content.isNullOrBlank() }
+            .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
 
-        val formatFiltered = when (format) {
+        val preferredFiltered = when (format) {
             AudioFormatPreference.M4A -> audioStreams.filter { it.format == MediaFormat.M4A }
             AudioFormatPreference.OPUS -> audioStreams.filter {
                 it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
             }
             AudioFormatPreference.AUTO -> audioStreams.filter { it.format == MediaFormat.M4A }
-                .ifEmpty {
-                    audioStreams.filter {
-                        it.format == MediaFormat.WEBMA_OPUS || it.format == MediaFormat.WEBMA
-                    }
-                }
-        }.ifEmpty { audioStreams }
+        }
+        val alternateFiltered = audioStreams.filter { it !in preferredFiltered }
 
-        val chosen = pickStreamByQuality(
-            items = formatFiltered,
-            quality = quality,
-            bitrateSelector = { it.averageBitrate }
-        )
+        val rankedAudio = rankStreamsByQuality(preferredFiltered, quality) { it.averageBitrate } +
+            rankStreamsByQuality(alternateFiltered, quality) { it.averageBitrate }
 
         val streamDurationMs = streamInfo.duration.coerceAtLeast(0L) * 1000L
         // Attach a clean Android mobile User-Agent (no desktop Firefox UA or web cookies) so OkHttpDataSource
@@ -531,55 +525,77 @@ object LibreTubeLocalExtractor {
             "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
         )
 
-        if (chosen != null && !chosen.content.isNullOrBlank()) {
-            val codecLabel = when (chosen.format) {
+        val candidates = ArrayList<ResolvedAudioStream>(rankedAudio.size + 4)
+        val seenUrls = HashSet<String>()
+        fun addCandidate(stream: ResolvedAudioStream) {
+            if (stream.url.startsWith("http") && seenUrls.add(stream.url)) {
+                candidates.add(stream)
+            }
+        }
+
+        for (audio in rankedAudio) {
+            val codecLabel = when (audio.format) {
                 MediaFormat.M4A -> "M4A"
                 MediaFormat.WEBMA_OPUS -> "Opus"
                 MediaFormat.WEBMA -> "WebM"
-                else -> chosen.format?.name ?: "Audio"
+                else -> audio.format?.name ?: "Audio"
             }
-            return ResolvedAudioStream(
-                url = chosen.content,
-                resolvedVia = "NewPipe Direct",
-                audioCodecLabel = codecLabel,
-                bitrateKbps = chosen.averageBitrate.coerceAtLeast(0),
-                relatedTracks = relatedTracks,
-                chapters = chapters,
-                requestHeaders = matchedHeaders,
-                durationMs = streamDurationMs
+            addCandidate(
+                ResolvedAudioStream(
+                    url = audio.content,
+                    resolvedVia = "NewPipe Direct",
+                    audioCodecLabel = codecLabel,
+                    bitrateKbps = audio.averageBitrate.coerceAtLeast(0),
+                    relatedTracks = relatedTracks,
+                    chapters = chapters,
+                    requestHeaders = matchedHeaders,
+                    durationMs = streamDurationMs
+                )
             )
         }
 
-        val hlsUrl = streamInfo.hlsUrl
+        val hlsUrl = streamInfo.hlsUrl?.takeIf { it.startsWith("http") }
         if (!hlsUrl.isNullOrBlank()) {
-            return ResolvedAudioStream(
-                url = hlsUrl,
-                resolvedVia = "NewPipe HLS",
-                audioCodecLabel = "HLS",
-                relatedTracks = relatedTracks,
-                chapters = chapters,
-                requestHeaders = matchedHeaders,
-                durationMs = streamDurationMs
+            addCandidate(
+                ResolvedAudioStream(
+                    url = hlsUrl,
+                    resolvedVia = "NewPipe HLS",
+                    audioCodecLabel = "HLS",
+                    relatedTracks = relatedTracks,
+                    chapters = chapters,
+                    requestHeaders = matchedHeaders,
+                    durationMs = streamDurationMs
+                )
             )
         }
 
-        // Last resort: muxed video+audio stream (ExoPlayer extracts audio seamlessly)
-        val fallbackMuxed = streamInfo.videoStreams
-            .firstOrNull { !it.content.isNullOrBlank() }
-        if (fallbackMuxed != null) {
-            return ResolvedAudioStream(
-                url = fallbackMuxed.content,
-                resolvedVia = "NewPipe Direct",
-                audioCodecLabel = "M4A",
-                bitrateKbps = 128,
-                relatedTracks = relatedTracks,
-                chapters = chapters,
-                requestHeaders = matchedHeaders,
-                durationMs = streamDurationMs
-            )
-        }
+        // Last resort: muxed video+audio streams (smallest resolution first so audio loads rapidly)
+        streamInfo.videoStreams
+            .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+            .sortedBy { it.height.takeIf { h -> h > 0 } ?: 360 }
+            .forEach { muxed ->
+                addCandidate(
+                    ResolvedAudioStream(
+                        url = muxed.content,
+                        resolvedVia = "NewPipe Direct",
+                        audioCodecLabel = "M4A",
+                        bitrateKbps = 128,
+                        relatedTracks = relatedTracks,
+                        chapters = chapters,
+                        requestHeaders = matchedHeaders,
+                        durationMs = streamDurationMs
+                    )
+                )
+            }
 
-        throw IllegalStateException("No playable audio stream found for this track.")
+        if (candidates.isEmpty()) {
+            throw IllegalStateException("No playable audio stream found for this track.")
+        }
+        if (streamValidator == null) {
+            return candidates.first()
+        }
+        return candidates.firstOrNull { streamValidator(it) }
+            ?: throw IllegalStateException("No reachable NewPipe audio stream found for this track.")
     }
 
     /**
@@ -665,7 +681,8 @@ object LibreTubeLocalExtractor {
             }
 
             val options = mutableListOf<VideoQualityOption>()
-            val seenHeights = mutableSetOf<Int>()
+            val seenAdaptiveHeights = mutableSetOf<Int>()
+            val seenMuxedHeights = mutableSetOf<Int>()
             var detectedAspectRatio = 16f / 9f
 
             // Compute exact aspect ratio from highest-resolution stream (supports 9:16 Shorts & ultrawide!)
@@ -729,7 +746,7 @@ object LibreTubeLocalExtractor {
                         ).first()
                     }
                 for ((h, vs) in bestPerHeight.entries.sortedByDescending { it.key }) {
-                    if (seenHeights.add(h)) {
+                    if (seenAdaptiveHeights.add(h)) {
                         options.add(
                             VideoQualityOption(
                                 label = "${h}p",
@@ -743,16 +760,17 @@ object LibreTubeLocalExtractor {
                 }
             }
 
-            // 4. Progressive muxed video+audio streams (720p/360p — single-request ultra-reliable fallback!)
+            // 4. Progressive muxed video+audio streams (720p/360p — always keep even if adaptive height exists!)
             val muxedSorted = streamInfo.videoStreams
                 .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
                 .sortedByDescending { it.height }
             for (ms in muxedSorted) {
                 val h = ms.height.takeIf { it > 0 } ?: 360
-                if (seenHeights.add(h)) {
+                if (seenMuxedHeights.add(h)) {
+                    val label = if (h in seenAdaptiveHeights) "${h}p MP4" else "${h}p"
                     options.add(
                         VideoQualityOption(
-                            label = "${h}p",
+                            label = label,
                             height = h,
                             videoUrl = ms.content,
                             audioUrl = null,
@@ -797,27 +815,21 @@ object LibreTubeLocalExtractor {
             .take(15)
     }
 
-    private fun <T> pickStreamByQuality(
+    private fun <T> rankStreamsByQuality(
         items: List<T>,
         quality: AudioQualityPreference,
         bitrateSelector: (T) -> Int
-    ): T? {
-        if (items.isEmpty()) return null
-        val sorted = items.sortedBy(bitrateSelector)
+    ): List<T> {
+        if (items.isEmpty()) return emptyList()
         return when (quality) {
             AudioQualityPreference.LOSSLESS,
-            AudioQualityPreference.VERY_HIGH -> sorted.lastOrNull()
-            AudioQualityPreference.HIGH -> {
-                sorted.minByOrNull { kotlin.math.abs(bitrateSelector(it) - 256) } ?: sorted.lastOrNull()
-            }
-            AudioQualityPreference.MEDIUM -> {
-                sorted.minByOrNull { kotlin.math.abs(bitrateSelector(it) - 160) } ?: sorted[sorted.size / 2]
-            }
-            AudioQualityPreference.LOW -> {
-                sorted.minByOrNull { kotlin.math.abs(bitrateSelector(it) - 96) } ?: sorted.firstOrNull()
-            }
-            AudioQualityPreference.ULTRA_LOW -> {
-                sorted.firstOrNull { bitrateSelector(it) >= 32 } ?: sorted.firstOrNull()
+            AudioQualityPreference.VERY_HIGH -> items.sortedByDescending(bitrateSelector)
+            AudioQualityPreference.HIGH -> items.sortedBy { kotlin.math.abs(bitrateSelector(it) - 256) }
+            AudioQualityPreference.MEDIUM -> items.sortedBy { kotlin.math.abs(bitrateSelector(it) - 160) }
+            AudioQualityPreference.LOW -> items.sortedBy { kotlin.math.abs(bitrateSelector(it) - 96) }
+            AudioQualityPreference.ULTRA_LOW -> items.sortedBy {
+                val br = bitrateSelector(it)
+                if (br >= 32) br else (10_000 + br)
             }
         }
     }

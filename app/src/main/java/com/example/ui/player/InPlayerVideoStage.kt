@@ -261,7 +261,7 @@ internal fun InPlayerVideoStage(
             .testTag("in_player_video_stage"),
         contentAlignment = Alignment.Center
     ) {
-        if (useEmbedded && embeddedVid != null) {
+        if (useEmbedded) {
             EmbeddedYouTubeWebPlayer(
                 videoId = embeddedVid,
                 startPositionMs = playbackState.positionMs,
@@ -531,7 +531,9 @@ internal fun InPlayerFullscreenVideoOverlay(
         }
     }
 
-    val durationMs = playbackState.durationMs.coerceAtLeast(1L)
+    val durationMs = (playbackState.durationMs.takeIf { it > 0L }
+        ?: ((playbackState.currentTrack?.durationSeconds ?: 0).toLong() * 1000L))
+        .coerceAtLeast(1L)
     val sliderPos = if (isScrubbing) scrubMs else playbackState.positionMs.toFloat().coerceIn(0f, durationMs.toFloat())
     val aspectRatio = playbackState.videoAspectRatio.coerceIn(0.50f, 2.35f)
     val embeddedVid = playbackState.embeddedVideoId
@@ -558,7 +560,7 @@ internal fun InPlayerFullscreenVideoOverlay(
                 .aspectRatio(aspectRatio, matchHeightConstraintsFirst = true)
                 .fillMaxSize()
         ) {
-            if (useEmbedded && embeddedVid != null) {
+            if (useEmbedded) {
                 EmbeddedYouTubeWebPlayer(
                     videoId = embeddedVid,
                     startPositionMs = playbackState.positionMs,

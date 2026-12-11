@@ -34,6 +34,7 @@ class YouTubeChunkedDataSource(
     private var mode: Mode = Mode.PASSTHROUGH
     private var useQueryRange = false
     private var progressiveChunked = false
+    private var isVideoStream = false
     private var rootSpec: DataSpec? = null
     private var nextOffset = 0L
     private var totalKnownEnd = C.LENGTH_UNSET.toLong()
@@ -75,9 +76,12 @@ class YouTubeChunkedDataSource(
 
         if (isGoogleVideoProgressive) {
             val clen = parseClenFromUri(dataSpec.uri)
+            val isVideo = isVideoStreamUrl(url)
+            isVideoStream = isVideo
+            val singleShotLimit = if (isVideo) VIDEO_SINGLE_SHOT_MAX_BYTES else SMALL_DIRECT_READ_BYTES
 
-            // Serve tiny header/moov/DASH SegmentBase reads directly in 1 shot, with automatic 403 fallback!
-            if (requestedLen != C.LENGTH_UNSET.toLong() && requestedLen <= SMALL_DIRECT_READ_BYTES) {
+            // Serve tiny header/moov/DASH SegmentBase reads (and DASH video subsegments <= 2MB) directly in 1 shot, with automatic 403 fallback!
+            if (requestedLen != C.LENGTH_UNSET.toLong() && requestedLen <= singleShotLimit) {
                 mode = Mode.PASSTHROUGH
                 useQueryRange = false
                 rootSpec = null
@@ -95,7 +99,7 @@ class YouTubeChunkedDataSource(
                             val opened = upstream.open(directSpec)
                             return if (opened != C.LENGTH_UNSET.toLong()) opened else (endByte - dataSpec.position + 1L)
                         } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                            if (e.responseCode == 403 || e.responseCode == 400) {
+                            if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
                                 Log.w(TAG, "YouTube small query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
                                 closeUpstreamQuietly()
                                 return upstream.open(dataSpec)
@@ -135,13 +139,22 @@ class YouTubeChunkedDataSource(
             val openedLen = try {
                 openNextChunkWithRetry(isInitialChunk = true)
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                if (useQueryRange && (e.responseCode == 403 || e.responseCode == 400)) {
-                    Log.w(TAG, "YouTube query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
-                    closeUpstreamQuietly()
-                    useQueryRange = false
-                    try {
-                        openNextChunkWithRetry(isInitialChunk = true)
-                    } catch (_: IOException) {
+                if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
+                    if (useQueryRange) {
+                        Log.w(TAG, "YouTube query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
+                        closeUpstreamQuietly()
+                        useQueryRange = false
+                        try {
+                            openNextChunkWithRetry(isInitialChunk = true)
+                        } catch (_: IOException) {
+                            closeUpstreamQuietly()
+                            mode = Mode.PASSTHROUGH
+                            rootSpec = null
+                            currentUri = dataSpec.uri
+                            return upstream.open(dataSpec)
+                        }
+                    } else {
+                        Log.w(TAG, "YouTube chunk Range rejected (${e.responseCode}); falling back to direct passthrough")
                         closeUpstreamQuietly()
                         mode = Mode.PASSTHROUGH
                         rootSpec = null
@@ -193,8 +206,8 @@ class YouTubeChunkedDataSource(
             openProgressiveWithRetry(activeFirstSpec)
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             if (useBoundedSlice &&
-                requestedLen == C.LENGTH_UNSET.toLong() &&
-                (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416)
+                (e.responseCode == 403 || e.responseCode == 400 ||
+                    (requestedLen == C.LENGTH_UNSET.toLong() && e.responseCode == 416))
             ) {
                 Log.w(TAG, "Bounded progressive Range rejected (${e.responseCode}); falling back to unchunked GET")
                 closeUpstreamQuietly()
@@ -352,10 +365,11 @@ class YouTubeChunkedDataSource(
             return C.RESULT_END_OF_INPUT.toLong()
         }
 
-        val targetChunkSize = if (isInitialChunk || nextOffset < SMALL_DIRECT_READ_BYTES) {
-            INITIAL_CHUNK_SIZE_BYTES
-        } else {
-            SUBSEQUENT_CHUNK_SIZE_BYTES
+        val targetChunkSize = when {
+            isVideoStream && isInitialChunk && nextOffset == 0L -> VIDEO_INITIAL_CHUNK_SIZE_BYTES
+            isVideoStream -> VIDEO_CHUNK_SIZE_BYTES
+            isInitialChunk || nextOffset < SMALL_DIRECT_READ_BYTES -> INITIAL_CHUNK_SIZE_BYTES
+            else -> SUBSEQUENT_CHUNK_SIZE_BYTES
         }
         val chunkLen = if (remainingBytes != C.LENGTH_UNSET.toLong()) {
             min(targetChunkSize, remainingBytes)
@@ -382,7 +396,11 @@ class YouTubeChunkedDataSource(
         currentChunkRead = 0L
 
         val len = upstream.open(chunkSpec)
-        currentUri = upstream.uri ?: base.uri
+        currentUri = if (useQueryRange) {
+            base.uri
+        } else {
+            stripRangeQueryParam(upstream.uri ?: base.uri)
+        }
 
         if (remainingBytes == C.LENGTH_UNSET.toLong()) {
             val totalSize = parseTotalSizeFromHeaders(upstream.responseHeaders)
@@ -427,8 +445,9 @@ class YouTubeChunkedDataSource(
         Log.w(TAG, "Mid-stream Range rejected (${cause.message}) at $nextOffset; switching to direct passthrough")
         closeUpstreamQuietly()
         mode = Mode.PASSTHROUGH
+        val cleanUri = stripRangeQueryParam(currentUri ?: base.uri)
         val passthroughSpec = base.buildUpon()
-            .setUri(currentUri ?: base.uri)
+            .setUri(cleanUri)
             .setPosition(nextOffset)
             .setLength(remainingBytes)
             .build()
@@ -555,6 +574,7 @@ class YouTubeChunkedDataSource(
         mode = Mode.PASSTHROUGH
         useQueryRange = false
         progressiveChunked = false
+        isVideoStream = false
         rootSpec = null
         totalKnownEnd = C.LENGTH_UNSET.toLong()
         remainingBytes = C.LENGTH_UNSET.toLong()
@@ -605,10 +625,22 @@ class YouTubeChunkedDataSource(
         // and refills smoothly when 30 seconds of buffered audio remains!
         private const val INITIAL_CHUNK_SIZE_BYTES = 384L * 1024L
         private const val SUBSEQUENT_CHUNK_SIZE_BYTES = 512L * 1024L
+        private const val VIDEO_INITIAL_CHUNK_SIZE_BYTES = 1024L * 1024L
+        private const val VIDEO_CHUNK_SIZE_BYTES = 2L * 1024L * 1024L
+        private const val VIDEO_SINGLE_SHOT_MAX_BYTES = 2L * 1024L * 1024L
         private const val PROGRESSIVE_WINDOW_BYTES = 768L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
         private const val MAX_CHUNK_RETRIES = 4
         private const val MAX_MID_READ_RECONNECTS = 4
+
+        private val videoItagRegex = Regex("""[?&]itag=(18|22|133|134|135|136|137|160|242|243|244|247|248|271|278|298|299|302|303|394|395|396|397|398|399|400|401)\b""")
+
+        fun isVideoStreamUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.contains("mime=video") ||
+                lower.contains("mime%3dvideo") ||
+                videoItagRegex.containsMatchIn(lower)
+        }
 
         fun parseClenFromUri(uri: Uri): Long {
             val raw = runCatching { uri.getQueryParameter("clen") }.getOrNull()
@@ -647,11 +679,19 @@ class YouTubeChunkedDataSource(
                 lower.contains(".m4s")
         }
 
-        fun withRangeQueryParam(url: String, startByte: Long, endByte: Long): String {
-            val cleaned = url.replace(Regex("""([?&])range=[^&]*&?""")) { m ->
+        fun stripRangeQueryParam(uri: Uri): Uri {
+            return Uri.parse(stripRangeQueryParam(uri.toString()))
+        }
+
+        fun stripRangeQueryParam(url: String): String {
+            return url.replace(Regex("""([?&])range=[^&]*&?""")) { m ->
                 val prefix = m.groupValues[1]
                 if (prefix == "?") "?" else "&"
             }.trimEnd('&', '?')
+        }
+
+        fun withRangeQueryParam(url: String, startByte: Long, endByte: Long): String {
+            val cleaned = stripRangeQueryParam(url)
             val sep = if (cleaned.contains("?")) "&" else "?"
             return "${cleaned}${sep}range=${startByte}-${endByte}"
         }

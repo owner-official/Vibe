@@ -87,6 +87,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -234,9 +235,12 @@ fun FullPlayerOverlay(
         label = "like_scale"
     )
 
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubFraction by remember { mutableFloatStateOf(0f) }
-    val durationFloat = playbackState.durationMs.coerceAtLeast(1L).toFloat()
+    var isScrubbing by remember(track.id) { mutableStateOf(false) }
+    var scrubFraction by remember(track.id) { mutableFloatStateOf(0f) }
+    val effectiveDurationMs = playbackState.durationMs
+        .takeIf { it > 0L }
+        ?: (track.durationSeconds.toLong() * 1000L)
+    val durationFloat = effectiveDurationMs.coerceAtLeast(1L).toFloat()
     val liveFraction = (playbackState.positionMs.toFloat() / durationFloat).coerceIn(0f, 1f)
     val bufferedFraction = (playbackState.bufferedPositionMs.toFloat() / durationFloat).coerceIn(liveFraction, 1f)
     val activeFraction = if (isScrubbing) scrubFraction else liveFraction
@@ -813,7 +817,9 @@ fun FullPlayerOverlay(
                         scrubFraction = f
                     },
                     onScrubFinish = { f ->
-                        onSeekTo((f * durationFloat).toLong())
+                        if (effectiveDurationMs > 0L) {
+                            onSeekTo((f * effectiveDurationMs.toFloat()).toLong())
+                        }
                         isScrubbing = false
                     },
                     modifier = Modifier
@@ -876,7 +882,7 @@ fun FullPlayerOverlay(
                     }
 
                     Text(
-                        text = formatMillis(playbackState.durationMs),
+                        text = formatMillis(effectiveDurationMs),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
@@ -1202,31 +1208,33 @@ private fun SonoraAudioScrubber(
     )
 
     var lastDragFraction by remember { mutableFloatStateOf(fraction) }
+    val latestOnScrubStartOrMove by rememberUpdatedState(onScrubStartOrMove)
+    val latestOnScrubFinish by rememberUpdatedState(onScrubFinish)
 
     Box(
         modifier = modifier
-            .height(28.dp)
+            .height(32.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
-                    val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0.005f, 0.985f)
-                    onScrubFinish(target)
+                    val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
+                    latestOnScrubFinish(target)
                 }
             }
             .pointerInput(Unit) {
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
-                        val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.988f)
+                        val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
                         lastDragFraction = target
-                        onScrubStartOrMove(target)
+                        latestOnScrubStartOrMove(target)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
-                        val target = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.988f)
+                        val target = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
                         lastDragFraction = target
-                        onScrubStartOrMove(target)
+                        latestOnScrubStartOrMove(target)
                     },
-                    onDragEnd = { onScrubFinish(lastDragFraction.coerceIn(0f, 0.988f)) },
-                    onDragCancel = { onScrubFinish(lastDragFraction.coerceIn(0f, 0.988f)) }
+                    onDragEnd = { latestOnScrubFinish(lastDragFraction.coerceIn(0f, 0.992f)) },
+                    onDragCancel = { latestOnScrubFinish(lastDragFraction.coerceIn(0f, 0.992f)) }
                 )
             },
         contentAlignment = Alignment.Center

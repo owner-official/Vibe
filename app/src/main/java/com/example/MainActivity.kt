@@ -804,7 +804,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         viewModel.playYouTubeVideoList(
                                             videos = list,
                                             startIndex = idx,
-                                            sourceLabel = "Videos · ${searchState.query}",
+                                            sourceLabel = "YouTube Audio · ${searchState.query}",
                                             startInVideoMode = false
                                         )
                                         isFullPlayerExpanded = true
@@ -1078,6 +1078,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     // Track Options Sheet
     optionsTrack?.let { track ->
         val isTrackDownloaded = downloadedTrackIds.contains(track.id)
+        val isYouTubeTrack = track.genre.equals("YouTube", ignoreCase = true) ||
+            track.streamUrl.startsWith("yt://") ||
+            (track.id.length == 11 && !track.isLocal &&
+                !track.id.startsWith("sv_") && !track.id.startsWith("dz_") && !track.id.startsWith("it_"))
+        val isPlayingThisTrack = playbackState.currentTrack?.id == track.id
         TrackOptionsBottomSheet(
             track = track,
             isLiked = likedTrackIds.contains(track.id),
@@ -1095,6 +1100,34 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                     viewModel.downloadTrack(track)
                 }
             },
+            onPlayAsSongOnly = if (isYouTubeTrack) {
+                {
+                    if (isPlayingThisTrack && playbackState.isVideoMode) {
+                        viewModel.setVideoMode(false)
+                    } else {
+                        viewModel.playTrackList(
+                            tracks = listOf(track),
+                            index = 0,
+                            sourceLabel = "YouTube Audio"
+                        )
+                    }
+                    isFullPlayerExpanded = true
+                }
+            } else null,
+            onWatchVideo = if (isYouTubeTrack) {
+                {
+                    if (isPlayingThisTrack && !playbackState.isVideoMode) {
+                        viewModel.setVideoMode(true)
+                    } else {
+                        viewModel.playbackEngine.playVideoQueue(
+                            tracks = listOf(track),
+                            startIndex = 0,
+                            sourceLabel = "Videos"
+                        )
+                    }
+                    isFullPlayerExpanded = true
+                }
+            } else null,
             onAddToPlaylist = { addToPlaylistTrack = track },
             onOpenArtist = {
                 isFullPlayerExpanded = false

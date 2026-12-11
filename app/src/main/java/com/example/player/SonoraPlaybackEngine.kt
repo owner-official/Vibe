@@ -113,8 +113,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var bufferingStartedAtMs: Long = 0L
     private var lastStallCheckPositionMs: Long = -1L
     private var lastStallCheckBufferedMs: Long = -1L
+    @Volatile
+    private var lastSeekTargetMs: Long = 0L
+    @Volatile
+    private var lastSeekTimestampMs: Long = 0L
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
+
+    private fun resolveRecoveryPositionMs(playerPosMs: Long, statePosMs: Long): Long {
+        val recentSeek = if (System.currentTimeMillis() - lastSeekTimestampMs <= 20_000L && lastSeekTargetMs > 1_500L) {
+            lastSeekTargetMs
+        } else {
+            0L
+        }
+        return maxOf(playerPosMs.coerceAtLeast(0L), statePosMs.coerceAtLeast(0L), recentSeek)
+    }
 
     private val baseDataSourceFactory: DefaultDataSource.Factory by lazy {
         val mediaHttpClient = NetworkModule.rawHttpClient.newBuilder()
@@ -342,7 +355,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 current.source != TrackSource.LOCAL &&
                 activeIdx in _state.value.queue.indices
             ) {
-                val savedPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val savedPosMs = resolveRecoveryPositionMs(exoPlayer.currentPosition, _state.value.positionMs)
 
                 // If currently in Video mode, try alternate quality options first, then cleanly fall back to Audio mode!
                 if (_state.value.isVideoMode) {
@@ -473,7 +486,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     continue
                 }
                 if (track != null && (exoPlayer.isPlaying || curState.isBuffering)) {
-                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val recentlySought = (System.currentTimeMillis() - lastSeekTimestampMs) <= 1_800L && lastSeekTargetMs > 1_500L
+                    val pos = if (recentlySought && exoPlayer.playbackState == Player.STATE_BUFFERING && rawPos < 1_200L) {
+                        lastSeekTargetMs
+                    } else {
+                        rawPos
+                    }
                     val bufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(pos)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
@@ -722,12 +741,38 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val shouldPlay = if (wasEmbedded) cur.isPlaying else (exoPlayer.playWhenReady || cur.isPlaying || exoPlayer.playbackState == Player.STATE_BUFFERING)
 
         if (!enabled) {
+            val resolvedVid = currentResolvedVideo
+            if (resolvedVid != null) {
+                com.example.data.remote.BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(resolvedVid)
+                if (currentResolvedStream == null && !resolvedVid.isEmbeddedFallback &&
+                    !resolvedVid.audioOnlyUrl.isNullOrBlank() &&
+                    resolvedVid.audioOnlyUrl.startsWith("http", ignoreCase = true)
+                ) {
+                    currentResolvedStream = ResolvedAudioStream(
+                        url = resolvedVid.audioOnlyUrl,
+                        resolvedVia = resolvedVid.resolvedVia.ifBlank { "Video Audio" },
+                        audioCodecLabel = resolvedVid.audioCodecLabel.ifBlank { "M4A" },
+                        requestHeaders = resolvedVid.requestHeaders,
+                        durationMs = resolvedVid.durationMs
+                    )
+                }
+            }
+            val restoredAudioBadge = currentResolvedStream?.let { s ->
+                buildString {
+                    if (s.audioCodecLabel.isNotBlank()) append(s.audioCodecLabel)
+                    if (s.bitrateKbps > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${s.bitrateKbps}kbps")
+                    }
+                }
+            } ?: resolvedVid?.audioCodecLabel?.ifBlank { "Audio" } ?: ""
             _state.update {
                 it.copy(
                     isVideoMode = false,
                     isVideoLoading = false,
                     isEmbeddedVideoActive = false,
                     embeddedVideoId = null,
+                    audioCodecBadge = if (wasEmbedded) it.audioCodecBadge else restoredAudioBadge,
                     videoErrorMessage = null
                 )
             }
@@ -892,6 +937,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     ) {
         val cur = _state.value
         if (!cur.isEmbeddedVideoActive || cur.embeddedVideoId != videoId) return
+        val recentlySought = (System.currentTimeMillis() - lastSeekTimestampMs) <= 2_400L && lastSeekTargetMs > 2_500L
+        val effectivePos = if (recentlySought && positionMs < 1_500L) {
+            lastSeekTargetMs
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
         val bestDur = when {
             durationMs > 1_000L -> durationMs
             cur.durationMs > 0L -> cur.durationMs
@@ -899,8 +950,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
         _state.update {
             it.copy(
-                positionMs = positionMs.coerceAtLeast(0L),
-                bufferedPositionMs = positionMs.coerceAtLeast(0L),
+                positionMs = effectivePos,
+                bufferedPositionMs = effectivePos,
                 durationMs = bestDur,
                 isPlaying = isPlaying,
                 isBuffering = isBuffering,
@@ -986,6 +1037,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         val option = resolved.options.getOrNull(optionIndex) ?: return
+        com.example.data.remote.BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(resolved)
         ensureMediaSessionConnected()
 
         exoPlayer.stop()
@@ -1005,12 +1057,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             null
         }
 
+        val startPos = resumePositionMs.coerceAtLeast(0L)
         if (dashManifest != null) {
             // LibreTube-style native MPEG-DASH MediaSource with in-memory synthesized MPD!
             val dashSource = DashMediaSource.Factory(baseDataSourceFactory)
                 .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(4))
                 .createMediaSource(dashManifest)
-            exoPlayer.setMediaSource(dashSource)
+            exoPlayer.setMediaSource(dashSource, startPos)
         } else {
             val videoItemBuilder = MediaItem.Builder()
                 .setMediaId(track.id)
@@ -1026,15 +1079,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 val audioSource = mediaSourceFactory.createMediaSource(
                     MediaItem.Builder().setUri(Uri.parse(option.audioUrl)).build()
                 )
-                exoPlayer.setMediaSource(MergingMediaSource(true, videoSource, audioSource))
+                exoPlayer.setMediaSource(MergingMediaSource(true, videoSource, audioSource), startPos)
             } else {
-                exoPlayer.setMediaItem(videoItem)
+                exoPlayer.setMediaItem(videoItem, startPos)
             }
         }
 
-        if (resumePositionMs > 1_000L) {
-            exoPlayer.seekTo(resumePositionMs)
-        }
         exoPlayer.playbackParameters = PlaybackParameters(
             _state.value.playbackSpeed,
             _state.value.playbackPitch
@@ -1049,6 +1099,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 else -> track.durationSeconds * 1000L
             }
             cur.copy(
+                positionMs = startPos,
+                bufferedPositionMs = startPos,
                 durationMs = bestDur,
                 audioCodecBadge = option.label,
                 isVideoLoading = false,
@@ -1220,9 +1272,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     fun seekTo(positionMs: Long) {
         val cur = _state.value
-        val dur = cur.durationMs
+        val dur = cur.durationMs.takeIf { it > 0L }
+            ?: ((cur.currentTrack?.durationSeconds ?: 0).toLong() * 1000L)
         val maxSeek = if (dur > 4_000L) (dur - 1_200L).coerceAtLeast(0L) else dur.coerceAtLeast(0L)
         val clamped = if (maxSeek > 0L) positionMs.coerceIn(0L, maxSeek) else positionMs.coerceAtLeast(0L)
+        lastSeekTargetMs = clamped
+        lastSeekTimestampMs = System.currentTimeMillis()
         bufferingStartedAtMs = 0L
         if (cur.isEmbeddedVideoActive) {
             _embeddedVideoCommands.tryEmit(EmbeddedVideoCommand.SeekTo(clamped))
@@ -1361,6 +1416,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         bufferingStartedAtMs = 0L
         lastStallCheckPositionMs = -1L
         lastStallCheckBufferedMs = -1L
+        lastSeekTargetMs = 0L
+        lastSeekTimestampMs = 0L
         currentResolvedStream = null
         currentResolvedVideo = null
         currentVideoTrackId = null
@@ -1463,6 +1520,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (!isRecovery) {
             auxJob?.cancel()
             currentAttemptStage = 0
+            lastSeekTargetMs = 0L
+            lastSeekTimestampMs = 0L
             currentResolvedStream = null
             currentResolvedVideo = null
             currentVideoTrackId = null
