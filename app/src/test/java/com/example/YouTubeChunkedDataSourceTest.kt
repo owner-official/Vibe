@@ -255,4 +255,134 @@ class YouTubeChunkedDataSourceTest {
         assertTrue(stripped.contains("itag=136"))
         assertTrue(stripped.contains("clen=5000000"))
     }
+
+    @Test
+    fun boundedSingleShotReconnectsAfterPrematureMidSegmentEof() {
+        val totalSize = 1800 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 19 + 11) and 0xFF).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=136&mime=video%2Fmp4&clen=$totalSize"
+
+        val droppingUpstream = object : BaseDataSource(true) {
+            private var activeStart = 0
+            private var activeRemaining = 0
+            private var readsInOpen = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                readsInOpen = 0
+                val rangeParam = dataSpec.uri.getQueryParameter("range")
+                if (rangeParam != null) {
+                    val parts = rangeParam.split("-")
+                    val s = parts[0].toInt()
+                    val e = parts[1].toInt()
+                    activeStart = s
+                    activeRemaining = (minOf(e, expected.lastIndex) - s + 1).coerceAtLeast(0)
+                    headers = mapOf("Content-Length" to listOf(activeRemaining.toString()))
+                    return activeRemaining.toLong()
+                }
+                val pos = dataSpec.position.toInt().coerceIn(0, expected.size)
+                val len = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.length.toInt(), expected.size - pos)
+                } else {
+                    expected.size - pos
+                }
+                activeStart = pos
+                activeRemaining = len.coerceAtLeast(0)
+                headers = mapOf(
+                    "Content-Range" to listOf("bytes $pos-${pos + len - 1}/${expected.size}"),
+                    "Content-Length" to listOf(len.toString())
+                )
+                return activeRemaining.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (activeRemaining <= 0) return C.RESULT_END_OF_INPUT
+                // Simulate premature server EOF after 3 reads on the initial connection
+                readsInOpen++
+                if (readsInOpen == 4 && activeStart < 700 * 1024) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                val toRead = minOf(length, minOf(activeRemaining, 64 * 1024))
+                System.arraycopy(expected, activeStart, buffer, offset, toRead)
+                activeStart += toRead
+                activeRemaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(droppingUpstream)
+        try {
+            val segOffset = 200L * 1024L
+            val segLen = 1000L * 1024L
+            val opened = ds.open(DataSpec(Uri.parse(url), segOffset, segLen, null))
+            assertEquals(segLen, opened)
+
+            val out = ByteArray(segLen.toInt())
+            var readTotal = 0
+            val tmp = ByteArray(64 * 1024)
+            while (readTotal < segLen.toInt()) {
+                val n = ds.read(tmp, 0, minOf(tmp.size, segLen.toInt() - readTotal))
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, readTotal, n)
+                readTotal += n
+            }
+            assertEquals(segLen.toInt(), readTotal)
+            assertArrayEquals(
+                expected.copyOfRange(segOffset.toInt(), (segOffset + segLen).toInt()),
+                out
+            )
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun isPassthroughUrlCoversSequencedAndRangeSegments() {
+        assertTrue(
+            YouTubeChunkedDataSource.isPassthroughUrl(
+                "https://rr1---sn.googlevideo.com/videoplayback?expire=123&sq=42&mime=video%2Fmp4"
+            )
+        )
+        assertTrue(
+            YouTubeChunkedDataSource.isPassthroughUrl(
+                "https://rr1---sn.googlevideo.com/videoplayback/range/0-65535/itag/136"
+            )
+        )
+    }
+
+    @Test(expected = IOException::class)
+    fun seekingPastZeroRejects200OkWithoutContentRange() {
+        val payload = ByteArray(1024) { 1 }
+        val nonRangeServer = object : BaseDataSource(true) {
+            private var uri: Uri? = null
+            override fun open(dataSpec: DataSpec): Long {
+                uri = dataSpec.uri
+                return payload.size.toLong()
+            }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+            override fun getUri(): Uri? = uri
+            // Intentionally NO Content-Range header (simulates HTTP 200 OK from byte 0)
+            override fun getResponseHeaders(): Map<String, List<String>> = mapOf("Content-Length" to listOf("1024"))
+            override fun close() { uri = null }
+        }
+        val ds = YouTubeChunkedDataSource(nonRangeServer)
+        try {
+            ds.open(
+                DataSpec(
+                    Uri.parse("https://cdn.example.com/media.mp4"),
+                    512L,
+                    C.LENGTH_UNSET.toLong(),
+                    null
+                )
+            )
+        } finally {
+            ds.close()
+        }
+    }
 }

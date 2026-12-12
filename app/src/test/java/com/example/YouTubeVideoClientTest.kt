@@ -177,21 +177,27 @@ class YouTubeVideoClientTest {
                   {
                     "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
                     "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
-                    "averageBitrate": 129000
+                    "averageBitrate": 129000,
+                    "initRange": { "start": "0", "end": "700" },
+                    "indexRange": { "start": "701", "end": "1400" }
                   },
                   {
                     "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=136",
                     "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
                     "width": 1280,
                     "height": 720,
-                    "averageBitrate": 1800000
+                    "averageBitrate": 1800000,
+                    "initRange": { "start": "0", "end": "800" },
+                    "indexRange": { "start": "801", "end": "1600" }
                   },
                   {
                     "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=248_vertical",
                     "mimeType": "video/webm; codecs=\"vp9\"",
                     "width": 1080,
                     "height": 1920,
-                    "averageBitrate": 3200000
+                    "averageBitrate": 3200000,
+                    "initRange": { "start": "0", "end": "800" },
+                    "indexRange": { "start": "801", "end": "1600" }
                   }
                 ]
               }
@@ -209,12 +215,12 @@ class YouTubeVideoClientTest {
         assertNotNull(stream)
         assertEquals("https://rr1---sn.googlevideo.com/videoplayback?itag=140", stream!!.audioOnlyUrl)
         assertEquals("M4A · 129k", stream.audioCodecLabel)
-        assertEquals("YouTube VR", stream.resolvedVia)
+        assertEquals("YouTube VR DASH", stream.resolvedVia)
         assertEquals(245_000L, stream.durationMs)
         assertTrue(stream.options.any { it.isHls && it.label == "Auto (HD)" })
-        assertTrue(stream.options.any { !it.isHls && it.height == 1080 && it.audioUrl == stream.audioOnlyUrl })
-        assertTrue(stream.options.any { !it.isHls && it.height == 720 && it.audioUrl == stream.audioOnlyUrl })
-        assertTrue(stream.options.any { !it.isHls && it.height == 360 && it.audioUrl == null })
+        assertTrue(stream.options.any { it.isDash && it.height == 1080 && it.audioUrl == stream.audioOnlyUrl })
+        assertTrue(stream.options.any { it.isDash && it.height == 720 && it.audioUrl == stream.audioOnlyUrl })
+        assertTrue(stream.options.any { !it.isHls && !it.isDash && it.height == 360 && it.audioUrl == null })
         assertEquals(720, stream.options[stream.defaultOptionIndex].height)
     }
 
@@ -406,14 +412,18 @@ class YouTubeVideoClientTest {
                   {
                     "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
                     "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
-                    "averageBitrate": 129000
+                    "averageBitrate": 129000,
+                    "initRange": { "start": "0", "end": "700" },
+                    "indexRange": { "start": "701", "end": "1400" }
                   },
                   {
                     "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=134",
                     "mimeType": "video/mp4; codecs=\"avc1.4d401e\"",
                     "width": 640,
                     "height": 360,
-                    "averageBitrate": 650000
+                    "averageBitrate": 650000,
+                    "initRange": { "start": "0", "end": "800" },
+                    "indexRange": { "start": "801", "end": "1500" }
                   }
                 ]
               }
@@ -429,8 +439,8 @@ class YouTubeVideoClientTest {
         )
 
         assertNotNull(stream)
-        assertTrue(stream!!.options.any { !it.isHls && it.height == 360 && it.audioUrl != null })
-        assertTrue(stream.options.any { !it.isHls && it.height == 360 && it.audioUrl == null && it.label == "360p MP4" })
+        assertTrue(stream!!.options.any { it.isDash && it.height == 360 && it.audioUrl != null })
+        assertTrue(stream.options.any { !it.isHls && !it.isDash && it.height == 360 && it.audioUrl == null && it.label == "360p MP4" })
     }
 
     @Test
@@ -482,5 +492,98 @@ class YouTubeVideoClientTest {
         assertTrue(candidates[1].url.contains("itag=251"))
         assertEquals("HLS", candidates[2].audioCodecLabel)
         assertTrue(candidates[3].url.contains("itag=18"))
+    }
+
+    @Test
+    fun `parsePlayerResponse never emits unseekable raw fMP4 MergingMediaSource options without byte ranges`() {
+        val playerJson = JSONObject(
+            """
+            {
+              "playabilityStatus": { "status": "OK" },
+              "videoDetails": { "lengthSeconds": "200" },
+              "streamingData": {
+                "formats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=18",
+                    "mimeType": "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"",
+                    "width": 640,
+                    "height": 360
+                  }
+                ],
+                "adaptiveFormats": [
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "averageBitrate": 129000
+                  },
+                  {
+                    "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=136",
+                    "mimeType": "video/mp4; codecs=\"avc1.4d401f\"",
+                    "width": 1280,
+                    "height": 720,
+                    "averageBitrate": 1800000
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+
+        val stream = YouTubeVideoClient.parsePlayerResponse(
+            videoId = "dQw4w9WgXcQ",
+            json = playerJson,
+            resolvedVia = "YouTube VR",
+            requestHeaders = emptyMap()
+        )
+        assertNotNull(stream)
+        assertFalse(stream!!.options.any { !it.isDash && !it.isHls && it.audioUrl != null })
+        assertTrue(stream.options.any { !it.isHls && !it.isDash && it.height == 360 && it.audioUrl == null })
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `SonoraLoadErrorHandlingPolicy fast-fails HTTP 403 and 404 while retrying transient IO errors`() {
+        val policy = com.example.player.SonoraLoadErrorHandlingPolicy(2)
+        val dummyDataSpec = androidx.media3.datasource.DataSpec(android.net.Uri.parse("https://example.com/v.mp4"))
+        val dummyLoadEvent = androidx.media3.exoplayer.source.LoadEventInfo(
+            1L, dummyDataSpec, android.net.Uri.parse("https://example.com/v.mp4"), emptyMap(), 0L, 0L, 0L
+        )
+        val dummyMediaLoad = androidx.media3.exoplayer.source.MediaLoadData(androidx.media3.common.C.DATA_TYPE_MEDIA)
+
+        val http403 = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            403, "Forbidden", null, emptyMap(), dummyDataSpec, ByteArray(0)
+        )
+        val http403Delay = policy.getRetryDelayMsFor(
+            androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
+                dummyLoadEvent, dummyMediaLoad, http403, 1
+            )
+        )
+        assertEquals(androidx.media3.common.C.TIME_UNSET, http403Delay)
+
+        val transientIo = java.io.IOException("Socket reset")
+        val retryDelay = policy.getRetryDelayMsFor(
+            androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
+                dummyLoadEvent, dummyMediaLoad, transientIo, 1
+            )
+        )
+        assertTrue(retryDelay in 100L..1_500L)
+    }
+
+    @Test
+    fun `inferClientTag identifies YouTube clients cleanly for failure cooldown rotation`() {
+        assertEquals(
+            "ANDROID_VR",
+            YouTubeVideoClient.inferClientTag("YouTube VR", "https://rr1---sn.googlevideo.com/videoplayback?c=ANDROID_VR")
+        )
+        assertEquals(
+            "TVHTML5",
+            YouTubeVideoClient.inferClientTag("YouTube TVHTML5", "https://rr1---sn.googlevideo.com/videoplayback?c=TVHTML5")
+        )
+        assertEquals(
+            "NEWPIPE",
+            YouTubeVideoClient.inferClientTag("LibreTube Local (DASH)", null)
+        )
+        YouTubeVideoClient.markClientFailed("dQw4w9WgXcQ", "YouTube VR", null)
+        YouTubeVideoClient.clearFailedClients("dQw4w9WgXcQ")
     }
 }

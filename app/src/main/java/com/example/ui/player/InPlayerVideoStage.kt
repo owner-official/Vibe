@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -498,6 +499,20 @@ internal fun InPlayerFullscreenVideoOverlay(
     var showQualityMenu by remember { mutableStateOf(false) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubMs by remember { mutableFloatStateOf(0f) }
+    val latestScrubMsRef = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    var heldSeekTargetMs by remember { mutableLongStateOf(-1L) }
+
+    LaunchedEffect(playbackState.positionMs, isScrubbing) {
+        if (!isScrubbing && heldSeekTargetMs >= 0L && kotlin.math.abs(playbackState.positionMs - heldSeekTargetMs) <= 3_500L) {
+            heldSeekTargetMs = -1L
+        }
+    }
+    LaunchedEffect(heldSeekTargetMs) {
+        if (heldSeekTargetMs >= 0L) {
+            delay(4_500L)
+            heldSeekTargetMs = -1L
+        }
+    }
 
     LaunchedEffect(showControls, playbackState.isPlaying, showQualityMenu) {
         if (showControls && playbackState.isPlaying && !showQualityMenu) {
@@ -517,7 +532,11 @@ internal fun InPlayerFullscreenVideoOverlay(
     val durationMs = (playbackState.durationMs.takeIf { it > 0L }
         ?: ((playbackState.currentTrack?.durationSeconds ?: 0).toLong() * 1000L))
         .coerceAtLeast(1L)
-    val sliderPos = if (isScrubbing) scrubMs else playbackState.positionMs.toFloat().coerceIn(0f, durationMs.toFloat())
+    val sliderPos = when {
+        isScrubbing -> scrubMs
+        heldSeekTargetMs >= 0L -> heldSeekTargetMs.toFloat().coerceIn(0f, durationMs.toFloat())
+        else -> playbackState.positionMs.toFloat().coerceIn(0f, durationMs.toFloat())
+    }
     val aspectRatio = playbackState.videoAspectRatio.coerceIn(0.50f, 2.35f)
 
     Box(
@@ -710,9 +729,12 @@ internal fun InPlayerFullscreenVideoOverlay(
                         onValueChange = {
                             isScrubbing = true
                             scrubMs = it
+                            latestScrubMsRef.set(it.toLong())
                         },
                         onValueChangeFinished = {
-                            onSeekTo(scrubMs.toLong())
+                            val target = latestScrubMsRef.get().coerceIn(0L, durationMs)
+                            heldSeekTargetMs = target
+                            onSeekTo(target)
                             isScrubbing = false
                         },
                         valueRange = 0f..durationMs.toFloat(),

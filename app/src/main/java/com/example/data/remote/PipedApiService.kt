@@ -44,14 +44,27 @@ data class PipedAudioStreamDto(
     val mimeType: String? = null,
     val codec: String? = null,
     val bitrate: Int? = 0,
-    val quality: String? = null
+    val quality: String? = null,
+    val initStart: Long? = -1L,
+    val initEnd: Long? = -1L,
+    val indexStart: Long? = -1L,
+    val indexEnd: Long? = -1L
 )
 
 data class PipedVideoStreamDto(
     val url: String? = null,
     val mimeType: String? = null,
+    val codec: String? = null,
+    val bitrate: Int? = 0,
     val quality: String? = null,
-    val videoOnly: Boolean = false
+    val width: Int? = 0,
+    val height: Int? = 0,
+    val fps: Int? = 30,
+    val videoOnly: Boolean = false,
+    val initStart: Long? = -1L,
+    val initEnd: Long? = -1L,
+    val indexStart: Long? = -1L,
+    val indexEnd: Long? = -1L
 )
 
 data class PipedChapterDto(

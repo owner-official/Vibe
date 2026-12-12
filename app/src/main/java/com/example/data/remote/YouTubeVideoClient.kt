@@ -622,6 +622,60 @@ object YouTubeVideoClient {
         }
     }
 
+    private const val FAILED_CLIENT_TTL_MS = 5 * 60 * 1000L
+
+    private val failedClientsByVideo =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Long>>()
+
+    fun inferClientTag(resolvedVia: String?, streamUrl: String? = null): String {
+        val urlTag = streamUrl.orEmpty().let { u ->
+            Regex("""[?&]c=([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+                .find(u)?.groupValues?.getOrNull(1)?.uppercase()
+        }
+        if (!urlTag.isNullOrBlank()) return urlTag
+        val via = resolvedVia.orEmpty().uppercase()
+        return when {
+            via.contains("YOUTUBE VR") -> "ANDROID_VR"
+            via.contains("YOUTUBE IOS") -> "IOS"
+            via.contains("YOUTUBE TV EMBED") -> "TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+            via.contains("YOUTUBE TV") -> "TVHTML5"
+            via.contains("SAFARI") -> "WEB_SAFARI"
+            via.contains("MWEB") -> "MWEB"
+            via.contains("LIBRETUBE") || via.contains("NEWPIPE") -> "NEWPIPE"
+            via.contains("INVIDIOUS") -> "INVIDIOUS"
+            via.contains("PIPED") -> "PIPED"
+            else -> ""
+        }
+    }
+
+    fun markClientFailed(videoId: String, resolvedVia: String? = null, streamUrl: String? = null) {
+        val cleanId = videoId.removePrefix("yt://").trim()
+        if (cleanId.length != 11) return
+        val tag = inferClientTag(resolvedVia, streamUrl)
+        if (tag.isBlank()) return
+        val map = failedClientsByVideo.getOrPut(cleanId) {
+            java.util.concurrent.ConcurrentHashMap()
+        }
+        map[tag] = System.currentTimeMillis()
+        Log.i(YTV_TAG, "Marked client '$tag' cooling down for $cleanId")
+    }
+
+    fun clearFailedClients(videoId: String) {
+        val cleanId = videoId.removePrefix("yt://").trim()
+        if (cleanId.isNotBlank()) failedClientsByVideo.remove(cleanId)
+    }
+
+    private fun getActiveFailedClients(videoId: String): Set<String> {
+        val map = failedClientsByVideo[videoId] ?: return emptySet()
+        val now = System.currentTimeMillis()
+        map.entries.removeIf { now - it.value > FAILED_CLIENT_TTL_MS }
+        if (map.isEmpty()) {
+            failedClientsByVideo.remove(videoId)
+            return emptySet()
+        }
+        return map.keys.toSet()
+    }
+
     suspend fun resolveVideoStream(
         videoId: String,
         pipedApi: PipedApiService,
@@ -629,6 +683,8 @@ object YouTubeVideoClient {
         videoQuality: VideoQualityPreference = VideoQualityPreference.P720
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         if (videoId.length != 11) return@withContext null
+
+        val failedClients = getActiveFailedClients(videoId)
 
         // Warm web & mobile visitor sessions concurrently (non-blocking if already warm)
         val sessionDeferred = async {
@@ -639,31 +695,72 @@ object YouTubeVideoClient {
         }
 
         // 1. PURE NATIVE PARALLEL RACE across LibreTube Full-Local (NewPipe DASH MPD)
-        //    and all 8 InnerTube clients. Once the first verified playable stream arrives, collect
-        //    up to 550ms for higher-scoring MPEG-DASH / HD candidates so we never discard HD DASH
-        //    behind a slightly faster low-res MP4 response!
+        //    and healthy InnerTube clients (excluding clients that already stalled/errored for this video).
+        val activePlayerClients = playerClients.filter { spec ->
+            spec.clientName !in failedClients
+        }.ifEmpty { playerClients }
+        val runNewPipe = "NEWPIPE" !in failedClients || failedClients.size >= playerClients.size
+
         val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(8_000L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
-                val totalRacers = playerClients.size + 1
+                val totalRacers = activePlayerClients.size + (if (runNewPipe) 1 else 0) + (if (failedClients.isNotEmpty()) 1 else 0)
                 val remaining = AtomicInteger(totalRacers)
 
                 // Racer A: LibreTube Full-Local Extractor (NewPipeExtractor + synthesized MPEG-DASH MPD!)
-                launch(Dispatchers.IO) {
-                    try {
-                        val libreTube = LibreTubeLocalExtractor.extractLibreTubeVideoStream(videoId, videoQuality)
-                        if (libreTube != null) {
-                            selectVerifiedPlayableStream(libreTube, videoQuality)?.let {
-                                winnerChannel.trySend(it)
+                if (runNewPipe) {
+                    launch(Dispatchers.IO) {
+                        try {
+                            val libreTube = LibreTubeLocalExtractor.extractLibreTubeVideoStream(videoId, videoQuality)
+                            if (libreTube != null) {
+                                selectVerifiedPlayableStream(libreTube, videoQuality)?.let {
+                                    winnerChannel.trySend(it)
+                                }
                             }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
-                    } finally {
-                        if (remaining.decrementAndGet() == 0) winnerChannel.close()
                     }
                 }
 
-                // Racers B..I: All 8 InnerTube video clients in parallel
-                for (spec in playerClients) {
+                // When recovering from a failed YouTube CDN client (e.g. ANDROID_VR 1-min cutoff),
+                // ALSO race Invidious local=true muxed proxy immediately alongside alternate InnerTube clients!
+                if (failedClients.isNotEmpty() && "INVIDIOUS" !in failedClients) {
+                    launch(Dispatchers.IO) {
+                        try {
+                            runCatching { resolveViaInvidiousVideo(videoId, videoQuality) }.getOrNull()?.let {
+                                selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
+                            }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
+                        }
+                    }
+                } else if (failedClients.isNotEmpty()) {
+                    launch(Dispatchers.IO) {
+                        try {
+                            val candidateHosts = BotBypassAudioResolver
+                                .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
+                                .take(3)
+                            for (host in candidateHosts) {
+                                val hit = runCatching {
+                                    val resp = pipedApi.getStreams("$host/streams/$videoId")
+                                    buildPipedResolvedStream(videoId, resp, videoQuality)?.let {
+                                        selectVerifiedPlayableStream(it, videoQuality)
+                                    }
+                                }.getOrNull()
+                                if (hit != null) {
+                                    winnerChannel.trySend(hit)
+                                    break
+                                }
+                            }
+                        } finally {
+                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
+                        }
+                    }
+                }
+
+                // Racers B..I: InnerTube video clients in parallel
+                for (spec in activePlayerClients) {
                     launch(Dispatchers.IO) {
                         try {
                             val vd = when {
@@ -800,10 +897,25 @@ object YouTubeVideoClient {
         val activeOpt = stream.options.getOrNull(stream.defaultOptionIndex) ?: return 0
         var score = 0
         if (activeOpt.isDash) score += 10_000
-        else if (activeOpt.isHls) score += 7_500
-        else if (activeOpt.audioUrl == null) score += 4_500
-        else score += 5_500
-        if (stream.options.any { it.isDash }) score += 2_000
+        else if (activeOpt.isHls) score += 9_000
+        else if (activeOpt.audioUrl == null) score += 5_500
+        else score += 4_500
+        if (stream.options.any { it.isDash }) score += 1_500
+        if (stream.options.any { it.isHls }) score += 1_200
+
+        // Resilient client affinity: TVHTML5 / NewPipe (with cipher) / Web Safari HLS do NOT suffer
+        // the unauthenticated 60-second ANDROID_VR/IOS cutoff when GVS throttles without PoTokens.
+        val tag = inferClientTag(stream.resolvedVia, activeOpt.videoUrl)
+        score += when (tag) {
+            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> 2_200
+            "NEWPIPE" -> 2_000
+            "WEB_SAFARI" -> 1_600
+            "INVIDIOUS", "PIPED" -> 1_800
+            "IOS" -> if (activeOpt.isHls) 1_400 else 400
+            "ANDROID_VR" -> 300
+            else -> 500
+        }
+
         score += when {
             preference == VideoQualityPreference.AUTO && activeOpt.height >= 720 -> 1_500
             activeOpt.height == preference.maxHeight -> 2_500
@@ -850,34 +962,115 @@ object YouTubeVideoClient {
         videoQuality: VideoQualityPreference = VideoQualityPreference.P720
     ): ResolvedVideoStream? {
         val options = mutableListOf<VideoQualityOption>()
-        val hls = resp.hls?.takeIf { it.startsWith("http") }
-        if (hls != null) {
-            options.add(VideoQualityOption(label = "Auto (HD)", height = 720, videoUrl = hls, isHls = true))
-        }
+        val durationSec = (resp.duration ?: 0L).coerceAtLeast(0L)
         val bestAudioObj = resp.audioStreams.orEmpty()
             .filter { !it.url.isNullOrBlank() }
             .maxByOrNull { (it.bitrate ?: 0) + if (it.mimeType.orEmpty().contains("mp4")) 50_000 else 0 }
         val bestAudio = bestAudioObj?.url
 
+        // Synthesize LibreTube DASH SegmentBase MPD if Piped instance provided byte ranges!
+        val dashAudios = resp.audioStreams.orEmpty().mapNotNull { au ->
+            val u = au.url?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            LibreTubeDashHelper.DashAudioRepresentation(
+                itag = 140,
+                url = u,
+                mimeType = au.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4",
+                codecs = au.codec.orEmpty(),
+                bitrate = (au.bitrate ?: 128_000).coerceAtLeast(48_000),
+                initStart = au.initStart ?: -1L,
+                initEnd = au.initEnd ?: -1L,
+                indexStart = au.indexStart ?: -1L,
+                indexEnd = au.indexEnd ?: -1L
+            )
+        }
+        val dashVideos = resp.videoStreams.orEmpty().mapNotNull { vs ->
+            val u = vs.url?.takeIf { it.startsWith("http") } ?: return@mapNotNull null
+            val h = vs.height?.takeIf { it > 0 } ?: parseHeightFromQuality(vs.quality)
+            if (!vs.videoOnly || h !in 144..1080) return@mapNotNull null
+            LibreTubeDashHelper.DashVideoRepresentation(
+                itag = 0,
+                url = u,
+                mimeType = vs.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4",
+                codecs = vs.codec.orEmpty(),
+                bitrate = (vs.bitrate ?: 600_000).coerceAtLeast(150_000),
+                width = vs.width?.takeIf { it > 0 } ?: ((h * 16) / 9),
+                height = h,
+                fps = (vs.fps ?: 30).coerceAtLeast(24),
+                initStart = vs.initStart ?: -1L,
+                initEnd = vs.initEnd ?: -1L,
+                indexStart = vs.indexStart ?: -1L,
+                indexEnd = vs.indexEnd ?: -1L
+            )
+        }
+        val mpdXml = if (durationSec > 0L) {
+            LibreTubeDashHelper.createManifestXml(durationSec, dashVideos, dashAudios)
+        } else null
+        if (!mpdXml.isNullOrBlank() && bestAudio != null) {
+            val primaryDash = dashVideos.firstOrNull { it.hasValidSegmentRanges() && it.height <= 720 }
+                ?: dashVideos.firstOrNull { it.hasValidSegmentRanges() }
+            if (primaryDash != null) {
+                val maxH = dashVideos.filter { it.hasValidSegmentRanges() }.maxOfOrNull { it.height } ?: 720
+                options.add(
+                    VideoQualityOption(
+                        label = "Auto (DASH)",
+                        height = maxH,
+                        videoUrl = primaryDash.url,
+                        audioUrl = bestAudio,
+                        isHls = false,
+                        isDash = true,
+                        dashManifestXml = mpdXml
+                    )
+                )
+            }
+        }
+
+        val hls = resp.hls?.takeIf { it.startsWith("http") }
+        if (hls != null) {
+            options.add(VideoQualityOption(label = "Auto (HD)", height = 720, videoUrl = hls, isHls = true))
+        }
+
+        // Add quality-capped DASH options for Piped streams that have valid SegmentBase byte ranges
+        if (bestAudio != null && dashVideos.isNotEmpty() && durationSec > 0L) {
+            dashVideos.filter { it.hasValidSegmentRanges() }
+                .sortedByDescending { it.height }
+                .distinctBy { normalizeQualityBucket(it.height) }
+                .forEach { dv ->
+                    val bucket = normalizeQualityBucket(dv.height)
+                    val capped = LibreTubeDashHelper.createQualityCappedManifestXml(durationSec, dashVideos, dashAudios, bucket)
+                    if (!capped.isNullOrBlank()) {
+                        options.add(
+                            VideoQualityOption(
+                                label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
+                                height = bucket,
+                                videoUrl = dv.url,
+                                audioUrl = bestAudio,
+                                isHls = false,
+                                isDash = true,
+                                dashManifestXml = capped
+                            )
+                        )
+                    }
+                }
+        }
+
+        // Always include natively seekable muxed MP4 formats (videoOnly == false)
         resp.videoStreams.orEmpty()
-            .filter { !it.url.isNullOrBlank() }
+            .filter { !it.url.isNullOrBlank() && !it.videoOnly }
             .sortedByDescending { parseHeightFromQuality(it.quality) }
             .distinctBy { parseHeightFromQuality(it.quality) }
             .forEach { vs ->
                 val h = parseHeightFromQuality(vs.quality)
                 if (h in 144..1080) {
-                    val audioForStream = if (vs.videoOnly) bestAudio else null
-                    if (!vs.videoOnly || audioForStream != null) {
-                        options.add(
-                            VideoQualityOption(
-                                label = if (h >= 720) "${h}p HD" else "${h}p",
-                                height = h,
-                                videoUrl = vs.url!!,
-                                audioUrl = audioForStream,
-                                isHls = false
-                            )
+                    val label = if (options.any { !it.isHls && it.height == h }) "${h}p MP4" else if (h >= 720) "${h}p HD" else "${h}p"
+                    options.add(
+                        VideoQualityOption(
+                            label = label,
+                            height = h,
+                            videoUrl = vs.url!!,
+                            audioUrl = null,
+                            isHls = false
                         )
-                    }
+                    )
                 }
             }
 
@@ -894,8 +1087,8 @@ object YouTubeVideoClient {
             defaultOptionIndex = defaultIdx,
             audioOnlyUrl = bestAudio ?: hls ?: options.first().videoUrl,
             audioCodecLabel = audioCodec,
-            resolvedVia = "Piped",
-            durationMs = (resp.duration ?: 0L) * 1000L
+            resolvedVia = if (mpdXml != null) "Piped DASH" else "Piped",
+            durationMs = durationSec * 1000L
         )
     }
 
@@ -1394,32 +1587,31 @@ object YouTubeVideoClient {
             )
         }
 
-        // 3. Add quality-capped DASH (or progressive adaptive) discrete options (1080p / 720p / 480p / 360p / 240p / 144p)
-        if (bestAudioUrl != null && videoByBucket.isNotEmpty()) {
+        // 3. Add quality-capped DASH discrete options (1080p / 720p / 480p / 360p / 240p / 144p)
+        //    Only emit when SegmentBase ranges produce a valid DASH MPD so every option seeks cleanly!
+        if (bestAudioUrl != null && videoByBucket.isNotEmpty() && durationSec > 0L && dashVideos.isNotEmpty() && dashAudios.isNotEmpty()) {
             videoByBucket.entries
                 .sortedByDescending { it.key }
                 .forEach { (bucket, cand) ->
-                    val cappedMpd = if (durationSec > 0L && dashVideos.isNotEmpty() && dashAudios.isNotEmpty()) {
-                        LibreTubeDashHelper.createQualityCappedManifestXml(
-                            durationSeconds = durationSec,
-                            videoStreams = dashVideos,
-                            audioStreams = dashAudios,
-                            targetHeight = bucket
-                        )
-                    } else {
-                        null
-                    }
-                    options.add(
-                        VideoQualityOption(
-                            label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
-                            height = bucket,
-                            videoUrl = cand.url,
-                            audioUrl = bestAudioUrl,
-                            isHls = false,
-                            isDash = !cappedMpd.isNullOrBlank(),
-                            dashManifestXml = cappedMpd
-                        )
+                    val cappedMpd = LibreTubeDashHelper.createQualityCappedManifestXml(
+                        durationSeconds = durationSec,
+                        videoStreams = dashVideos,
+                        audioStreams = dashAudios,
+                        targetHeight = bucket
                     )
+                    if (!cappedMpd.isNullOrBlank()) {
+                        options.add(
+                            VideoQualityOption(
+                                label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
+                                height = bucket,
+                                videoUrl = cand.url,
+                                audioUrl = bestAudioUrl,
+                                isHls = false,
+                                isDash = true,
+                                dashManifestXml = cappedMpd
+                            )
+                        )
+                    }
                 }
         }
 
@@ -1438,7 +1630,7 @@ object YouTubeVideoClient {
                 }
                 val bucket = normalizeQualityBucket(if (w > 0 && h > 0) minOf(w, h) else h)
                 if (options.none { !it.isHls && !it.isDash && it.audioUrl == null && it.height == bucket }) {
-                    val hasAdaptiveSameBucket = options.any { !it.isHls && !it.isDash && it.audioUrl != null && it.height == bucket }
+                    val hasAdaptiveSameBucket = options.any { (it.isDash || (!it.isHls && it.audioUrl != null)) && it.height == bucket }
                     val label = when {
                         hasAdaptiveSameBucket -> "${bucket}p MP4"
                         bucket >= 720 -> "${bucket}p HD"

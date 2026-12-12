@@ -779,8 +779,8 @@ object LibreTubeLocalExtractor {
                 )
             }
 
-            // 3. Discrete resolutions (1080p down to 144p): prefer quality-capped MPEG-DASH SegmentBase MPD
-            //    for instant zero-glitch seeking, with H.264 MP4 + M4A progressive merge as fallback URLs!
+            // 3. Discrete resolutions (1080p down to 144p): emit quality-capped MPEG-DASH SegmentBase MPD
+            //    so every selectable resolution has instant zero-glitch seeking (never emit unseekable raw fMP4 merges!).
             if (!bestAudioUrl.isNullOrBlank()) {
                 val bestPerHeight = streamInfo.videoOnlyStreams
                     .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") && it.height in 144..1080 }
@@ -793,15 +793,15 @@ object LibreTubeLocalExtractor {
                         ).first()
                     }
                 for ((h, vs) in bestPerHeight.entries.sortedByDescending { it.key }) {
-                    if (seenAdaptiveHeights.add(h)) {
-                        val cappedMpd = if (durationSec > 0L) {
-                            LibreTubeDashHelper.createQualityCappedManifestXml(
-                                durationSeconds = durationSec,
-                                videoStreams = dashVideos,
-                                audioStreams = dashAudios,
-                                targetHeight = h
-                            )
-                        } else null
+                    val cappedMpd = if (durationSec > 0L) {
+                        LibreTubeDashHelper.createQualityCappedManifestXml(
+                            durationSeconds = durationSec,
+                            videoStreams = dashVideos,
+                            audioStreams = dashAudios,
+                            targetHeight = h
+                        )
+                    } else null
+                    if (!cappedMpd.isNullOrBlank() && seenAdaptiveHeights.add(h)) {
                         options.add(
                             VideoQualityOption(
                                 label = if (h >= 720) "${h}p HD" else "${h}p",
@@ -809,7 +809,7 @@ object LibreTubeLocalExtractor {
                                 videoUrl = vs.content,
                                 audioUrl = bestAudioUrl,
                                 isHls = false,
-                                isDash = !cappedMpd.isNullOrBlank(),
+                                isDash = true,
                                 dashManifestXml = cappedMpd
                             )
                         )
@@ -817,7 +817,7 @@ object LibreTubeLocalExtractor {
                 }
             }
 
-            // 4. Progressive muxed video+audio streams (720p/360p — always keep even if adaptive height exists!)
+            // 4. Progressive muxed video+audio streams (720p/360p — full moov seek tables, always seekable!)
             val muxedSorted = streamInfo.videoStreams
                 .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
                 .sortedByDescending { it.height }
