@@ -103,6 +103,13 @@ object BotBypassAudioResolver {
         return entry.stream
     }
 
+    fun evictCachedVideoAudio(videoId: String) {
+        val cleanId = videoId.trim()
+        if (cleanId.isNotEmpty()) {
+            verifiedVideoAudioCache.remove(cleanId)
+        }
+    }
+
     private val defaultInvidiousFallbacks = listOf(
         "https://inv.nadeko.net",
         "https://invidious.nerdvpn.de",

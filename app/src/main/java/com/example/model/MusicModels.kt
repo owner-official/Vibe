@@ -302,6 +302,16 @@ data class Track(
     val extraArtistCredits: String = ""
 )
 
+/**
+ * Returns `true` strictly for online YouTube Video tracks (from Videos search / saved YT videos).
+ * Regular music tracks (JioSaavn, Audius, Deezer/Apple catalog, YT Music songs, and offline files)
+ * return `false` so the Song | Video toggle only appears on real YouTube videos.
+ */
+fun Track.isYouTubeVideoTrack(): Boolean =
+    !isLocal &&
+        source != TrackSource.LOCAL &&
+        genre.equals("YouTube", ignoreCase = true)
+
 data class Artist(
     val id: String,
     val name: String,

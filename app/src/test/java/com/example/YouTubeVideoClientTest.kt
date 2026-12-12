@@ -1,8 +1,12 @@
 package com.example
 
+import com.example.data.remote.LibreTubeLocalExtractor
 import com.example.data.remote.YouTubeVideoClient
+import com.example.model.Track
 import com.example.model.TrackSource
 import com.example.model.YouTubeVideoItem
+import com.example.model.isYouTubeVideoTrack
+import com.example.player.LibreTubeDashHelper
 import com.example.player.YouTubeChunkedDataSource
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -252,18 +256,134 @@ class YouTubeVideoClientTest {
     }
 
     @Test
-    fun `buildEmbeddedFallbackStream preserves videoId and clamps portrait aspect ratio`() {
-        val portrait = YouTubeVideoClient.buildEmbeddedFallbackStream(
-            videoId = "BddP6PYo2gs",
-            durationMs = 268_000L,
-            aspectRatio = 9f / 16f
+    fun `isYouTubeVideoTrack returns true strictly for online YouTube videos and false for all music songs`() {
+        val videoTrack = YouTubeVideoItem(
+            videoId = "dQw4w9WgXcQ",
+            title = "Video Demo",
+            channelName = "Creator",
+            thumbnailUrl = "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+            durationSeconds = 212
+        ).toAudioTrack()
+        assertTrue(videoTrack.isYouTubeVideoTrack())
+
+        val ytMusicSong = Track(
+            id = "dQw4w9WgXcQ",
+            title = "Audio Song",
+            artistId = "art_yt",
+            artistName = "Artist",
+            streamUrl = "yt://dQw4w9WgXcQ",
+            genre = "Bollywood",
+            isLocal = false,
+            source = TrackSource.YOUTUBE_MUSIC
         )
-        assertEquals("BddP6PYo2gs", portrait.videoId)
-        assertTrue(portrait.isEmbeddedFallback)
-        assertEquals(268_000L, portrait.durationMs)
-        assertEquals(9f / 16f, portrait.aspectRatio, 0.01f)
-        assertEquals(1, portrait.options.size)
-        assertEquals("https://www.youtube.com/embed/BddP6PYo2gs", portrait.options.first().videoUrl)
+        assertFalse(ytMusicSong.isYouTubeVideoTrack())
+
+        val saavnSong = Track(
+            id = "sv_12345",
+            title = "Saavn Song",
+            artistId = "art_sv",
+            artistName = "Singer",
+            streamUrl = "https://aac.saavncdn.com/test.mp4",
+            genre = "Hindi",
+            isLocal = false,
+            source = TrackSource.SAAVN_HD
+        )
+        assertFalse(saavnSong.isYouTubeVideoTrack())
+
+        val downloadedVideo = videoTrack.copy(isLocal = true, streamUrl = "file:///data/test.m4a")
+        assertFalse(downloadedVideo.isYouTubeVideoTrack())
+
+        val localFile = Track(
+            id = "local_1",
+            title = "Local Audio",
+            artistId = "art_loc",
+            artistName = "Device",
+            streamUrl = "content://media/external/audio/1",
+            genre = "YouTube",
+            isLocal = true,
+            source = TrackSource.LOCAL
+        )
+        assertFalse(localFile.isYouTubeVideoTrack())
+    }
+
+    @Test
+    fun `inferClientHeadersForUrl matches googlevideo c client parameter accurately`() {
+        val vrHeaders = LibreTubeLocalExtractor.inferClientHeadersForUrl(
+            "https://rr1---sn.googlevideo.com/videoplayback?itag=136&c=ANDROID_VR"
+        )
+        assertTrue(vrHeaders["User-Agent"]?.contains("youtube.vr.oculus") == true)
+
+        val iosHeaders = LibreTubeLocalExtractor.inferClientHeadersForUrl(
+            "https://rr2---sn.googlevideo.com/videoplayback?itag=140&c=IOS"
+        )
+        assertTrue(iosHeaders["User-Agent"]?.contains("ios.youtube") == true)
+
+        val tvHeaders = LibreTubeLocalExtractor.inferClientHeadersForUrl(
+            "https://rr3---sn.googlevideo.com/videoplayback?itag=18&c=TVHTML5_SIMPLY_EMBEDDED_PLAYER"
+        )
+        assertTrue(tvHeaders["User-Agent"]?.contains("Cobalt") == true)
+        assertEquals("https://www.youtube.com", tvHeaders["Origin"])
+    }
+
+    @Test
+    fun `quality capped DASH manifest restricts video representations to target resolution and strips stale range params`() {
+        val videos = listOf(
+            LibreTubeDashHelper.DashVideoRepresentation(
+                itag = 137,
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=137",
+                mimeType = "video/mp4; codecs=\"avc1.640028\"",
+                codecs = "avc1.640028",
+                bitrate = 3_000_000,
+                width = 1920,
+                height = 1080,
+                fps = 30,
+                initStart = 0,
+                initEnd = 700,
+                indexStart = 701,
+                indexEnd = 1200
+            ),
+            LibreTubeDashHelper.DashVideoRepresentation(
+                itag = 136,
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=136",
+                mimeType = "video/mp4; codecs=\"avc1.4d401f\"",
+                codecs = "avc1.4d401f",
+                bitrate = 1_500_000,
+                width = 1280,
+                height = 720,
+                fps = 30,
+                initStart = 0,
+                initEnd = 700,
+                indexStart = 701,
+                indexEnd = 1200
+            )
+        )
+        val audios = listOf(
+            LibreTubeDashHelper.DashAudioRepresentation(
+                itag = 140,
+                url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140",
+                mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                codecs = "mp4a.40.2",
+                bitrate = 128_000,
+                sampleRate = 44100,
+                initStart = 0,
+                initEnd = 600,
+                indexStart = 601,
+                indexEnd = 1000
+            )
+        )
+
+        val capped720 = LibreTubeDashHelper.createQualityCappedManifestXml(210L, videos, audios, targetHeight = 720)
+        assertNotNull(capped720)
+        assertTrue(capped720!!.contains("height=\"720\""))
+        assertFalse(capped720.contains("height=\"1080\""))
+
+        val dirty = "https://rr1---sn.googlevideo.com/videoplayback?itag=136&range=0-1000&clen=5000000"
+        val cleaned = YouTubeChunkedDataSource.stripRangeQueryParam(dirty)
+        assertFalse(cleaned.contains("range="))
+        assertTrue(cleaned.contains("clen=5000000"))
+        val reRanged = YouTubeChunkedDataSource.withRangeQueryParam(dirty, 5000L, 9999L)
+        assertTrue(reRanged.contains("range=5000-9999"))
+        assertFalse(reRanged.contains("range=0-1000"))
     }
 
     @Test

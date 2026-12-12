@@ -190,6 +190,35 @@ object LibreTubeDashHelper {
     }
 
     /**
+     * Synthesizes a LibreTube MPEG-DASH MPD XML capped at a specific target resolution height
+     * (e.g., 720p, 480p, 360p) while prioritizing H.264 MP4 hardware decoding and M4A audio.
+     */
+    fun createQualityCappedManifestXml(
+        durationSeconds: Long,
+        videoStreams: List<DashVideoRepresentation>,
+        audioStreams: List<DashAudioRepresentation>,
+        targetHeight: Int
+    ): String? {
+        if (targetHeight == Int.MAX_VALUE) {
+            return createManifestXml(durationSeconds, videoStreams, audioStreams)
+        }
+        val validVideos = videoStreams.filter { it.hasValidSegmentRanges() && it.width > 0 && it.height > 0 }
+        if (validVideos.isEmpty()) return null
+
+        val exactOrLower = validVideos.filter { it.height == targetHeight }
+            .ifEmpty {
+                val maxAvailableUnder = validVideos.filter { it.height <= targetHeight }.maxOfOrNull { it.height }
+                if (maxAvailableUnder != null) {
+                    validVideos.filter { it.height == maxAvailableUnder }
+                } else {
+                    val minAvailableAbove = validVideos.minOf { it.height }
+                    validVideos.filter { it.height == minAvailableAbove }
+                }
+            }
+        return createManifestXml(durationSeconds, exactOrLower, audioStreams)
+    }
+
+    /**
      * Parses a synthesized MPEG-DASH XML string directly into a Media3 [DashManifest] in memory.
      */
     @OptIn(UnstableApi::class)
@@ -205,15 +234,19 @@ object LibreTubeDashHelper {
         return Uri.parse("data:application/dash+xml;charset=utf-8;base64,$encoded")
     }
 
+    private fun VideoQualityOption.isAutoAdaptiveOption(): Boolean =
+        isHls || (isDash && label.startsWith("Auto", ignoreCase = true))
+
     /**
      * Selects the exact default [VideoQualityOption] index matching the user's Settings -> Video Quality.
      *
      * - [VideoQualityPreference.AUTO]: prefers LibreTube Adaptive DASH ("Auto (DASH)") or HLS ("Auto (HD)"),
      *   otherwise picks crisp 720p HD (or highest available <= 1080p).
      * - Specific resolution (1080p / 720p / 480p / 360p / 240p / 144p):
-     *   1. Exact discrete stream matching `maxHeight` (e.g., 720p -> 720p).
-     *   2. If exact height is missing, LibreTube Adaptive DASH/HLS (since ExoPlayer enforces `setMaxVideoSize(maxHeight)`!).
-     *   3. Otherwise closest discrete resolution `<= maxHeight`, or lowest available resolution.
+     *   1. Exact explicit resolution match (`height == maxHeight`, whether DASH-capped or direct MP4).
+     *   2. Closest explicit resolution `<= maxHeight` (e.g., 1080p preference -> 720p).
+     *   3. Adaptive "Auto (DASH)" / "Auto (HD)" stream (ExoPlayer applies `setMaxVideoSize`).
+     *   4. Closest available resolution.
      */
     fun selectOptionIndexForQuality(
         options: List<VideoQualityOption>,
@@ -222,10 +255,12 @@ object LibreTubeDashHelper {
         if (options.isEmpty()) return 0
 
         if (preference == VideoQualityPreference.AUTO) {
+            options.indexOfFirst { it.isDash && it.label.startsWith("Auto", ignoreCase = true) }
+                .takeIf { it >= 0 }?.let { return it }
             options.indexOfFirst { it.isDash }.takeIf { it >= 0 }?.let { return it }
             options.indexOfFirst { it.isHls }.takeIf { it >= 0 }?.let { return it }
-            options.indexOfFirst { !it.isHls && !it.isDash && it.height == 720 }.takeIf { it >= 0 }?.let { return it }
-            options.indices.filter { !options[it].isHls && !options[it].isDash && options[it].height <= 1080 }
+            options.indexOfFirst { !it.isAutoAdaptiveOption() && it.height == 720 }.takeIf { it >= 0 }?.let { return it }
+            options.indices.filter { !options[it].isAutoAdaptiveOption() && options[it].height <= 1080 }
                 .maxByOrNull { options[it].height }
                 ?.let { return it }
             return 0
@@ -233,22 +268,22 @@ object LibreTubeDashHelper {
 
         val target = preference.maxHeight
 
-        // 1. Exact discrete quality match (e.g., user picked 480p and 480p stream exists)
-        options.indexOfFirst { !it.isDash && !it.isHls && it.height == target }
+        // 1. Exact resolution match (explicit 1080p / 720p / 480p / 360p / 240p / 144p, DASH-backed or progressive)
+        options.indexOfFirst { !it.isAutoAdaptiveOption() && it.height == target }
             .takeIf { it >= 0 }
             ?.let { return it }
 
-        // 2. Closest discrete stream <= target height (e.g., user picked 1080p but video maxes out at 720p)
-        val discreteBelowOrEqual = options.indices
-            .filter { !options[it].isDash && !options[it].isHls && options[it].height in 144..target }
+        // 2. Closest explicit stream <= target height (e.g., user picked 1080p but video maxes out at 720p)
+        val explicitBelowOrEqual = options.indices
+            .filter { !options[it].isAutoAdaptiveOption() && options[it].height in 144..target }
             .maxByOrNull { options[it].height }
-        if (discreteBelowOrEqual != null) return discreteBelowOrEqual
+        if (explicitBelowOrEqual != null) return explicitBelowOrEqual
 
         // 3. Adaptive DASH / HLS stream (ExoPlayer applies setMaxVideoSize(Int.MAX_VALUE, target)!)
         options.indexOfFirst { it.isDash }.takeIf { it >= 0 }?.let { return it }
         options.indexOfFirst { it.isHls }.takeIf { it >= 0 }?.let { return it }
 
-        // 4. Smallest available discrete stream above target (never fail to play!)
+        // 4. Smallest available stream above target (never fail to play!)
         return options.indices.minByOrNull { kotlin.math.abs(options[it].height - target) } ?: 0
     }
 

@@ -92,7 +92,23 @@ object YouTubeVideoClient {
     )
 
     private val playerClients = listOf(
-        // 1. IOS 20.10.4 — direct adaptive HLS (Auto HD) + direct MP4/M4A with clean mobile headers!
+        // 1. ANDROID_VR 1.71.26 — LibreTube primary client with unthrottled adaptive H.264/VP9 DASH + M4A/Opus
+        VideoPlayerClientSpec(
+            label = "YouTube VR",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.71.26",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "14",
+                "androidSdkVersion" to 34
+            )
+        ),
+        // 2. IOS 20.10.4 — direct adaptive HLS (Auto HD) + direct MP4/M4A with clean mobile headers
         VideoPlayerClientSpec(
             label = "YouTube iOS",
             clientName = "IOS",
@@ -107,9 +123,28 @@ object YouTubeVideoClient {
                 "osVersion" to "18.3.2.22D82"
             )
         ),
-        // 2. ANDROID_VR 1.65.10 — unthrottled adaptive H.264/VP9 up to 1080p + M4A/Opus (builds LibreTube DASH MPD!)
+        // 3. TVHTML5 7.20250923.16.00 — resilient Living Room / Smart TV client
         VideoPlayerClientSpec(
-            label = "YouTube VR",
+            label = "YouTube TV",
+            clientName = "TVHTML5",
+            clientVersion = "7.20250923.16.00",
+            headerClientId = "7",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            attachWebVisitorContext = true
+        ),
+        // 4. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
+        VideoPlayerClientSpec(
+            label = "YouTube TV Embed",
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientVersion = "2.0",
+            headerClientId = "85",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            isEmbedded = true,
+            attachWebVisitorContext = true
+        ),
+        // 5. ANDROID_VR 1.65.10 — alternate Quest 3 Android 12L build
+        VideoPlayerClientSpec(
+            label = "YouTube VR Alt",
             clientName = "ANDROID_VR",
             clientVersion = "1.65.10",
             headerClientId = "28",
@@ -123,84 +158,37 @@ object YouTubeVideoClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 3. ANDROID_VR 1.60.19 — alternate Quest build
+        // 6. IOS 19.45.4 — secondary iOS client
         VideoPlayerClientSpec(
-            label = "YouTube VR Alt",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.60.19",
-            headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            label = "YouTube iOS Alt",
+            clientName = "IOS",
+            clientVersion = "19.45.4",
+            headerClientId = "5",
+            userAgent = "com.google.ios.youtube/19.45.4 (iPhone15,3; U; CPU iOS 18_1_1 like Mac OS X;)",
             attachMobileVisitorId = true,
             extraFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "osName" to "Android",
-                "osVersion" to "12L",
-                "androidSdkVersion" to 32
+                "deviceMake" to "Apple",
+                "deviceModel" to "iPhone15,3",
+                "osName" to "iPhone",
+                "osVersion" to "18.1.1.22B91"
             )
         ),
-        // 4. ANDROID_VR 1.43.32 — legacy Oculus client with direct unencrypted streams
+        // 7. WEB_SAFARI — macOS Safari returning HLS master + adaptive formats
         VideoPlayerClientSpec(
-            label = "YouTube VR Legacy",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.43.32",
-            headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest",
-                "osName" to "Android",
-                "osVersion" to "12L",
-                "androidSdkVersion" to 32
-            )
-        ),
-        // 5. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
-        VideoPlayerClientSpec(
-            label = "YouTube TV Embed",
-            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            clientVersion = "2.0",
-            headerClientId = "85",
-            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            isEmbedded = true,
+            label = "YouTube Safari",
+            clientName = "WEB_SAFARI",
+            clientVersion = "1.20260101.01.00",
+            headerClientId = "67",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
             attachWebVisitorContext = true
         ),
-        // 6. ANDROID_CREATOR 24.30.100 — YouTube Studio Android mobile client
+        // 8. MWEB — mobile web fallback with live visitor context
         VideoPlayerClientSpec(
-            label = "YouTube Studio",
-            clientName = "ANDROID_CREATOR",
-            clientVersion = "24.30.100",
-            headerClientId = "14",
-            userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
-            )
-        ),
-        // 7. ANDROID_TESTSUITE 1.9 — Google QA test Android client
-        VideoPlayerClientSpec(
-            label = "YouTube TestSuite",
-            clientName = "ANDROID_TESTSUITE",
-            clientVersion = "1.9",
-            headerClientId = "30",
-            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "11",
-                "androidSdkVersion" to 30
-            )
-        ),
-        // 8. WEB_EMBEDDED_PLAYER — embedded web client with live visitorData
-        VideoPlayerClientSpec(
-            label = "YouTube Web Embed",
-            clientName = "WEB_EMBEDDED_PLAYER",
-            clientVersion = "1.20260101.00.00",
-            headerClientId = "56",
-            userAgent = WEB_UA,
-            isEmbedded = true,
+            label = "YouTube MWeb",
+            clientName = "MWEB",
+            clientVersion = "2.20260101.01.00",
+            headerClientId = "2",
+            userAgent = BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT,
             attachWebVisitorContext = true
         )
     )
@@ -642,10 +630,6 @@ object YouTubeVideoClient {
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         if (videoId.length != 11) return@withContext null
 
-        // Launch oEmbed aspect-ratio lookup concurrently so even fallback mode gets exact 16:9 / 9:16 ratio!
-        val aspectRatioDeferred = async {
-            runCatching { fetchOEmbedAspectRatio(videoId) }.getOrDefault(16f / 9f)
-        }
         // Warm web & mobile visitor sessions concurrently (non-blocking if already warm)
         val sessionDeferred = async {
             runCatching { ensureYouTubeWebSession() }
@@ -654,11 +638,11 @@ object YouTubeVideoClient {
             runCatching { YouTubeMusicInnerTubeClient.getOrFetchMobileVisitorData() }.getOrNull()
         }
 
-        // 1. TRUE FIRST-WINNER PARALLEL RACE across LibreTube Full-Local (NewPipe DASH MPD)
-        //    AND all 8 InnerTube clients (iOS HLS, Android VR DASH, TV Embed, Studio, TestSuite, Web Embed)!
-        //    Uses a Channel so the FIRST verified playable stream wins IMMEDIATELY — a slow client
-        //    can NEVER cancel or discard a fast winner!
-        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(7_000L) {
+        // 1. PURE NATIVE PARALLEL RACE across LibreTube Full-Local (NewPipe DASH MPD)
+        //    and all 8 InnerTube clients. Once the first verified playable stream arrives, collect
+        //    up to 550ms for higher-scoring MPEG-DASH / HD candidates so we never discard HD DASH
+        //    behind a slightly faster low-res MP4 response!
+        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(8_000L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
                 val totalRacers = playerClients.size + 1
@@ -715,7 +699,20 @@ object YouTubeVideoClient {
                     }
                 }
 
-                val winner = winnerChannel.receiveCatching().getOrNull()
+                val first = winnerChannel.receiveCatching().getOrNull()
+                val winner = if (first != null) {
+                    val candidates = mutableListOf(first)
+                    val collectDeadline = System.currentTimeMillis() + 550L
+                    while (true) {
+                        val rem = collectDeadline - System.currentTimeMillis()
+                        if (rem <= 0L) break
+                        val extra = withTimeoutOrNull(rem) { winnerChannel.receiveCatching().getOrNull() } ?: break
+                        candidates.add(extra)
+                    }
+                    candidates.maxByOrNull { scoreCandidateStream(it, videoQuality) } ?: first
+                } else {
+                    null
+                }
                 coroutineContext.cancelChildren()
                 winner
             }
@@ -730,8 +727,8 @@ object YouTubeVideoClient {
             return@withContext parallelNativeWinner
         }
 
-        // 2. TRUE FIRST-WINNER PARALLEL RACE against healthy Piped / Invidious proxies (3.5s cap)
-        val proxyWinner: ResolvedVideoStream? = withTimeoutOrNull(3_500L) {
+        // 2. PURE NATIVE PROXY RACE against healthy Invidious / Piped hosts (4.5s cap; zero YouTube iframe/ads!)
+        val proxyWinner: ResolvedVideoStream? = withTimeoutOrNull(4_500L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
                 val remaining = AtomicInteger(2)
@@ -749,7 +746,7 @@ object YouTubeVideoClient {
                     try {
                         val candidateHosts = BotBypassAudioResolver
                             .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
-                            .take(3)
+                            .take(4)
                         for (host in candidateHosts) {
                             val hit = runCatching {
                                 val resp = pipedApi.getStreams("$host/streams/$videoId")
@@ -767,7 +764,20 @@ object YouTubeVideoClient {
                     }
                 }
 
-                val winner = winnerChannel.receiveCatching().getOrNull()
+                val first = winnerChannel.receiveCatching().getOrNull()
+                val winner = if (first != null) {
+                    val candidates = mutableListOf(first)
+                    val collectDeadline = System.currentTimeMillis() + 350L
+                    while (true) {
+                        val rem = collectDeadline - System.currentTimeMillis()
+                        if (rem <= 0L) break
+                        val extra = withTimeoutOrNull(rem) { winnerChannel.receiveCatching().getOrNull() } ?: break
+                        candidates.add(extra)
+                    }
+                    candidates.maxByOrNull { scoreCandidateStream(it, videoQuality) } ?: first
+                } else {
+                    null
+                }
                 coroutineContext.cancelChildren()
                 winner
             }
@@ -779,15 +789,28 @@ object YouTubeVideoClient {
             return@withContext proxyWinner
         }
 
-        // 3. Guaranteed Playable Fallback: Official YouTube Chromium WebView Engine
-        // (Handles YouTube BotGuard / PO Token natively inside Android WebView even on cloud/emulator IPs!)
-        val detectedRatio = withTimeoutOrNull(1_200L) { aspectRatioDeferred.await() } ?: (16f / 9f)
-        Log.i(YTV_TAG, "Native CDN gated for $videoId; activating Embedded YouTube Player (ratio=$detectedRatio, pref=${videoQuality.badge})")
-        buildEmbeddedFallbackStream(
-            videoId = videoId,
-            aspectRatio = detectedRatio,
-            videoQuality = videoQuality
-        )
+        Log.w(YTV_TAG, "All pure native extractors returned null for $videoId (never activating iframe/ads)")
+        null
+    }
+
+    private fun scoreCandidateStream(
+        stream: ResolvedVideoStream,
+        preference: VideoQualityPreference
+    ): Int {
+        val activeOpt = stream.options.getOrNull(stream.defaultOptionIndex) ?: return 0
+        var score = 0
+        if (activeOpt.isDash) score += 10_000
+        else if (activeOpt.isHls) score += 7_500
+        else if (activeOpt.audioUrl == null) score += 4_500
+        else score += 5_500
+        if (stream.options.any { it.isDash }) score += 2_000
+        score += when {
+            preference == VideoQualityPreference.AUTO && activeOpt.height >= 720 -> 1_500
+            activeOpt.height == preference.maxHeight -> 2_500
+            activeOpt.height <= preference.maxHeight -> activeOpt.height
+            else -> 500
+        }
+        return score
     }
 
     /**
@@ -813,57 +836,12 @@ object YouTubeVideoClient {
             resolvedVia = resolved.resolvedVia.ifBlank { "Video Audio" },
             audioCodecLabel = resolved.audioCodecLabel.ifBlank { "M4A" },
             requestHeaders = resolved.requestHeaders.ifEmpty {
-                mapOf("User-Agent" to BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT)
+                LibreTubeLocalExtractor.inferClientHeadersForUrl(audioUrl)
             },
             durationMs = resolved.durationMs
         )
         BotBypassAudioResolver.cacheVerifiedVideoAudio(videoId, audioStream)
         return audioStream
-    }
-
-    fun buildEmbeddedFallbackStream(
-        videoId: String,
-        durationMs: Long = 0L,
-        aspectRatio: Float = 16f / 9f,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
-    ): ResolvedVideoStream {
-        val label = if (videoQuality == VideoQualityPreference.AUTO) "Auto HD" else videoQuality.badge
-        val height = if (videoQuality == VideoQualityPreference.AUTO) 720 else videoQuality.maxHeight
-        return ResolvedVideoStream(
-            videoId = videoId,
-            options = listOf(
-                VideoQualityOption(
-                    label = label,
-                    height = height,
-                    videoUrl = "https://www.youtube.com/embed/$videoId",
-                    audioUrl = null,
-                    isHls = false
-                )
-            ),
-            defaultOptionIndex = 0,
-            audioOnlyUrl = null,
-            audioCodecLabel = "YouTube HD",
-            resolvedVia = "YouTube Player",
-            requestHeaders = emptyMap(),
-            durationMs = durationMs,
-            aspectRatio = aspectRatio.coerceIn(0.50f, 2.35f),
-            isEmbeddedFallback = true
-        )
-    }
-
-    private fun fetchOEmbedAspectRatio(videoId: String): Float {
-        val req = Request.Builder()
-            .url("https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=$videoId&format=json")
-            .get()
-            .header("User-Agent", WEB_UA)
-            .build()
-        return NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return@use 16f / 9f
-            val json = JSONObject(resp.body?.string().orEmpty())
-            val w = json.optInt("width", 0)
-            val h = json.optInt("height", 0)
-            if (w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.50f, 2.35f) else 16f / 9f
-        }
     }
 
     private fun buildPipedResolvedStream(
@@ -1003,9 +981,14 @@ object YouTubeVideoClient {
         val isGoogleVideo = !treatAsHls && url.contains("googlevideo.com", ignoreCase = true) &&
             url.contains("videoplayback", ignoreCase = true)
 
+        val effectiveHeaders = if (headers.isNotEmpty()) {
+            headers
+        } else {
+            LibreTubeLocalExtractor.inferClientHeadersForUrl(url)
+        }
         fun applyProbeHeaders(rb: Request.Builder) {
             var hasUa = false
-            headers.forEach { (k, v) ->
+            effectiveHeaders.forEach { (k, v) ->
                 if (v.isNotBlank()) {
                     rb.header(k, v)
                     if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
@@ -1411,18 +1394,30 @@ object YouTubeVideoClient {
             )
         }
 
-        // 3. Add merged discrete adaptive video+audio options (1080p / 720p / 480p / 360p / 240p / 144p)
+        // 3. Add quality-capped DASH (or progressive adaptive) discrete options (1080p / 720p / 480p / 360p / 240p / 144p)
         if (bestAudioUrl != null && videoByBucket.isNotEmpty()) {
             videoByBucket.entries
                 .sortedByDescending { it.key }
                 .forEach { (bucket, cand) ->
+                    val cappedMpd = if (durationSec > 0L && dashVideos.isNotEmpty() && dashAudios.isNotEmpty()) {
+                        LibreTubeDashHelper.createQualityCappedManifestXml(
+                            durationSeconds = durationSec,
+                            videoStreams = dashVideos,
+                            audioStreams = dashAudios,
+                            targetHeight = bucket
+                        )
+                    } else {
+                        null
+                    }
                     options.add(
                         VideoQualityOption(
                             label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
                             height = bucket,
                             videoUrl = cand.url,
                             audioUrl = bestAudioUrl,
-                            isHls = false
+                            isHls = false,
+                            isDash = !cappedMpd.isNullOrBlank(),
+                            dashManifestXml = cappedMpd
                         )
                     )
                 }

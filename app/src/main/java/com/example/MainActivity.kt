@@ -129,6 +129,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.Track
+import com.example.model.isYouTubeVideoTrack
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.AppOpeningSplashScreen
 import com.example.ui.components.OwnerBrandTitle
@@ -1078,10 +1079,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     // Track Options Sheet
     optionsTrack?.let { track ->
         val isTrackDownloaded = downloadedTrackIds.contains(track.id)
-        val isYouTubeTrack = track.genre.equals("YouTube", ignoreCase = true) ||
-            track.streamUrl.startsWith("yt://") ||
-            (track.id.length == 11 && !track.isLocal &&
-                !track.id.startsWith("sv_") && !track.id.startsWith("dz_") && !track.id.startsWith("it_"))
+        val isYouTubeTrack = track.isYouTubeVideoTrack()
         val isPlayingThisTrack = playbackState.currentTrack?.id == track.id
         TrackOptionsBottomSheet(
             track = track,

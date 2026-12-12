@@ -599,11 +599,57 @@ object LibreTubeLocalExtractor {
     }
 
     /**
+     * Infers the exact HTTP request headers expected by YouTube's `googlevideo.com` CDN from the
+     * URL's signed `&c=` client tag so ExoPlayer never suffers HTTP 403 User-Agent mismatches.
+     */
+    fun inferClientHeadersForUrl(url: String): Map<String, String> {
+        val clientTag = Regex("""[?&]c=([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+            .find(url)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.uppercase()
+            .orEmpty()
+
+        return when {
+            clientTag == "ANDROID_VR" -> mapOf(
+                "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            )
+            clientTag == "IOS" -> mapOf(
+                "User-Agent" to "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            )
+            clientTag == "ANDROID_CREATOR" -> mapOf(
+                "User-Agent" to "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip"
+            )
+            clientTag == "ANDROID_TESTSUITE" -> mapOf(
+                "User-Agent" to "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
+            )
+            clientTag.startsWith("ANDROID") -> mapOf(
+                "User-Agent" to "com.google.android.youtube/20.11.40 (Linux; U; Android 14) gzip"
+            )
+            clientTag.startsWith("TVHTML5") -> mapOf(
+                "User-Agent" to "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
+            clientTag == "WEB_SAFARI" -> mapOf(
+                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
+            else -> mapOf(
+                "User-Agent" to BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
+        }
+    }
+
+    /**
      * LibreTube Full-Local Video Extractor (`libre-tube/LibreTube` `DashHelper` + NewPipeExtractor).
      *
      * Extracts adaptive `videoOnlyStreams`, `audioStreams`, HLS master playlist, and progressive muxed
-     * streams from YouTube via NewPipeExtractor, synthesizes a real MPEG-DASH `.mpd` manifest with
-     * `SegmentBase` byte ranges for zero-stutter ABR playback, and honors the user's [videoQuality] setting.
+     * streams from YouTube via NewPipeExtractor, synthesizes real MPEG-DASH `.mpd` manifests with
+     * `SegmentBase` byte ranges for zero-stutter ABR & mid-seek playback, and matches CDN headers to `&c=`.
      */
     fun extractLibreTubeVideoStream(
         videoId: String,
@@ -733,7 +779,8 @@ object LibreTubeLocalExtractor {
                 )
             }
 
-            // 3. Discrete adaptive resolutions (1080p down to 144p, prefer H.264 MP4 over WebM for hardware decode)
+            // 3. Discrete resolutions (1080p down to 144p): prefer quality-capped MPEG-DASH SegmentBase MPD
+            //    for instant zero-glitch seeking, with H.264 MP4 + M4A progressive merge as fallback URLs!
             if (!bestAudioUrl.isNullOrBlank()) {
                 val bestPerHeight = streamInfo.videoOnlyStreams
                     .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") && it.height in 144..1080 }
@@ -747,13 +794,23 @@ object LibreTubeLocalExtractor {
                     }
                 for ((h, vs) in bestPerHeight.entries.sortedByDescending { it.key }) {
                     if (seenAdaptiveHeights.add(h)) {
+                        val cappedMpd = if (durationSec > 0L) {
+                            LibreTubeDashHelper.createQualityCappedManifestXml(
+                                durationSeconds = durationSec,
+                                videoStreams = dashVideos,
+                                audioStreams = dashAudios,
+                                targetHeight = h
+                            )
+                        } else null
                         options.add(
                             VideoQualityOption(
-                                label = "${h}p",
+                                label = if (h >= 720) "${h}p HD" else "${h}p",
                                 height = h,
                                 videoUrl = vs.content,
                                 audioUrl = bestAudioUrl,
-                                isHls = false
+                                isHls = false,
+                                isDash = !cappedMpd.isNullOrBlank(),
+                                dashManifestXml = cappedMpd
                             )
                         )
                     }
@@ -782,6 +839,8 @@ object LibreTubeLocalExtractor {
 
             if (options.isEmpty()) return@runCatching null
 
+            val sampleUrl = options.firstOrNull()?.videoUrl ?: bestAudioUrl.orEmpty()
+            val matchedHeaders = inferClientHeadersForUrl(sampleUrl)
             val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(options, videoQuality)
             ResolvedVideoStream(
                 videoId = cleanId,
@@ -790,11 +849,10 @@ object LibreTubeLocalExtractor {
                 audioOnlyUrl = bestAudioUrl ?: hlsUrl ?: muxedSorted.firstOrNull()?.content,
                 audioCodecLabel = audioCodecLabel,
                 resolvedVia = if (mpdXml != null) "LibreTube DASH" else "LibreTube Direct",
-                requestHeaders = mapOf(
-                    "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-                ),
+                requestHeaders = matchedHeaders,
                 durationMs = durationMs,
-                aspectRatio = detectedAspectRatio
+                aspectRatio = detectedAspectRatio,
+                isEmbeddedFallback = false
             )
         }.onFailure {
             Log.w(TAG, "LibreTube video extract failed for $cleanId: ${it.message}")

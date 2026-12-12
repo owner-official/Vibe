@@ -80,35 +80,53 @@ class YouTubeChunkedDataSource(
             isVideoStream = isVideo
             val singleShotLimit = if (isVideo) VIDEO_SINGLE_SHOT_MAX_BYTES else SMALL_DIRECT_READ_BYTES
 
-            // Serve tiny header/moov/DASH SegmentBase reads (and DASH video subsegments <= 2MB) directly in 1 shot, with automatic 403 fallback!
+            // Serve tiny header/moov/DASH SegmentBase reads (and DASH video subsegments <= 4MB) directly in 1 shot, with automatic 403/retry fallback!
             if (requestedLen != C.LENGTH_UNSET.toLong() && requestedLen <= singleShotLimit) {
                 mode = Mode.PASSTHROUGH
                 useQueryRange = false
                 rootSpec = null
-                currentUri = dataSpec.uri
+                val cleanBaseUri = stripRangeQueryParam(dataSpec.uri)
+                val cleanSpec = if (cleanBaseUri != dataSpec.uri) {
+                    dataSpec.buildUpon().setUri(cleanBaseUri).build()
+                } else {
+                    dataSpec
+                }
+                currentUri = cleanBaseUri
                 if (clen > 0L) {
                     val endByte = (dataSpec.position + requestedLen - 1L).coerceAtMost(clen - 1L)
                     if (endByte >= dataSpec.position) {
-                        val rangedUri = withRangeQueryParam(dataSpec.uri, dataSpec.position, endByte)
+                        val rangedUri = withRangeQueryParam(cleanBaseUri, dataSpec.position, endByte)
                         val directSpec = dataSpec.buildUpon()
                             .setUri(rangedUri)
                             .setPosition(0L)
                             .setLength(C.LENGTH_UNSET.toLong())
                             .build()
-                        try {
-                            val opened = upstream.open(directSpec)
-                            return if (opened != C.LENGTH_UNSET.toLong()) opened else (endByte - dataSpec.position + 1L)
-                        } catch (e: HttpDataSource.InvalidResponseCodeException) {
-                            if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
-                                Log.w(TAG, "YouTube small query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
-                                closeUpstreamQuietly()
-                                return upstream.open(dataSpec)
+                        var lastSingleErr: IOException? = null
+                        for (attempt in 0 until 3) {
+                            try {
+                                val opened = upstream.open(directSpec)
+                                return if (opened != C.LENGTH_UNSET.toLong()) opened else (endByte - dataSpec.position + 1L)
+                            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                                if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
+                                    Log.w(TAG, "YouTube single-shot query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
+                                    closeUpstreamQuietly()
+                                    return upstream.open(cleanSpec)
+                                }
+                                if (e.responseCode in 400..499 && e.responseCode != 408 && e.responseCode != 429) {
+                                    throw e
+                                }
+                                lastSingleErr = e
+                            } catch (e: IOException) {
+                                lastSingleErr = e
                             }
-                            throw e
+                            closeUpstreamQuietly()
+                            if (attempt < 2) runCatching { Thread.sleep(150L * (attempt + 1)) }
                         }
+                        Log.w(TAG, "YouTube single-shot query-range I/O retries exhausted (${lastSingleErr?.message}); trying standard HTTP Range")
+                        return upstream.open(cleanSpec)
                     }
                 }
-                return upstream.open(dataSpec)
+                return upstream.open(cleanSpec)
             }
 
             mode = Mode.YOUTUBE_CHUNKED
@@ -140,26 +158,30 @@ class YouTubeChunkedDataSource(
                 openNextChunkWithRetry(isInitialChunk = true)
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
+                    val cleanSpec = dataSpec.buildUpon()
+                        .setUri(stripRangeQueryParam(dataSpec.uri))
+                        .build()
                     if (useQueryRange) {
                         Log.w(TAG, "YouTube query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
                         closeUpstreamQuietly()
                         useQueryRange = false
+                        rootSpec = cleanSpec
                         try {
                             openNextChunkWithRetry(isInitialChunk = true)
                         } catch (_: IOException) {
                             closeUpstreamQuietly()
                             mode = Mode.PASSTHROUGH
                             rootSpec = null
-                            currentUri = dataSpec.uri
-                            return upstream.open(dataSpec)
+                            currentUri = cleanSpec.uri
+                            return upstream.open(cleanSpec)
                         }
                     } else {
                         Log.w(TAG, "YouTube chunk Range rejected (${e.responseCode}); falling back to direct passthrough")
                         closeUpstreamQuietly()
                         mode = Mode.PASSTHROUGH
                         rootSpec = null
-                        currentUri = dataSpec.uri
-                        return upstream.open(dataSpec)
+                        currentUri = cleanSpec.uri
+                        return upstream.open(cleanSpec)
                     }
                 } else {
                     throw e
@@ -627,7 +649,7 @@ class YouTubeChunkedDataSource(
         private const val SUBSEQUENT_CHUNK_SIZE_BYTES = 512L * 1024L
         private const val VIDEO_INITIAL_CHUNK_SIZE_BYTES = 1024L * 1024L
         private const val VIDEO_CHUNK_SIZE_BYTES = 2L * 1024L * 1024L
-        private const val VIDEO_SINGLE_SHOT_MAX_BYTES = 2L * 1024L * 1024L
+        private const val VIDEO_SINGLE_SHOT_MAX_BYTES = 4L * 1024L * 1024L
         private const val PROGRESSIVE_WINDOW_BYTES = 768L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
         private const val MAX_CHUNK_RETRIES = 4

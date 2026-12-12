@@ -222,11 +222,19 @@ fun YouTubeVideoPlayerOverlay(
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
-                val headers = activeHeadersRef.get()
-                if (headers.isEmpty()) {
-                    chain.proceed(chain.request())
+                val original = chain.request()
+                val reqUrl = original.url.toString()
+                val headers = if (original.url.host.endsWith("googlevideo.com", ignoreCase = true) &&
+                    reqUrl.contains("c=", ignoreCase = true)
+                ) {
+                    com.example.data.remote.LibreTubeLocalExtractor.inferClientHeadersForUrl(reqUrl)
                 } else {
-                    val rb = chain.request().newBuilder()
+                    activeHeadersRef.get()
+                }
+                if (headers.isEmpty()) {
+                    chain.proceed(original)
+                } else {
+                    val rb = original.newBuilder()
                     headers.forEach { (k, v) -> if (v.isNotBlank()) rb.header(k, v) }
                     chain.proceed(rb.build())
                 }

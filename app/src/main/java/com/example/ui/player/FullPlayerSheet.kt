@@ -127,6 +127,7 @@ import com.example.model.RepeatMode
 import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.formatMillis
+import com.example.model.isYouTubeVideoTrack
 import com.example.player.SonoraPlaybackEngine
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
@@ -399,8 +400,8 @@ fun FullPlayerOverlay(
                         )
                     }
 
-                    // Sleek Song | Video Toggle Pill (for online streams) or clean header for local files
-                    if (!track.isLocal) {
+                    // Sleek Song | Video Toggle Pill (strictly for YouTube videos only!) or clean header for songs/local files
+                    if (track.isYouTubeVideoTrack()) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -817,6 +818,7 @@ fun FullPlayerOverlay(
                         scrubFraction = f
                     },
                     onScrubFinish = { f ->
+                        scrubFraction = f
                         if (effectiveDurationMs > 0L) {
                             onSeekTo((f * effectiveDurationMs.toFloat()).toLong())
                         }
@@ -1101,7 +1103,7 @@ fun FullPlayerOverlay(
             }
         }
 
-        if (isVideoFullscreen && playbackState.isVideoMode) {
+        if (isVideoFullscreen && playbackState.isVideoMode && track.isYouTubeVideoTrack()) {
             InPlayerFullscreenVideoOverlay(
                 playbackEngine = playbackEngine,
                 playbackState = playbackState,
@@ -1217,6 +1219,8 @@ private fun SonoraAudioScrubber(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
+                    lastDragFraction = target
+                    latestOnScrubStartOrMove(target)
                     latestOnScrubFinish(target)
                 }
             }

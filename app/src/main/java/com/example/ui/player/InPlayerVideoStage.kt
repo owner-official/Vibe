@@ -232,7 +232,7 @@ internal fun InPlayerVideoStage(
     }
 
     var attachedTextureView by remember { mutableStateOf<TextureView?>(null) }
-    DisposableEffect(exoPlayer, playbackState.isEmbeddedVideoActive) {
+    DisposableEffect(exoPlayer) {
         onDispose {
             attachedTextureView?.let { tv ->
                 runCatching { exoPlayer.clearVideoTextureView(tv) }
@@ -240,9 +240,6 @@ internal fun InPlayerVideoStage(
             attachedTextureView = null
         }
     }
-
-    val embeddedVid = playbackState.embeddedVideoId
-    val useEmbedded = playbackState.isEmbeddedVideoActive && !embeddedVid.isNullOrBlank()
 
     Box(
         modifier = modifier
@@ -261,42 +258,28 @@ internal fun InPlayerVideoStage(
             .testTag("in_player_video_stage"),
         contentAlignment = Alignment.Center
     ) {
-        if (useEmbedded) {
-            EmbeddedYouTubeWebPlayer(
-                videoId = embeddedVid,
-                startPositionMs = playbackState.positionMs,
-                playbackSpeed = playbackState.playbackSpeed,
-                preferredQuality = playbackState.preferredVideoQuality.youtubeEmbedQuality,
-                commands = playbackEngine.embeddedVideoCommands,
-                onProgress = playbackEngine::onEmbeddedVideoProgress,
-                onAspectRatio = playbackEngine::onEmbeddedVideoAspectRatio,
-                onEnded = playbackEngine::onEmbeddedVideoEnded,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            // Hardware-accelerated TextureView bound cleanly to the shared ExoPlayer
-            AndroidView(
-                factory = { ctx ->
-                    TextureView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        keepScreenOn = true
-                        exoPlayer.setVideoTextureView(this)
-                        attachedTextureView = this
-                    }
-                },
-                update = { tv ->
-                    tv.keepScreenOn = playbackState.isPlaying
-                    if (attachedTextureView !== tv) {
-                        exoPlayer.setVideoTextureView(tv)
-                        attachedTextureView = tv
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        // Hardware-accelerated TextureView bound cleanly to the shared ExoPlayer
+        AndroidView(
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    keepScreenOn = true
+                    exoPlayer.setVideoTextureView(this)
+                    attachedTextureView = this
+                }
+            },
+            update = { tv ->
+                tv.keepScreenOn = playbackState.isPlaying
+                if (attachedTextureView !== tv) {
+                    exoPlayer.setVideoTextureView(tv)
+                    attachedTextureView = tv
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
         // Show blurred thumbnail + spinner while resolving initial video stream
         if (playbackState.isVideoLoading) {
@@ -400,7 +383,7 @@ internal fun InPlayerVideoStage(
                 ) {
                     val options = playbackState.videoQualityOptions
                     val activeOpt = options.getOrNull(playbackState.selectedVideoQualityIndex)
-                    if (!useEmbedded && options.isNotEmpty() && activeOpt != null) {
+                    if (options.isNotEmpty() && activeOpt != null) {
                         Box {
                             Surface(
                                 onClick = { showQualityMenu = true },
@@ -524,7 +507,7 @@ internal fun InPlayerFullscreenVideoOverlay(
     }
 
     var attachedTv by remember { mutableStateOf<TextureView?>(null) }
-    DisposableEffect(exoPlayer, playbackState.isEmbeddedVideoActive) {
+    DisposableEffect(exoPlayer) {
         onDispose {
             attachedTv?.let { tv -> runCatching { exoPlayer.clearVideoTextureView(tv) } }
             attachedTv = null
@@ -536,8 +519,6 @@ internal fun InPlayerFullscreenVideoOverlay(
         .coerceAtLeast(1L)
     val sliderPos = if (isScrubbing) scrubMs else playbackState.positionMs.toFloat().coerceIn(0f, durationMs.toFloat())
     val aspectRatio = playbackState.videoAspectRatio.coerceIn(0.50f, 2.35f)
-    val embeddedVid = playbackState.embeddedVideoId
-    val useEmbedded = playbackState.isEmbeddedVideoActive && !embeddedVid.isNullOrBlank()
 
     Box(
         modifier = Modifier
@@ -560,41 +541,27 @@ internal fun InPlayerFullscreenVideoOverlay(
                 .aspectRatio(aspectRatio, matchHeightConstraintsFirst = true)
                 .fillMaxSize()
         ) {
-            if (useEmbedded) {
-                EmbeddedYouTubeWebPlayer(
-                    videoId = embeddedVid,
-                    startPositionMs = playbackState.positionMs,
-                    playbackSpeed = playbackState.playbackSpeed,
-                    preferredQuality = playbackState.preferredVideoQuality.youtubeEmbedQuality,
-                    commands = playbackEngine.embeddedVideoCommands,
-                    onProgress = playbackEngine::onEmbeddedVideoProgress,
-                    onAspectRatio = playbackEngine::onEmbeddedVideoAspectRatio,
-                    onEnded = playbackEngine::onEmbeddedVideoEnded,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            keepScreenOn = true
-                            exoPlayer.setVideoTextureView(this)
-                            attachedTv = this
-                        }
-                    },
-                    update = { tv ->
-                        tv.keepScreenOn = playbackState.isPlaying
-                        if (attachedTv !== tv) {
-                            exoPlayer.setVideoTextureView(tv)
-                            attachedTv = tv
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        keepScreenOn = true
+                        exoPlayer.setVideoTextureView(this)
+                        attachedTv = this
+                    }
+                },
+                update = { tv ->
+                    tv.keepScreenOn = playbackState.isPlaying
+                    if (attachedTv !== tv) {
+                        exoPlayer.setVideoTextureView(tv)
+                        attachedTv = tv
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         AnimatedVisibility(
@@ -637,7 +604,7 @@ internal fun InPlayerFullscreenVideoOverlay(
 
                     val options: List<VideoQualityOption> = playbackState.videoQualityOptions
                     val activeOpt = options.getOrNull(playbackState.selectedVideoQualityIndex)
-                    if (!useEmbedded && options.isNotEmpty() && activeOpt != null) {
+                    if (options.isNotEmpty() && activeOpt != null) {
                         Box {
                             Surface(
                                 onClick = { showQualityMenu = true },
@@ -754,7 +721,9 @@ internal fun InPlayerFullscreenVideoOverlay(
                             activeTrackColor = Color.White,
                             inactiveTrackColor = Color.White.copy(alpha = 0.28f)
                         ),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("fullscreen_video_slider")
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
