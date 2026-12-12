@@ -128,7 +128,7 @@ object LibreTubeDashHelper {
                         """width="${v.width}" height="${v.height}" frameRate="$fps">"""
                 )
                 sb.append('\n')
-                sb.append("""        <BaseURL>${xmlEscape(v.url)}</BaseURL>""")
+                sb.append("""        <BaseURL>${xmlEscape(YouTubeChunkedDataSource.stripRangeQueryParam(v.url))}</BaseURL>""")
                 sb.append('\n')
                 sb.append("""        <SegmentBase indexRange="${v.indexStart}-${v.indexEnd}">""")
                 sb.append('\n')
@@ -168,7 +168,7 @@ object LibreTubeDashHelper {
                 sb.append('\n')
                 sb.append("""        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>""")
                 sb.append('\n')
-                sb.append("""        <BaseURL>${xmlEscape(a.url)}</BaseURL>""")
+                sb.append("""        <BaseURL>${xmlEscape(YouTubeChunkedDataSource.stripRangeQueryParam(a.url))}</BaseURL>""")
                 sb.append('\n')
                 sb.append("""        <SegmentBase indexRange="${a.indexStart}-${a.indexEnd}">""")
                 sb.append('\n')

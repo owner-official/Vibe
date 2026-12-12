@@ -115,6 +115,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import coil.compose.AsyncImage
@@ -222,9 +223,9 @@ fun YouTubeVideoPlayerOverlay(
 
     val videoDsFactory = remember {
         val httpClient = NetworkModule.rawHttpClient.newBuilder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(35, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor { chain ->
@@ -383,24 +384,36 @@ fun YouTubeVideoPlayerOverlay(
             override fun onPlayerError(error: PlaybackException) {
                 val stream = resolvedStream
                 val activeOpt = stream?.options?.getOrNull(selectedQualityIndex)
-                if (stream != null) {
+                val failedTag = if (stream != null) {
                     YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
-                }
+                    YouTubeVideoClient.inferClientTag(stream.resolvedVia, activeOpt?.videoUrl)
+                } else ""
                 if (!isAudioOnly && stream != null) {
-                    val activeWasAdaptive = activeOpt != null && (activeOpt.isDash || activeOpt.audioUrl != null)
+                    val resumeAt = maxOf(
+                        exoPlayer.currentPosition.coerceAtLeast(0L),
+                        lastGoodPlayingPosMs,
+                        if (System.currentTimeMillis() - lastSeekAtMs <= 45_000L) pendingSeekMs else 0L,
+                        positionMs
+                    )
+                    if (resumeAt > 1_500L) {
+                        pendingSeekMs = resumeAt
+                        lastSeekAtMs = System.currentTimeMillis()
+                        positionMs = resumeAt
+                    }
                     val updatedTried = triedOptionIndices + selectedQualityIndex
                     val nextUntried = stream.options.indices.firstOrNull { idx ->
                         if (idx in updatedTried) return@firstOrNull false
                         val cand = stream.options[idx]
-                        if (activeWasAdaptive && cand.isDash && cand.videoUrl.contains("googlevideo.com", ignoreCase = true)) {
-                            false
-                        } else {
-                            true
-                        }
+                        val candTag = YouTubeVideoClient.inferClientTag(stream.resolvedVia, cand.videoUrl)
+                        val sameFailedClient = failedTag.isNotBlank() && candTag == failedTag && !cand.isHls
+                        !sameFailedClient
                     }
                     if (nextUntried != null) {
                         triedOptionIndices = updatedTried
                         selectedQualityIndex = nextUntried
+                        return
+                    } else if (retryNonce < 3) {
+                        retryNonce++
                         return
                     }
                 }
@@ -460,6 +473,7 @@ fun YouTubeVideoPlayerOverlay(
         isBuffering = true
 
         // Disable video decoding completely in Audio-Only mode (saves battery & bandwidth even on HLS/muxed!)
+        exoPlayer.setSeekParameters(if (isAudioOnly) SeekParameters.DEFAULT else SeekParameters.CLOSEST_SYNC)
         exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, isAudioOnly)
@@ -501,8 +515,12 @@ fun YouTubeVideoPlayerOverlay(
         exoPlayer.playWhenReady = true
     }
 
-    // Smooth playhead & rolling buffer poller (holds seek target while buffering so UI never flashes 0:00)
+    // Smooth playhead & rolling buffer poller (holds seek target while buffering + recovers stalls/trickles)
     LaunchedEffect(exoPlayer) {
+        var stallSinceMs = 0L
+        var totalBufSinceMs = 0L
+        var lastBufMs = -1L
+        var lastPosMs = -1L
         while (true) {
             val p = exoPlayer.currentPosition.coerceAtLeast(0L)
             val holdSeek = pendingSeekMs > 0L && (System.currentTimeMillis() - lastSeekAtMs) <= 25_000L
@@ -515,9 +533,54 @@ fun YouTubeVideoPlayerOverlay(
                     pendingSeekMs = 0L
                 }
             }
-            bufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
+            val b = exoPlayer.bufferedPosition.coerceAtLeast(positionMs)
+            bufferedMs = b
             val d = exoPlayer.duration
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
+
+            if (exoPlayer.playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady && !isResolving && errorMessage == null) {
+                val now = System.currentTimeMillis()
+                if (totalBufSinceMs == 0L) totalBufSinceMs = now
+                val activelyAdvancing = lastBufMs >= 0L && b > lastBufMs + (if (!isAudioOnly) 2_500L else 500L)
+                val capHit = !isAudioOnly && (now - totalBufSinceMs) >= 10_000L
+                if (!capHit && (stallSinceMs == 0L || positionMs != lastPosMs || activelyAdvancing)) {
+                    stallSinceMs = now
+                    lastPosMs = positionMs
+                    lastBufMs = b
+                } else if (capHit || (now - stallSinceMs) >= (if (!isAudioOnly) 6_000L else 15_000L)) {
+                    stallSinceMs = 0L
+                    totalBufSinceMs = 0L
+                    lastBufMs = -1L
+                    val stream = resolvedStream
+                    val activeOpt = stream?.options?.getOrNull(selectedQualityIndex)
+                    val failedTag = if (stream != null) {
+                        YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
+                        YouTubeVideoClient.inferClientTag(stream.resolvedVia, activeOpt?.videoUrl)
+                    } else ""
+                    val resumeAt = maxOf(positionMs, pendingSeekMs, lastGoodPlayingPosMs)
+                    if (resumeAt > 1_500L) {
+                        pendingSeekMs = resumeAt
+                        lastSeekAtMs = now
+                    }
+                    val updatedTried = triedOptionIndices + selectedQualityIndex
+                    val nextOpt = stream?.options?.indices?.firstOrNull { idx ->
+                        if (idx in updatedTried) return@firstOrNull false
+                        val cand = stream.options[idx]
+                        val candTag = YouTubeVideoClient.inferClientTag(stream.resolvedVia, cand.videoUrl)
+                        cand.isHls || failedTag.isBlank() || candTag != failedTag
+                    }
+                    if (nextOpt != null) {
+                        triedOptionIndices = updatedTried
+                        selectedQualityIndex = nextOpt
+                    } else if (retryNonce < 3) {
+                        retryNonce++
+                    }
+                }
+            } else {
+                stallSinceMs = 0L
+                totalBufSinceMs = 0L
+                lastBufMs = -1L
+            }
             delay(250L)
         }
     }
@@ -940,9 +1003,17 @@ fun YouTubeVideoPlayerOverlay(
                                     val target = (frac * totalFloat).toLong().coerceIn(0L, durationMs.coerceAtLeast(1L))
                                     pendingSeekMs = target
                                     lastSeekAtMs = System.currentTimeMillis()
+                                    lastGoodPlayingPosMs = target
                                     seekSnapRetried = false
-                                    exoPlayer.seekTo(target)
                                     positionMs = target
+                                    when (exoPlayer.playbackState) {
+                                        Player.STATE_IDLE -> retryNonce++
+                                        Player.STATE_ENDED -> {
+                                            exoPlayer.seekTo(target)
+                                            exoPlayer.play()
+                                        }
+                                        else -> exoPlayer.seekTo(target)
+                                    }
                                 }
                             )
 

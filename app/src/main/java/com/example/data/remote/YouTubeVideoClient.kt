@@ -92,23 +92,7 @@ object YouTubeVideoClient {
     )
 
     private val playerClients = listOf(
-        // 1. ANDROID_VR 1.71.26 — LibreTube primary client with unthrottled adaptive H.264/VP9 DASH + M4A/Opus
-        VideoPlayerClientSpec(
-            label = "YouTube VR",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.71.26",
-            headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
-            )
-        ),
-        // 2. IOS 20.10.4 — direct adaptive HLS (Auto HD) + direct MP4/M4A with clean mobile headers
+        // 1. IOS 20.10.4 — provides segmented adaptive HLS master playlists (immune to 60s single-file cutoff!)
         VideoPlayerClientSpec(
             label = "YouTube iOS",
             clientName = "IOS",
@@ -123,16 +107,7 @@ object YouTubeVideoClient {
                 "osVersion" to "18.3.2.22D82"
             )
         ),
-        // 3. TVHTML5 7.20250923.16.00 — resilient Living Room / Smart TV client
-        VideoPlayerClientSpec(
-            label = "YouTube TV",
-            clientName = "TVHTML5",
-            clientVersion = "7.20250923.16.00",
-            headerClientId = "7",
-            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            attachWebVisitorContext = true
-        ),
-        // 4. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
+        // 2. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
         VideoPlayerClientSpec(
             label = "YouTube TV Embed",
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -142,7 +117,16 @@ object YouTubeVideoClient {
             isEmbedded = true,
             attachWebVisitorContext = true
         ),
-        // 5. ANDROID_VR 1.65.10 — alternate Quest 3 Android 12L build
+        // 3. TVHTML5 7.20250923.16.00 — resilient Living Room / Smart TV client
+        VideoPlayerClientSpec(
+            label = "YouTube TV",
+            clientName = "TVHTML5",
+            clientVersion = "7.20250923.16.00",
+            headerClientId = "7",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            attachWebVisitorContext = true
+        ),
+        // 4. ANDROID_VR 1.65.10 — Quest 3 Android 12L build
         VideoPlayerClientSpec(
             label = "YouTube VR Alt",
             clientName = "ANDROID_VR",
@@ -158,7 +142,44 @@ object YouTubeVideoClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 6. IOS 19.45.4 — secondary iOS client
+        // 5. WEB_SAFARI — macOS Safari returning HLS master + adaptive formats
+        VideoPlayerClientSpec(
+            label = "YouTube Safari",
+            clientName = "WEB_SAFARI",
+            clientVersion = "1.20260101.01.00",
+            headerClientId = "67",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+            attachWebVisitorContext = true
+        ),
+        // 6. ANDROID_TESTSUITE 1.9 — clean Android fallback client
+        VideoPlayerClientSpec(
+            label = "YouTube TestSuite",
+            clientName = "ANDROID_TESTSUITE",
+            clientVersion = "1.9",
+            headerClientId = "30",
+            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "osName" to "Android",
+                "osVersion" to "11",
+                "androidSdkVersion" to 30
+            )
+        ),
+        // 7. ANDROID_CREATOR 24.30.100 — Creator client fallback
+        VideoPlayerClientSpec(
+            label = "YouTube Creator",
+            clientName = "ANDROID_CREATOR",
+            clientVersion = "24.30.100",
+            headerClientId = "14",
+            userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "osName" to "Android",
+                "osVersion" to "14",
+                "androidSdkVersion" to 34
+            )
+        ),
+        // 8. IOS 19.45.4 — secondary iOS client
         VideoPlayerClientSpec(
             label = "YouTube iOS Alt",
             clientName = "IOS",
@@ -173,16 +194,7 @@ object YouTubeVideoClient {
                 "osVersion" to "18.1.1.22B91"
             )
         ),
-        // 7. WEB_SAFARI — macOS Safari returning HLS master + adaptive formats
-        VideoPlayerClientSpec(
-            label = "YouTube Safari",
-            clientName = "WEB_SAFARI",
-            clientVersion = "1.20260101.01.00",
-            headerClientId = "67",
-            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
-            attachWebVisitorContext = true
-        ),
-        // 8. MWEB — mobile web fallback with live visitor context
+        // 9. MWEB — mobile web fallback with live visitor context
         VideoPlayerClientSpec(
             label = "YouTube MWeb",
             clientName = "MWEB",
@@ -190,6 +202,22 @@ object YouTubeVideoClient {
             headerClientId = "2",
             userAgent = BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT,
             attachWebVisitorContext = true
+        ),
+        // 10. ANDROID_VR 1.71.26 — fallback adaptive client (ranked behind decrypted NewPipe / TVHTML5 / HLS)
+        VideoPlayerClientSpec(
+            label = "YouTube VR",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.71.26",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "14",
+                "androidSdkVersion" to 34
+            )
         )
     )
 
@@ -640,6 +668,8 @@ object YouTubeVideoClient {
             via.contains("YOUTUBE TV EMBED") -> "TVHTML5_SIMPLY_EMBEDDED_PLAYER"
             via.contains("YOUTUBE TV") -> "TVHTML5"
             via.contains("SAFARI") -> "WEB_SAFARI"
+            via.contains("TESTSUITE") -> "ANDROID_TESTSUITE"
+            via.contains("CREATOR") -> "ANDROID_CREATOR"
             via.contains("MWEB") -> "MWEB"
             via.contains("LIBRETUBE") || via.contains("NEWPIPE") -> "NEWPIPE"
             via.contains("INVIDIOUS") -> "INVIDIOUS"
@@ -799,12 +829,29 @@ object YouTubeVideoClient {
                 val first = winnerChannel.receiveCatching().getOrNull()
                 val winner = if (first != null) {
                     val candidates = mutableListOf(first)
-                    val collectDeadline = System.currentTimeMillis() + 550L
+                    val firstOpt = first.options.getOrNull(first.defaultOptionIndex)
+                    val firstTag = inferClientTag(first.resolvedVia, firstOpt?.videoUrl)
+                    // If an un-HLS ANDROID_VR or IOS DASH client arrived first (~150ms), allow up to 1.8s
+                    // for NewPipe (full JS &n= anti-throttle decryption), TVHTML5, or IOS HLS to finish!
+                    val isFastFragileFirst = (firstTag == "ANDROID_VR" || (firstTag == "IOS" && firstOpt?.isHls != true))
+                    val collectWindowMs = if (isFastFragileFirst) 1_800L else 650L
+                    val collectDeadline = System.currentTimeMillis() + collectWindowMs
                     while (true) {
                         val rem = collectDeadline - System.currentTimeMillis()
                         if (rem <= 0L) break
                         val extra = withTimeoutOrNull(rem) { winnerChannel.receiveCatching().getOrNull() } ?: break
                         candidates.add(extra)
+                        val extraOpt = extra.options.getOrNull(extra.defaultOptionIndex)
+                        val extraTag = inferClientTag(extra.resolvedVia, extraOpt?.videoUrl)
+                        if (extraTag == "NEWPIPE" || extraTag == "TVHTML5" || (extraTag == "IOS" && extraOpt?.isHls == true)) {
+                            // Give just a tiny grace window for a peer and finish promptly once resilient stream arrives
+                            val shortCap = System.currentTimeMillis() + 180L
+                            if (shortCap < collectDeadline) {
+                                val peer = withTimeoutOrNull(180L) { winnerChannel.receiveCatching().getOrNull() }
+                                if (peer != null) candidates.add(peer)
+                            }
+                            break
+                        }
                     }
                     candidates.maxByOrNull { scoreCandidateStream(it, videoQuality) } ?: first
                 } else {
@@ -897,22 +944,23 @@ object YouTubeVideoClient {
         val activeOpt = stream.options.getOrNull(stream.defaultOptionIndex) ?: return 0
         var score = 0
         if (activeOpt.isDash) score += 10_000
-        else if (activeOpt.isHls) score += 9_000
+        else if (activeOpt.isHls) score += 9_500
         else if (activeOpt.audioUrl == null) score += 5_500
         else score += 4_500
         if (stream.options.any { it.isDash }) score += 1_500
         if (stream.options.any { it.isHls }) score += 1_200
 
-        // Resilient client affinity: TVHTML5 / NewPipe (with cipher) / Web Safari HLS do NOT suffer
-        // the unauthenticated 60-second ANDROID_VR/IOS cutoff when GVS throttles without PoTokens.
+        // Resilient client affinity: NewPipe (decrypted JS &n= anti-throttle), TVHTML5, WEB_SAFARI,
+        // and segmented iOS HLS playlists do NOT hit GVS's unauthenticated 60-second cutoff.
         val tag = inferClientTag(stream.resolvedVia, activeOpt.videoUrl)
         score += when (tag) {
-            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> 2_200
-            "NEWPIPE" -> 2_000
-            "WEB_SAFARI" -> 1_600
+            "NEWPIPE" -> 2_600
+            "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> 2_300
+            "IOS" -> if (activeOpt.isHls) 2_400 else 200
+            "WEB_SAFARI" -> 1_800
             "INVIDIOUS", "PIPED" -> 1_800
-            "IOS" -> if (activeOpt.isHls) 1_400 else 400
-            "ANDROID_VR" -> 300
+            "ANDROID_TESTSUITE", "ANDROID_CREATOR" -> 900
+            "ANDROID_VR" -> 200
             else -> 500
         }
 
@@ -1164,6 +1212,30 @@ object YouTubeVideoClient {
         return null
     }
 
+    internal fun buildMidStreamProbeRange(clen: Long): Pair<Long, Long>? {
+        if (clen <= 512_000L) return null
+        val midStart = (clen / 2L).coerceAtLeast(16_384L)
+        if (midStart >= clen - 1L) return null
+        val midEnd = (midStart + 32_767L).coerceAtMost(clen - 1L)
+        return midStart to midEnd
+    }
+
+    internal fun extractHlsSegmentUrls(variantText: String, variantUrl: String): List<String> {
+        val out = mutableListOf<String>()
+        val baseUrl = runCatching { java.net.URI(variantUrl) }.getOrNull()
+        variantText.lineSequence().forEach { raw ->
+            val line = raw.trim()
+            if (line.isBlank() || line.startsWith("#")) return@forEach
+            val resolved = when {
+                line.startsWith("http://", ignoreCase = true) || line.startsWith("https://", ignoreCase = true) -> line
+                baseUrl != null -> runCatching { baseUrl.resolve(line).toString() }.getOrNull().orEmpty()
+                else -> ""
+            }
+            if (resolved.startsWith("http")) out.add(resolved)
+        }
+        return out
+    }
+
     private fun isVideoUrlReachable(
         url: String,
         isHls: Boolean,
@@ -1173,6 +1245,12 @@ object YouTubeVideoClient {
         val treatAsHls = isHls || com.example.player.YouTubeChunkedDataSource.isPassthroughUrl(url)
         val isGoogleVideo = !treatAsHls && url.contains("googlevideo.com", ignoreCase = true) &&
             url.contains("videoplayback", ignoreCase = true)
+        val clen = if (isGoogleVideo) {
+            com.example.player.YouTubeChunkedDataSource.parseClenFromUri(android.net.Uri.parse(url))
+        } else -1L
+        val midRange = if (isGoogleVideo && com.example.player.YouTubeChunkedDataSource.isVideoStreamUrl(url)) {
+            buildMidStreamProbeRange(clen)
+        } else null
 
         val effectiveHeaders = if (headers.isNotEmpty()) {
             headers
@@ -1192,30 +1270,65 @@ object YouTubeVideoClient {
             }
         }
 
-        fun probeOnce(useQueryRange: Boolean): Boolean {
+        fun probeRangeSlice(start: Long, end: Long, useQueryRange: Boolean, enforceThroughput: Boolean): Boolean {
             return runCatching {
+                val startedNs = System.nanoTime()
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
-                    com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, 0L, 16383L)
+                    com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, start, end)
                 } else {
                     url
                 }
                 val rb = Request.Builder().url(probeUrl)
-                if (!treatAsHls && !(isGoogleVideo && useQueryRange)) {
-                    rb.header("Range", if (isGoogleVideo) "bytes=0-16383" else "bytes=0-4095")
+                if (!(isGoogleVideo && useQueryRange)) {
+                    rb.header("Range", "bytes=$start-$end")
                 }
                 applyProbeHeaders(rb)
                 NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
                     if (resp.code !in 200..299 && resp.code != 301 && resp.code != 302) return@use false
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
-                    if (!treatAsHls && (ct.contains("text/html") || ct.contains("application/json"))) {
+                    if (ct.contains("text/html") || ct.contains("application/json")) {
                         return@use false
                     }
-                    if (treatAsHls && resp.code == 200) {
+                    if (start > 0L && !(isGoogleVideo && useQueryRange)) {
+                        val contentRange = resp.header("Content-Range").orEmpty()
+                        if (contentRange.isBlank()) return@use false
+                    }
+                    if (enforceThroughput) {
+                        val payload = runCatching { resp.body?.bytes() }.getOrNull() ?: return@use false
+                        val expectedMin = minOf(8_192, (end - start + 1L).toInt()).coerceAtLeast(1)
+                        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                        if (payload.size < expectedMin || elapsedMs > 2_500L) {
+                            Log.w(YTV_TAG, "Rejected slow/incomplete mid-video probe (${payload.size}B in ${elapsedMs}ms)")
+                            return@use false
+                        }
+                    }
+                    true
+                }
+            }.getOrDefault(false)
+        }
+
+        fun probeSegmentUrl(segUrl: String): Boolean {
+            return runCatching {
+                val rb = Request.Builder().url(segUrl).also { applyProbeHeaders(it) }
+                NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
+                    if (resp.code !in 200..299) return@use false
+                    val bytesRead = runCatching { resp.body?.byteStream()?.use { it.read(ByteArray(4096)) } ?: 0 }.getOrDefault(0)
+                    bytesRead > 0
+                }
+            }.getOrDefault(false)
+        }
+
+        fun probeOnce(useQueryRange: Boolean): Boolean {
+            if (treatAsHls) {
+                return runCatching {
+                    val rb = Request.Builder().url(url).also { applyProbeHeaders(it) }
+                    NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
+                        if (resp.code !in 200..299 && resp.code != 301 && resp.code != 302) return@use false
+                        if (resp.code != 200) return@use true
                         val masterTxt = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
                         if (!masterTxt.contains("#EXTM3U") && !masterTxt.contains("<MPD")) {
                             return@use false
                         }
-                        // Verify at least one variant playlist inside the HLS master manifest is reachable
                         val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
                         val variantUrls = buildList {
                             masterTxt.lineSequence().forEach { rawLine ->
@@ -1227,21 +1340,40 @@ object YouTubeVideoClient {
                                 }
                             }
                         }.distinct().take(3)
-                        if (variantUrls.isNotEmpty()) {
-                            val anyVariantOk = variantUrls.any { variant ->
-                                runCatching {
-                                    val vReq = Request.Builder().url(variant).also { applyProbeHeaders(it) }.build()
-                                    NetworkModule.fastProbeHttpClient.newCall(vReq).execute().use { vr ->
-                                        vr.code in 200..299
+                        if (variantUrls.isEmpty()) return@use true
+
+                        variantUrls.any { variant ->
+                            runCatching {
+                                val vReq = Request.Builder().url(variant).also { applyProbeHeaders(it) }.build()
+                                NetworkModule.fastProbeHttpClient.newCall(vReq).execute().use { vr ->
+                                    if (vr.code !in 200..299) return@use false
+                                    val vBody = runCatching { vr.body?.string().orEmpty() }.getOrDefault("")
+                                    val segments = extractHlsSegmentUrls(vBody, variant)
+                                    if (segments.isEmpty()) return@use true
+                                    val firstOk = probeSegmentUrl(segments.first())
+                                    if (!firstOk) return@use false
+                                    if (segments.size >= 4) {
+                                        val midSeg = segments[segments.size / 2]
+                                        probeSegmentUrl(midSeg)
+                                    } else {
+                                        true
                                     }
-                                }.getOrDefault(false)
-                            }
-                            if (!anyVariantOk) return@use false
+                                }
+                            }.getOrDefault(false)
                         }
                     }
-                    true
-                }
-            }.getOrDefault(false)
+                }.getOrDefault(false)
+            }
+
+            val headEnd = if (isGoogleVideo) 16_383L else 4_095L
+            if (!probeRangeSlice(0L, headEnd, useQueryRange = useQueryRange, enforceThroughput = false)) {
+                return false
+            }
+            if (midRange != null) {
+                val (midStart, midEnd) = midRange
+                return probeRangeSlice(midStart, midEnd, useQueryRange = useQueryRange, enforceThroughput = true)
+            }
+            return true
         }
 
         if (isGoogleVideo) {

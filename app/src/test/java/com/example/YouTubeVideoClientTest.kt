@@ -586,4 +586,44 @@ class YouTubeVideoClientTest {
         YouTubeVideoClient.markClientFailed("dQw4w9WgXcQ", "YouTube VR", null)
         YouTubeVideoClient.clearFailedClients("dQw4w9WgXcQ")
     }
+
+    @Test
+    fun `buildMidStreamProbeRange computes mid-video 32KB range for streams larger than 512KB`() {
+        assertNull(YouTubeVideoClient.buildMidStreamProbeRange(256_000L))
+        assertNull(YouTubeVideoClient.buildMidStreamProbeRange(512_000L))
+
+        val mid = YouTubeVideoClient.buildMidStreamProbeRange(20_000_000L)
+        assertNotNull(mid)
+        assertEquals(10_000_000L, mid!!.first)
+        assertEquals(10_032_767L, mid.second)
+
+        val smaller = YouTubeVideoClient.buildMidStreamProbeRange(600_000L)
+        assertNotNull(smaller)
+        assertEquals(300_000L, smaller!!.first)
+        assertEquals(332_767L, smaller.second)
+    }
+
+    @Test
+    fun `extractHlsSegmentUrls resolves absolute and relative segment paths cleanly`() {
+        val m3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:5.0,
+            https://cdn.example.com/seg0.ts
+            #EXTINF:5.0,
+            seg1.ts?token=abc
+            #EXTINF:5.0,
+            /alt/seg2.m4s
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        val segs = YouTubeVideoClient.extractHlsSegmentUrls(
+            variantText = m3u8,
+            variantUrl = "https://cdn.example.com/hls/variant.m3u8"
+        )
+        assertEquals(3, segs.size)
+        assertEquals("https://cdn.example.com/seg0.ts", segs[0])
+        assertEquals("https://cdn.example.com/hls/seg1.ts?token=abc", segs[1])
+        assertEquals("https://cdn.example.com/alt/seg2.m4s", segs[2])
+    }
 }

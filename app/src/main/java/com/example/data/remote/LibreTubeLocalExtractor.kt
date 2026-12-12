@@ -684,9 +684,26 @@ object LibreTubeLocalExtractor {
                 else -> bestAudio?.format?.name ?: "AAC"
             }
 
-            // Build LibreTube MPEG-DASH representations from videoOnlyStreams + audioStreams
-            val dashVideos = streamInfo.videoOnlyStreams
+            // Exclude AV1 when H.264/VP9 exist so Video/MP4 AdaptationSet never mixes avc1 + av01 decoders
+            val rawVideoOnly = streamInfo.videoOnlyStreams
                 .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") }
+            val hasNonAv1Video = rawVideoOnly.any { vs ->
+                val codec = vs.codec.orEmpty().lowercase()
+                val mime = vs.format?.mimeType.orEmpty().lowercase()
+                !codec.contains("av01") && !mime.contains("av01")
+            }
+            val compatibleVideoOnly = if (hasNonAv1Video) {
+                rawVideoOnly.filter { vs ->
+                    val codec = vs.codec.orEmpty().lowercase()
+                    val mime = vs.format?.mimeType.orEmpty().lowercase()
+                    !codec.contains("av01") && !mime.contains("av01")
+                }
+            } else {
+                rawVideoOnly
+            }
+
+            // Build LibreTube MPEG-DASH representations from compatible videoOnlyStreams + audioStreams
+            val dashVideos = compatibleVideoOnly
                 .mapNotNull { vs ->
                     val h = vs.height.takeIf { it > 0 }
                         ?: Regex("""(\d{3,4})p""").find(vs.resolution.orEmpty())?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -696,7 +713,7 @@ object LibreTubeLocalExtractor {
                     val mime = vs.format?.mimeType?.takeIf { it.isNotBlank() } ?: "video/mp4"
                     LibreTubeDashHelper.DashVideoRepresentation(
                         itag = vs.itag,
-                        url = vs.content,
+                        url = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(vs.content),
                         mimeType = mime,
                         codecs = vs.codec.orEmpty(),
                         bitrate = vs.bitrate.coerceAtLeast(200_000),
@@ -714,7 +731,7 @@ object LibreTubeLocalExtractor {
                 val mime = aus.format?.mimeType?.takeIf { it.isNotBlank() } ?: "audio/mp4"
                 LibreTubeDashHelper.DashAudioRepresentation(
                     itag = aus.itag,
-                    url = aus.content,
+                    url = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(aus.content),
                     mimeType = mime,
                     codecs = aus.codec.orEmpty(),
                     bitrate = (aus.averageBitrate.coerceAtLeast(64) * 1000),
@@ -782,8 +799,8 @@ object LibreTubeLocalExtractor {
             // 3. Discrete resolutions (1080p down to 144p): emit quality-capped MPEG-DASH SegmentBase MPD
             //    so every selectable resolution has instant zero-glitch seeking (never emit unseekable raw fMP4 merges!).
             if (!bestAudioUrl.isNullOrBlank()) {
-                val bestPerHeight = streamInfo.videoOnlyStreams
-                    .filter { !it.content.isNullOrBlank() && it.content.startsWith("http") && it.height in 144..1080 }
+                val bestPerHeight = compatibleVideoOnly
+                    .filter { it.height in 144..1080 }
                     .groupBy { it.height }
                     .mapValues { (_, list) ->
                         list.sortedWith(
@@ -806,8 +823,8 @@ object LibreTubeLocalExtractor {
                             VideoQualityOption(
                                 label = if (h >= 720) "${h}p HD" else "${h}p",
                                 height = h,
-                                videoUrl = vs.content,
-                                audioUrl = bestAudioUrl,
+                                videoUrl = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(vs.content),
+                                audioUrl = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(bestAudioUrl),
                                 isHls = false,
                                 isDash = true,
                                 dashManifestXml = cappedMpd

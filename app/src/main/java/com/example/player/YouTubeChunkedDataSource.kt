@@ -81,7 +81,7 @@ class YouTubeChunkedDataSource(
             val clen = parseClenFromUri(dataSpec.uri)
             val isVideo = isVideoStreamUrl(url)
             isVideoStream = isVideo
-            val singleShotLimit = if (isVideo) VIDEO_SINGLE_SHOT_MAX_BYTES else SMALL_DIRECT_READ_BYTES
+            val singleShotLimit = if (isVideo) VIDEO_SINGLE_SHOT_MAX_BYTES else AUDIO_SINGLE_SHOT_MAX_BYTES
 
             // Serve DASH init/sidx/subsegments (up to 12MB for video) as a single fast bounded range
             // with full mid-segment reconnect support if a socket drops before all requested bytes arrive!
@@ -810,6 +810,7 @@ class YouTubeChunkedDataSource(
         private const val VIDEO_INITIAL_CHUNK_SIZE_BYTES = 1024L * 1024L
         private const val VIDEO_CHUNK_SIZE_BYTES = 3L * 1024L * 1024L
         private const val VIDEO_SINGLE_SHOT_MAX_BYTES = 12L * 1024L * 1024L
+        private const val AUDIO_SINGLE_SHOT_MAX_BYTES = 2L * 1024L * 1024L
         private const val PROGRESSIVE_WINDOW_BYTES = 768L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
         private const val MAX_CHUNK_RETRIES = 4

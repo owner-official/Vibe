@@ -385,4 +385,37 @@ class YouTubeChunkedDataSourceTest {
             ds.close()
         }
     }
+
+    @Test
+    fun dashAudioSubsegmentUpToTwoMegabytesReadsCleanlyInSingleShot() {
+        val totalSize = 1200 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 13 + 5) and 0xFF).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=$totalSize"
+
+        val fakeUpstream = FakeRangeYouTubeDataSource(
+            fullPayload = expected,
+            rejectQueryRangeAfterOffset = Long.MAX_VALUE
+        )
+        val ds = YouTubeChunkedDataSource(fakeUpstream)
+        try {
+            val segLen = 600L * 1024L
+            val segOffset = 200L * 1024L
+            val opened = ds.open(DataSpec(Uri.parse(url), segOffset, segLen, null))
+            assertEquals(segLen, opened)
+
+            val out = ByteArray(segLen.toInt())
+            var readTotal = 0
+            val tmp = ByteArray(32 * 1024)
+            while (readTotal < segLen.toInt()) {
+                val n = ds.read(tmp, 0, minOf(tmp.size, segLen.toInt() - readTotal))
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, readTotal, n)
+                readTotal += n
+            }
+            assertEquals(segLen.toInt(), readTotal)
+            assertArrayEquals(expected.copyOfRange(segOffset.toInt(), (segOffset + segLen).toInt()), out)
+        } finally {
+            ds.close()
+        }
+    }
 }

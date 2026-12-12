@@ -21,6 +21,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -28,6 +29,7 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.LibreTubeLocalExtractor
 import com.example.data.remote.NetworkModule
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import com.example.model.EqualizerPreset
 import com.example.model.PlaybackState
@@ -106,6 +108,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var pendingVideoSeekMs: Long = 0L
     private var sameStreamRetryCount: Int = 0
     private var bufferingStartedAtMs: Long = 0L
+    private var totalVideoBufferingStartedAtMs: Long = 0L
     private var lastStallCheckPositionMs: Long = -1L
     private var lastStallCheckBufferedMs: Long = -1L
     @Volatile
@@ -135,6 +138,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private val baseDataSourceFactory: DefaultDataSource.Factory by lazy {
         val mediaHttpClient = NetworkModule.rawHttpClient.newBuilder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val original = chain.request()
                 val reqUrl = original.url.toString()
@@ -219,15 +225,20 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
+                    val now = System.currentTimeMillis()
                     if (bufferingStartedAtMs == 0L) {
-                        bufferingStartedAtMs = System.currentTimeMillis()
+                        bufferingStartedAtMs = now
                         lastStallCheckPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                         lastStallCheckBufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                    }
+                    if (_state.value.isVideoMode && totalVideoBufferingStartedAtMs == 0L) {
+                        totalVideoBufferingStartedAtMs = now
                     }
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
                 }
                 Player.STATE_READY -> {
                     bufferingStartedAtMs = 0L
+                    totalVideoBufferingStartedAtMs = 0L
                     lastStallCheckPositionMs = -1L
                     lastStallCheckBufferedMs = -1L
                     val currentTrack = _state.value.currentTrack
@@ -373,6 +384,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
                 Player.STATE_IDLE -> {
                     bufferingStartedAtMs = 0L
+                    totalVideoBufferingStartedAtMs = 0L
                     _state.update { it.copy(isBuffering = false) }
                 }
             }
@@ -504,23 +516,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         if (resolvedVideo != null && currentVideoTrackId == track.id) {
-            // Jump cleanly to an option using a DIFFERENT delivery/client (e.g. HLS or Muxed MP4 or different CDN client)
-            // instead of wasting 15s cycling through 6 broken resolutions from the same throttled client!
+            // Jump ONLY to an option from a DIFFERENT client or segmented HLS playlist — NEVER retry
+            // progressive MP4/DASH options from the exact same failed YouTube client session!
             val nextOptionIdx = resolvedVideo.options.indices.firstOrNull { idx ->
                 if (idx in triedVideoOptionIndices) return@firstOrNull false
                 val opt = resolvedVideo.options[idx]
                 if (opt.videoUrl in failedVideoUrls) return@firstOrNull false
                 if (!opt.audioUrl.isNullOrBlank() && opt.audioUrl in failedVideoUrls) return@firstOrNull false
                 val optTag = com.example.data.remote.YouTubeVideoClient.inferClientTag(resolvedVideo.resolvedVia, opt.videoUrl)
-                val sameBrokenAdaptiveClient = failedClientTag.isNotBlank() &&
-                    optTag == failedClientTag &&
-                    !opt.isHls &&
-                    opt.audioUrl != null
-                !sameBrokenAdaptiveClient
-            } ?: resolvedVideo.options.indices.firstOrNull { idx ->
-                if (idx in triedVideoOptionIndices) return@firstOrNull false
-                val opt = resolvedVideo.options[idx]
-                opt.isHls || opt.audioUrl == null
+                val sameFailedClient = failedClientTag.isNotBlank() && optTag == failedClientTag && !opt.isHls
+                !sameFailedClient
             }
 
             if (nextOptionIdx != null) {
@@ -546,7 +551,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         // Fresh LibreTube / InnerTube / Proxy re-extraction rotating away from failed client at exact savedPosMs!
-        if (videoFreshReExtractCount < 3 && videoSwitchJob?.isActive != true) {
+        if (videoFreshReExtractCount < 4 && videoSwitchJob?.isActive != true) {
             videoFreshReExtractCount += 1
             val attemptNo = videoFreshReExtractCount
             val videoIdToEvict = resolvedVideo?.videoId?.takeIf { it.length == 11 }
@@ -666,8 +671,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         )
                     }
 
-                    // Smart Buffer-Aware Stall Watchdog:
-                    // Detects stalled network reads cleanly without resetting the seek target position.
+                    // Smart Buffer-Aware Stall & Trickle-Throttle Watchdog:
+                    // Detects stalled OR throttled (<15 KB/s trickle) reads cleanly and recovers at saved position.
                     if (exoPlayer.playbackState == Player.STATE_BUFFERING &&
                         exoPlayer.playWhenReady &&
                         !track.isLocal &&
@@ -676,30 +681,40 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         videoSwitchJob?.isActive != true
                     ) {
                         val now = System.currentTimeMillis()
+                        if (curState.isVideoMode && totalVideoBufferingStartedAtMs == 0L) {
+                            totalVideoBufferingStartedAtMs = now
+                        }
                         val stallThresholdMs = if (curState.isVideoMode) {
                             if (pos <= 1_500L) INITIAL_STARTUP_STALL_TIMEOUT_MS else VIDEO_BUFFERING_STALL_TIMEOUT_MS
                         } else {
                             if (pos <= 1_500L) INITIAL_STARTUP_STALL_TIMEOUT_MS else BUFFERING_STALL_TIMEOUT_MS
                         }
+                        val minBufferAdvanceMs = if (curState.isVideoMode) 2_500L else 500L
                         val isActivelyDownloading = lastStallCheckBufferedMs >= 0L &&
-                            bufferedPos > lastStallCheckBufferedMs + 500L
-                        if (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs || isActivelyDownloading) {
+                            bufferedPos > lastStallCheckBufferedMs + minBufferAdvanceMs
+                        val continuousCapHit = curState.isVideoMode &&
+                            totalVideoBufferingStartedAtMs > 0L &&
+                            (now - totalVideoBufferingStartedAtMs) >= VIDEO_CONTINUOUS_BUFFERING_CAP_MS
+
+                        if (!continuousCapHit && (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs || isActivelyDownloading)) {
                             bufferingStartedAtMs = now
                             lastStallCheckPositionMs = pos
                             lastStallCheckBufferedMs = bufferedPos
-                        } else if (now - bufferingStartedAtMs >= stallThresholdMs &&
+                        } else if ((continuousCapHit || (now - bufferingStartedAtMs) >= stallThresholdMs) &&
                             curState.currentIndex in curState.queue.indices
                         ) {
                             bufferingStartedAtMs = 0L
+                            totalVideoBufferingStartedAtMs = 0L
                             lastStallCheckBufferedMs = -1L
 
                             if (curState.isVideoMode) {
                                 val recoveryPos = resolveRecoveryPositionMs(rawPos, curState.positionMs)
+                                val stallType = if (continuousCapHit) "trickle throttle" else "stall"
                                 recoverNativeVideoPlayback(
                                     track = track,
                                     activeIdx = curState.currentIndex,
                                     savedPosMs = recoveryPos,
-                                    reason = "stall at ${recoveryPos / 1000}s"
+                                    reason = "$stallType at ${recoveryPos / 1000}s"
                                 )
                             } else if (currentAttemptStage < MAX_RECOVERY_STAGE) {
                                 val nextStage = currentAttemptStage + 1
@@ -714,6 +729,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         }
                     } else {
                         bufferingStartedAtMs = 0L
+                        totalVideoBufferingStartedAtMs = 0L
                         lastStallCheckBufferedMs = -1L
                     }
 
@@ -788,8 +804,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 builder.clearVideoSizeConstraints()
             } else {
                 // Allow both 16:9 landscape and 9:16 portrait videos up to the selected resolution tier
-                val maxLongSide = (quality.maxHeight * 16) / 9 + 64
-                builder.setMaxVideoSize(maxLongSide, quality.maxHeight)
+                val maxDim = (quality.maxHeight * 16) / 9 + 64
+                builder.setMaxVideoSize(maxDim, maxDim)
             }
             exoPlayer.trackSelectionParameters = builder.build()
         }
@@ -1054,11 +1070,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
         exoPlayer.stop()
         bufferingStartedAtMs = 0L
+        totalVideoBufferingStartedAtMs = 0L
         lastStallCheckPositionMs = -1L
         lastStallCheckBufferedMs = -1L
         isPlayerLoadedWithVideoSource = true
         activeStreamHeaders.set(resolved.requestHeaders)
 
+        exoPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         applyVideoQualityTrackConstraints(preferredVideoQuality, videoDisabled = false)
 
         val metadata = buildMediaMetadata(track)
@@ -1281,9 +1299,38 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         pendingVideoSeekMs = if (isPlayerLoadedWithVideoSource) clamped else 0L
         seekSnapRetried = false
         bufferingStartedAtMs = 0L
+        totalVideoBufferingStartedAtMs = 0L
         lastStallCheckBufferedMs = -1L
-        exoPlayer.seekTo(clamped)
         _state.update { it.copy(positionMs = clamped) }
+
+        val activeTrack = cur.currentTrack
+        when (exoPlayer.playbackState) {
+            Player.STATE_IDLE -> {
+                if (activeTrack != null && cur.currentIndex in cur.queue.indices) {
+                    if (cur.isVideoMode) {
+                        recoverNativeVideoPlayback(
+                            track = activeTrack,
+                            activeIdx = cur.currentIndex,
+                            savedPosMs = clamped,
+                            reason = "seek while idle at ${clamped / 1000}s"
+                        )
+                    } else {
+                        loadAndPlayIndex(
+                            index = cur.currentIndex,
+                            attemptStage = currentAttemptStage,
+                            resumePositionMs = clamped
+                        )
+                    }
+                }
+            }
+            Player.STATE_ENDED -> {
+                exoPlayer.seekTo(clamped)
+                exoPlayer.play()
+            }
+            else -> {
+                exoPlayer.seekTo(clamped)
+            }
+        }
     }
 
     fun seekRelative(deltaMs: Long) {
@@ -1410,6 +1457,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         radioAppendJob = null
         cancelSleepTimer()
         bufferingStartedAtMs = 0L
+        totalVideoBufferingStartedAtMs = 0L
         lastStallCheckPositionMs = -1L
         lastStallCheckBufferedMs = -1L
         lastSeekTargetMs = 0L
@@ -1657,12 +1705,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             exoPlayer.stop()
             isPlayerLoadedWithVideoSource = false
             bufferingStartedAtMs = 0L
+            totalVideoBufferingStartedAtMs = 0L
             lastStallCheckPositionMs = -1L
             lastStallCheckBufferedMs = -1L
             currentResolvedStream = resolved
             sameStreamRetryCount = 0
             activeStreamHeaders.set(resolved.requestHeaders)
 
+            exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
             runCatching {
                 exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                     .buildUpon()
@@ -1848,8 +1898,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
-        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 10_000L
-        private const val VIDEO_BUFFERING_STALL_TIMEOUT_MS = 12_000L
+        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 8_000L
+        private const val VIDEO_BUFFERING_STALL_TIMEOUT_MS = 6_000L
+        private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 10_000L
         private const val BUFFERING_STALL_TIMEOUT_MS = 18_000L
 
         @Volatile
