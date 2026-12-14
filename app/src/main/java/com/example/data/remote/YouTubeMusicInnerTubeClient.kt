@@ -100,8 +100,63 @@ object YouTubeMusicInnerTubeClient {
     private val apiKeyRegex = Regex(""""INNERTUBE_API_KEY"\s*:\s*"([^"]+)"""")
     private val clientVersionRegex = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
 
+    private val mobileSessionLock = Any()
+    private val webSessionLock = Any()
+
+    // Track clients that repeatedly return HTTP 403 / LOGIN_REQUIRED on this network so
+    // subsequent songs skip dead clients immediately instead of wasting sockets & battery.
+    private val audioClientFailureCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val audioClientCooldownUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val AUDIO_CLIENT_COOLDOWN_MS = 2 * 60 * 1000L
+
+    @Volatile
+    private var preferredInnerTubeClientKey: String? = null
+
+    fun getPreferredInnerTubeClientKey(): String? = preferredInnerTubeClientKey
+
+    internal fun recordAudioClientFailure(clientKey: String) {
+        if (preferredInnerTubeClientKey == clientKey) {
+            preferredInnerTubeClientKey = null
+        }
+        val count = (audioClientFailureCounts[clientKey] ?: 0) + 1
+        audioClientFailureCounts[clientKey] = count
+        if (count >= 2) {
+            audioClientCooldownUntilMs[clientKey] = System.currentTimeMillis() + AUDIO_CLIENT_COOLDOWN_MS
+        }
+    }
+
+    internal fun recordAudioClientSuccess(clientKey: String) {
+        preferredInnerTubeClientKey = clientKey
+        audioClientFailureCounts.remove(clientKey)
+        audioClientCooldownUntilMs.remove(clientKey)
+    }
+
+    internal fun isAudioClientCooledDown(clientKey: String, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = audioClientCooldownUntilMs[clientKey] ?: return false
+        if (nowMs >= until) {
+            audioClientCooldownUntilMs.remove(clientKey)
+            audioClientFailureCounts.remove(clientKey)
+            return false
+        }
+        return true
+    }
+
+    internal fun resetAudioClientCooldowns() {
+        preferredInnerTubeClientKey = null
+        audioClientFailureCounts.clear()
+        audioClientCooldownUntilMs.clear()
+    }
+
+    private fun invalidateWebSession() {
+        synchronized(webSessionLock) {
+            cachedVisitorData = null
+            cachedApiKey = null
+            sessionBootstrappedAtMs = 0L
+        }
+    }
+
     // -------------------------------------------------------------------------
-    // Dynamic Session Bootstrap (visitorData + clientVersion + public web key)
+    // Dynamic Session Bootstrap (Single-Flight Synchronized visitorData + key)
     // -------------------------------------------------------------------------
     fun getOrFetchMobileVisitorData(): String? = ensureMobileVisitorData()
 
@@ -111,101 +166,123 @@ object YouTubeMusicInnerTubeClient {
         if (!existing.isNullOrBlank() && now - mobileSessionBootstrappedAtMs < SESSION_TTL_MS) {
             return existing
         }
-        runCatching {
-            val clientObj = JSONObject().apply {
-                put("clientName", "ANDROID_VR")
-                put("clientVersion", "1.65.10")
-                put("hl", "en")
-                put("gl", activeRegionCode())
-                put("osName", "Android")
-                put("osVersion", "12L")
-                put("androidSdkVersion", 32)
+        synchronized(mobileSessionLock) {
+            val recheckNow = System.currentTimeMillis()
+            val recheck = cachedMobileVisitorData
+            if (!recheck.isNullOrBlank() && recheckNow - mobileSessionBootstrappedAtMs < SESSION_TTL_MS) {
+                return recheck
             }
-            val payload = JSONObject().put("context", JSONObject().put("client", clientObj))
-            val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                .post(payload.toString().toRequestBody(YTM_JSON_MEDIA))
-                .header(
-                    "User-Agent",
-                    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                )
-                .header("X-YouTube-Client-Name", "28")
-                .header("X-YouTube-Client-Version", "1.65.10")
-                .build()
-            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val json = JSONObject(resp.body?.string().orEmpty())
-                    val vd = json.optJSONObject("responseContext")?.optString("visitorData")
-                    if (!vd.isNullOrBlank()) {
-                        cachedMobileVisitorData = vd
-                        mobileSessionBootstrappedAtMs = now
-                    }
-                }
-            }
-        }.onFailure {
-            Log.d(YTM_TAG, "Mobile visitor_id fetch failed: ${it.message}")
-        }
-        return cachedMobileVisitorData ?: cachedVisitorData
-    }
-
-    private fun ensureSession() {
-        val now = System.currentTimeMillis()
-        if (!cachedVisitorData.isNullOrBlank() && now - sessionBootstrappedAtMs < SESSION_TTL_MS) {
-            return
-        }
-
-        // Strategy A: Lightweight GET to music.youtube.com to obtain genuine visitorData, clientVersion & web key
-        runCatching {
-            val req = Request.Builder()
-                .url("https://music.youtube.com/")
-                .header("User-Agent", WEB_REMIX_UA)
-                .header("Accept-Language", activeAcceptLanguage())
-                .header("Cookie", "SOCS=CAI")
-                .build()
-            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val html = resp.body?.string().orEmpty()
-                    visitorDataRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
-                        cachedVisitorData = it
-                    }
-                    apiKeyRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
-                        cachedApiKey = it
-                    }
-                    clientVersionRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.startsWith("1.") }?.let {
-                        cachedClientVersion = it
-                    }
-                    if (!cachedVisitorData.isNullOrBlank()) {
-                        sessionBootstrappedAtMs = now
-                    }
-                }
-            }
-        }.onFailure {
-            Log.d(YTM_TAG, "Bootstrap music.youtube.com failed: ${it.message}")
-        }
-
-        // Strategy B: Fallback to official visitor_id endpoint
-        if (cachedVisitorData.isNullOrBlank()) {
             runCatching {
-                val payload = JSONObject().put("context", buildWebRemixContext(null))
+                val vrUa = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                val clientObj = JSONObject().apply {
+                    put("clientName", "ANDROID_VR")
+                    put("clientVersion", "1.71.26")
+                    put("userAgent", vrUa)
+                    put("hl", "en")
+                    put("gl", activeRegionCode())
+                    put("deviceMake", "Oculus")
+                    put("deviceModel", "Quest 3")
+                    put("osName", "Android")
+                    put("osVersion", "12L")
+                    put("androidSdkVersion", 32)
+                }
+                val payload = JSONObject().put("context", JSONObject().put("client", clientObj))
                 val req = Request.Builder()
-                    .url("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
                     .post(payload.toString().toRequestBody(YTM_JSON_MEDIA))
-                    .header("User-Agent", WEB_REMIX_UA)
-                    .header("Origin", "https://music.youtube.com")
-                    .header("X-Origin", "https://music.youtube.com")
-                    .header("Referer", "https://music.youtube.com/")
-                    .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
-                    .header("X-YouTube-Client-Version", cachedClientVersion)
-                    .header("X-YouTube-Bootstrap-Logged-In", "false")
-                    .header("Cookie", "SOCS=CAI")
+                    .header("User-Agent", vrUa)
+                    .header("X-YouTube-Client-Name", "28")
+                    .header("X-YouTube-Client-Version", "1.71.26")
                     .build()
                 NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val json = JSONObject(resp.body?.string().orEmpty())
                         val vd = json.optJSONObject("responseContext")?.optString("visitorData")
                         if (!vd.isNullOrBlank()) {
-                            cachedVisitorData = vd
-                            sessionBootstrappedAtMs = now
+                            cachedMobileVisitorData = vd
+                            mobileSessionBootstrappedAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }.onFailure {
+                Log.d(YTM_TAG, "Mobile visitor_id fetch failed: ${it.message}")
+            }
+            // NEVER fall back to WEB `cachedVisitorData` — sending a web visitorData token
+            // to ANDROID_VR / IOS / ANDROID_* player endpoints triggers LOGIN_REQUIRED!
+            return cachedMobileVisitorData
+        }
+    }
+
+    internal fun setCachedSessionsForTest(webVisitorData: String?, mobileVisitorData: String?, bootstrappedAtMs: Long) {
+        cachedVisitorData = webVisitorData
+        cachedMobileVisitorData = mobileVisitorData
+        mobileSessionBootstrappedAtMs = bootstrappedAtMs
+    }
+
+    private fun ensureSession(forceRefresh: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && !cachedVisitorData.isNullOrBlank() && now - sessionBootstrappedAtMs < SESSION_TTL_MS) {
+            return
+        }
+        synchronized(webSessionLock) {
+            val recheckNow = System.currentTimeMillis()
+            if (!forceRefresh && !cachedVisitorData.isNullOrBlank() && recheckNow - sessionBootstrappedAtMs < SESSION_TTL_MS) {
+                return
+            }
+
+            // Strategy A: Lightweight GET to music.youtube.com to obtain genuine visitorData, clientVersion & web key
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://music.youtube.com/")
+                    .header("User-Agent", WEB_REMIX_UA)
+                    .header("Accept-Language", activeAcceptLanguage())
+                    .header("Cookie", "SOCS=CAI")
+                    .build()
+                NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        visitorDataRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                            cachedVisitorData = it
+                        }
+                        apiKeyRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() }?.let {
+                            cachedApiKey = it
+                        }
+                        clientVersionRegex.find(html)?.groupValues?.getOrNull(1)?.takeIf { it.startsWith("1.") }?.let {
+                            cachedClientVersion = it
+                        }
+                        if (!cachedVisitorData.isNullOrBlank()) {
+                            sessionBootstrappedAtMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }.onFailure {
+                Log.d(YTM_TAG, "Bootstrap music.youtube.com failed: ${it.message}")
+            }
+
+            // Strategy B: Fallback to official visitor_id endpoint
+            if (cachedVisitorData.isNullOrBlank()) {
+                runCatching {
+                    val payload = JSONObject().put("context", buildWebRemixContext(null))
+                    val req = Request.Builder()
+                        .url("https://music.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                        .post(payload.toString().toRequestBody(YTM_JSON_MEDIA))
+                        .header("User-Agent", WEB_REMIX_UA)
+                        .header("Origin", "https://music.youtube.com")
+                        .header("X-Origin", "https://music.youtube.com")
+                        .header("Referer", "https://music.youtube.com/")
+                        .header("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+                        .header("X-YouTube-Client-Version", cachedClientVersion)
+                        .header("X-YouTube-Bootstrap-Logged-In", "false")
+                        .header("Cookie", "SOCS=CAI")
+                        .build()
+                    NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val json = JSONObject(resp.body?.string().orEmpty())
+                            val vd = json.optJSONObject("responseContext")?.optString("visitorData")
+                            if (!vd.isNullOrBlank()) {
+                                cachedVisitorData = vd
+                                sessionBootstrappedAtMs = System.currentTimeMillis()
+                            }
                         }
                     }
                 }
@@ -227,7 +304,7 @@ object YouTubeMusicInnerTubeClient {
         return JSONObject().put("client", client)
     }
 
-    private fun postMusicEndpoint(endpoint: String, extraBody: JSONObject): JSONObject? {
+    private fun postMusicEndpoint(endpoint: String, extraBody: JSONObject, allowSessionRetry: Boolean = true): JSONObject? {
         ensureSession()
         val vd = cachedVisitorData
         val payload = JSONObject(extraBody.toString()).apply {
@@ -256,10 +333,14 @@ object YouTubeMusicInnerTubeClient {
         if (!vd.isNullOrBlank()) {
             reqBuilder.header("X-Goog-Visitor-Id", vd)
         }
-        return runCatching {
-            NetworkModule.rawHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        var shouldRetrySession = false
+        val responseJson = runCatching {
+            NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     Log.w(YTM_TAG, "YouTube Music $endpoint HTTP ${resp.code}")
+                    if (allowSessionRetry && (resp.code == 400 || resp.code == 403)) {
+                        shouldRetrySession = true
+                    }
                     return@use null
                 }
                 val body = resp.body?.string().orEmpty()
@@ -273,6 +354,13 @@ object YouTubeMusicInnerTubeClient {
         }.onFailure {
             Log.w(YTM_TAG, "YouTube Music $endpoint error: ${it.message}")
         }.getOrNull()
+
+        if (responseJson == null && shouldRetrySession && allowSessionRetry) {
+            invalidateWebSession()
+            ensureSession(forceRefresh = true)
+            return postMusicEndpoint(endpoint, extraBody, allowSessionRetry = false)
+        }
+        return responseJson
     }
 
     // -------------------------------------------------------------------------
@@ -742,17 +830,18 @@ object YouTubeMusicInnerTubeClient {
         val extraClientFields: Map<String, Any> = emptyMap(),
         val isEmbedded: Boolean = false,
         val attachWebVisitorContext: Boolean = false,
-        val attachMobileVisitorId: Boolean = false
+        val attachMobileVisitorId: Boolean = false,
+        val usesSignatureTimestamp: Boolean = false
     )
 
     private val playerClients = listOf(
-        // 1. ANDROID_VR 1.65.10 (Quest 3) — unthrottled non-ciphered M4A & Opus (clean mobile headers)
+        // 1. ANDROID_VR 1.71.26 (Quest 3 Android 12L SDK 32) — primary non-ciphered M4A & Opus client
         PlayerClientSpec(
             label = "YT Music VR",
             clientName = "ANDROID_VR",
-            clientVersion = "1.65.10",
+            clientVersion = "1.71.26",
             headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             attachMobileVisitorId = true,
             extraClientFields = mapOf(
                 "deviceMake" to "Oculus",
@@ -762,7 +851,17 @@ object YouTubeMusicInnerTubeClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 2. IOS 20.10.4 — direct M4A + segmented full-length HLS manifest (resists progressive 403s)
+        // 2. TVHTML5_SIMPLY 1.0 — yt-dlp's top unauthenticated fallback for copyrighted music (cipher + sts!)
+        PlayerClientSpec(
+            label = "YT Music TV Simply",
+            clientName = "TVHTML5_SIMPLY",
+            clientVersion = "1.0",
+            headerClientId = "75",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
+        ),
+        // 3. IOS 20.10.4 — direct M4A + segmented full-length HLS manifest (resists progressive 403s)
         PlayerClientSpec(
             label = "YT Music iOS",
             clientName = "IOS",
@@ -777,13 +876,13 @@ object YouTubeMusicInnerTubeClient {
                 "osVersion" to "18.3.2.22D82"
             )
         ),
-        // 3. ANDROID_VR 1.43.32 — classic Quest build serving unthrottled M4A itag 140
+        // 4. ANDROID_VR 1.65.10 (Quest 3 Android 12L) — proven unthrottled M4A & Opus
         PlayerClientSpec(
-            label = "YT Music VR Classic",
+            label = "YT Music VR 12L",
             clientName = "ANDROID_VR",
-            clientVersion = "1.43.32",
+            clientVersion = "1.65.10",
             headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.43.32 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
             attachMobileVisitorId = true,
             extraClientFields = mapOf(
                 "deviceMake" to "Oculus",
@@ -793,37 +892,7 @@ object YouTubeMusicInnerTubeClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 4. ANDROID_TESTSUITE 1.9 — classic non-ciphered Android test suite client for M4A
-        PlayerClientSpec(
-            label = "YT TestSuite M4A",
-            clientName = "ANDROID_TESTSUITE",
-            clientVersion = "1.9",
-            headerClientId = "30",
-            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 13) gzip",
-            attachMobileVisitorId = true,
-            extraClientFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "13",
-                "androidSdkVersion" to 33
-            )
-        ),
-        // 5. ANDROID_VR 1.60.19 — alternate Quest build when 1.65.10 is rate-limited
-        PlayerClientSpec(
-            label = "YT Music VR Alt",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.60.19",
-            headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            attachMobileVisitorId = true,
-            extraClientFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "osName" to "Android",
-                "osVersion" to "12L",
-                "androidSdkVersion" to 32
-            )
-        ),
-        // 6. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient embedded Smart TV client (bypasses mobile bot checks)
+        // 5. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient embedded Smart TV client (cipher + sts, NO web cookies!)
         PlayerClientSpec(
             label = "YT Music TV Embed",
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -831,23 +900,76 @@ object YouTubeMusicInnerTubeClient {
             headerClientId = "85",
             userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
             isEmbedded = true,
-            attachWebVisitorContext = true
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
         ),
-        // 7. ANDROID_CREATOR 24.30.100 — YouTube Studio Android client (non-ciphered mobile audio)
+        // 6. TVHTML5 7.20250923.16.00 — Living Room Smart TV client (cipher + sts, NO web cookies!)
         PlayerClientSpec(
-            label = "YT Studio Mobile",
-            clientName = "ANDROID_CREATOR",
-            clientVersion = "24.30.100",
-            headerClientId = "14",
-            userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
-            attachMobileVisitorId = true,
+            label = "YT Music TV",
+            clientName = "TVHTML5",
+            clientVersion = "7.20250923.16.00",
+            headerClientId = "7",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
+        ),
+        // 7. VISIONOS 0.1 — lightweight Apple Vision Pro HLS + adaptive M4A client
+        PlayerClientSpec(
+            label = "YT VisionOS",
+            clientName = "VISIONOS",
+            clientVersion = "0.1",
+            headerClientId = "101",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+            attachMobileVisitorId = false,
             extraClientFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
+                "deviceMake" to "Apple",
+                "deviceModel" to "RealityDevice14,1",
+                "osName" to "visionOS",
+                "osVersion" to "1.3.21O771"
             )
         ),
-        // 8. WEB_EMBEDDED_PLAYER — embedded web player fallback with live visitorData
+        // 8. ANDROID_VR 1.61.48 — secondary VR client version fallback
+        PlayerClientSpec(
+            label = "YT Music VR Alt",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.61.48",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
+            extraClientFields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "12L",
+                "androidSdkVersion" to 32
+            )
+        ),
+        // 9. IOS 19.45.4 — secondary iOS client for M4A & HLS audio
+        PlayerClientSpec(
+            label = "YT Music iOS Alt",
+            clientName = "IOS",
+            clientVersion = "19.45.4",
+            headerClientId = "5",
+            userAgent = "com.google.ios.youtube/19.45.4 (iPhone15,3; U; CPU iOS 18_1_1 like Mac OS X;)",
+            attachMobileVisitorId = true,
+            extraClientFields = mapOf(
+                "deviceMake" to "Apple",
+                "deviceModel" to "iPhone15,3",
+                "osName" to "iPhone",
+                "osVersion" to "18.1.1.22B91"
+            )
+        ),
+        // 10. WEB_SAFARI — macOS Safari returning HLS master + decipherable adaptive M4A
+        PlayerClientSpec(
+            label = "YT Safari Audio",
+            clientName = "WEB_SAFARI",
+            clientVersion = "1.20260101.01.00",
+            headerClientId = "67",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
+            attachWebVisitorContext = true,
+            usesSignatureTimestamp = true
+        ),
+        // 11. WEB_EMBEDDED_PLAYER — embedded web player fallback with live sts & cipher deciphering
         PlayerClientSpec(
             label = "YT Web Embed",
             clientName = "WEB_EMBEDDED_PLAYER",
@@ -855,7 +977,8 @@ object YouTubeMusicInnerTubeClient {
             headerClientId = "56",
             userAgent = WEB_REMIX_UA,
             isEmbedded = true,
-            attachWebVisitorContext = true
+            attachWebVisitorContext = true,
+            usesSignatureTimestamp = true
         )
     )
 
@@ -886,7 +1009,8 @@ object YouTubeMusicInnerTubeClient {
         audioFormat: AudioFormatPreference,
         preferHls: Boolean,
         expectedDurationSeconds: Int,
-        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null
+        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null,
+        onUnvalidatedCandidate: ((ResolvedAudioStream) -> Unit)? = null
     ): ResolvedAudioStream? {
         return runCatching {
             val activeVisitorData = when {
@@ -897,6 +1021,7 @@ object YouTubeMusicInnerTubeClient {
             val clientObj = JSONObject().apply {
                 put("clientName", spec.clientName)
                 put("clientVersion", spec.clientVersion)
+                put("userAgent", spec.userAgent)
                 put("hl", "en")
                 put("gl", activeRegionCode())
                 if (!activeVisitorData.isNullOrBlank()) {
@@ -910,12 +1035,26 @@ object YouTubeMusicInnerTubeClient {
                     put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
                 }
             }
+            val sts = if (spec.usesSignatureTimestamp) {
+                LibreTubeLocalExtractor.getSignatureTimestampOrNull(videoId)
+            } else {
+                null
+            }
             val payload = JSONObject().apply {
                 put("videoId", videoId)
                 put("cpn", generateCpn())
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
                 put("context", contextObj)
+                if (sts != null && sts > 0) {
+                    put(
+                        "playbackContext",
+                        JSONObject().put(
+                            "contentPlaybackContext",
+                            JSONObject().put("signatureTimestamp", sts)
+                        )
+                    )
+                }
             }
 
             val endpointUrl = if (spec.attachWebVisitorContext) {
@@ -942,8 +1081,14 @@ object YouTubeMusicInnerTubeClient {
                 reqBuilder.header("X-Goog-Visitor-Id", mobileVisitorData)
             }
 
+            val clientKey = "${spec.clientName}:${spec.clientVersion}"
             NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
+                if (!resp.isSuccessful) {
+                    if (resp.code == 400 || resp.code == 403) {
+                        recordAudioClientFailure(clientKey)
+                    }
+                    return@use null
+                }
                 val body = resp.body?.string().orEmpty()
                 if (body.isBlank()) return@use null
                 val json = JSONObject(body)
@@ -959,12 +1104,15 @@ object YouTubeMusicInnerTubeClient {
                 val status = playability?.optString("status").orEmpty()
                 if (!status.equals("OK", ignoreCase = true)) {
                     Log.d(YTM_TAG, "${spec.label} $status: ${playability?.optString("reason")}")
+                    if (status.equals("LOGIN_REQUIRED", ignoreCase = true)) {
+                        recordAudioClientFailure(clientKey)
+                    }
                     return@use null
                 }
                 // Keep media CDN headers strictly scoped (avoid X-Goog-Visitor-Id on googlevideo.com CDN nodes)
-                val streamHeaders = buildMap {
+                val baseStreamHeaders = buildMap {
                     put("User-Agent", spec.userAgent)
-                    if (spec.isEmbedded) {
+                    if (spec.isEmbedded || spec.clientName.startsWith("TVHTML5") || spec.attachWebVisitorContext) {
                         put("Origin", spec.endpointHost)
                         put("Referer", "${spec.endpointHost}/")
                     }
@@ -975,11 +1123,23 @@ object YouTubeMusicInnerTubeClient {
                     audioQuality = audioQuality,
                     audioFormat = audioFormat,
                     preferHls = preferHls,
-                    streamHeaders = streamHeaders
+                    streamHeaders = baseStreamHeaders,
+                    videoId = videoId
                 )
-                for (cand in candidates) {
-                    if (isStreamDurationTruncated(cand.durationMs, expectedDurationSeconds)) continue
+                for (rawCand in candidates) {
+                    if (isStreamDurationTruncated(rawCand.durationMs, expectedDurationSeconds)) continue
+                    val alignedHeaders = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+                        url = rawCand.url,
+                        preferredHeaders = rawCand.requestHeaders
+                    )
+                    val cand = if (alignedHeaders != rawCand.requestHeaders) {
+                        rawCand.copy(requestHeaders = alignedHeaders)
+                    } else {
+                        rawCand
+                    }
+                    onUnvalidatedCandidate?.invoke(cand)
                     if (streamValidator == null || streamValidator(cand)) {
+                        recordAudioClientSuccess(clientKey)
                         return@use cand
                     }
                 }
@@ -989,9 +1149,9 @@ object YouTubeMusicInnerTubeClient {
     }
 
     /**
-     * Races all InnerTube clients IN PARALLEL (and automatically brings in iOS HLS after a 950ms
+     * Races healthy InnerTube clients IN PARALLEL (and automatically brings in iOS HLS after a 900ms
      * head-start for direct M4A/Opus when [preferHls] is false) and returns IMMEDIATELY as soon as
-     * the first validated full-length stream arrives.
+     * the first validated full-length stream arrives. Cooled-down clients are skipped to save CPU/sockets.
      */
     suspend fun resolveAudioStreamParallel(
         videoId: String,
@@ -1000,32 +1160,60 @@ object YouTubeMusicInnerTubeClient {
         preferHls: Boolean = false,
         expectedDurationSeconds: Int = 0,
         timeoutMs: Long = 7_500L,
-        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null
+        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null,
+        onUnvalidatedCandidate: ((ResolvedAudioStream) -> Unit)? = null
     ): ResolvedAudioStream? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(timeoutMs) {
             coroutineScope {
                 val mobileVdJob = launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
                 val webSessionJob = launch(Dispatchers.IO) { runCatching { ensureSession() } }
-                withTimeoutOrNull(1_100L) {
+                withTimeoutOrNull(900L) {
                     mobileVdJob.join()
                 }
 
-                val orderedClients = if (preferHls) {
-                    playerClients.sortedBy { if (it.clientName == "IOS") 0 else 1 }
-                } else {
+                val healthyClients = playerClients.filterNot { spec ->
+                    isAudioClientCooledDown("${spec.clientName}:${spec.clientVersion}")
+                }.ifEmpty {
+                    resetAudioClientCooldowns()
                     playerClients
                 }
+
+                val stickyKey = preferredInnerTubeClientKey
+                val orderedClients = when {
+                    preferHls -> healthyClients.sortedBy {
+                        val key = "${it.clientName}:${it.clientVersion}"
+                        when {
+                            it.clientName == "IOS" -> 0
+                            stickyKey != null && key == stickyKey -> 1
+                            else -> 2
+                        }
+                    }
+                    !stickyKey.isNullOrBlank() -> healthyClients.sortedBy {
+                        if ("${it.clientName}:${it.clientVersion}" == stickyKey) 0 else 1
+                    }
+                    else -> healthyClients
+                }
+
+                val hasStickyLeader = !preferHls && !stickyKey.isNullOrBlank() &&
+                    orderedClients.firstOrNull()?.let { "${it.clientName}:${it.clientVersion}" == stickyKey } == true
+                val stickyFinishedEmpty = kotlinx.coroutines.CompletableDeferred<Unit>()
 
                 val winnerChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
                 // Add +1 staggered iOS HLS rescue racer when preferHls == false
                 val includeStaggeredHls = !preferHls
                 val remaining = AtomicInteger(orderedClients.size + if (includeStaggeredHls) 1 else 0)
 
-                for (spec in orderedClients) {
+                for ((idx, spec) in orderedClients.withIndex()) {
+                    val isStickyLeader = hasStickyLeader && idx == 0
                     launch(Dispatchers.IO) {
                         try {
+                            if (hasStickyLeader && !isStickyLeader) {
+                                // Give the sticky working InnerTube client a brief 420ms head-start
+                                // (or wake up immediately if it returns null!) to avoid unnecessary sockets.
+                                withTimeoutOrNull(420L) { stickyFinishedEmpty.await() }
+                            }
                             if (spec.attachWebVisitorContext) {
-                                withTimeoutOrNull(900L) { webSessionJob.join() }
+                                withTimeoutOrNull(850L) { webSessionJob.join() }
                             }
                             val resolved = resolveAudioViaSingleClient(
                                 spec = spec,
@@ -1037,12 +1225,16 @@ object YouTubeMusicInnerTubeClient {
                                 audioFormat = audioFormat,
                                 preferHls = preferHls,
                                 expectedDurationSeconds = expectedDurationSeconds,
-                                streamValidator = streamValidator
+                                streamValidator = streamValidator,
+                                onUnvalidatedCandidate = onUnvalidatedCandidate
                             )
                             if (resolved != null) {
                                 winnerChannel.trySend(resolved)
+                            } else if (isStickyLeader) {
+                                stickyFinishedEmpty.complete(Unit)
                             }
                         } finally {
+                            if (isStickyLeader) stickyFinishedEmpty.complete(Unit)
                             if (remaining.decrementAndGet() == 0) {
                                 winnerChannel.close()
                             }
@@ -1067,7 +1259,8 @@ object YouTubeMusicInnerTubeClient {
                                     audioFormat = audioFormat,
                                     preferHls = true,
                                     expectedDurationSeconds = expectedDurationSeconds,
-                                    streamValidator = streamValidator
+                                    streamValidator = streamValidator,
+                                    onUnvalidatedCandidate = onUnvalidatedCandidate
                                 )
                                 if (hlsResolved != null) {
                                     winnerChannel.trySend(hlsResolved)
@@ -1102,12 +1295,14 @@ object YouTubeMusicInnerTubeClient {
         val mobileVd = cachedMobileVisitorData
         val keySuffix = cachedApiKey?.takeIf { it.isNotBlank() }?.let { "&key=$it" } ?: ""
 
-        // When preferHls is requested (or on recovery), prioritize iOS client first because its segmented
-        // HLS manifest completely avoids progressive ~1:31 stream cutoffs!
-        val orderedClients = if (preferHls) {
-            playerClients.sortedBy { if (it.clientName == "IOS") 0 else 1 }
-        } else {
-            playerClients
+        // When preferHls is requested (or on recovery), prioritize iOS client first; otherwise sticky working client first!
+        val stickyKey = preferredInnerTubeClientKey
+        val orderedClients = when {
+            preferHls -> playerClients.sortedBy { if (it.clientName == "IOS") 0 else 1 }
+            !stickyKey.isNullOrBlank() -> playerClients.sortedBy {
+                if ("${it.clientName}:${it.clientVersion}" == stickyKey) 0 else 1
+            }
+            else -> playerClients
         }
 
         for (spec in orderedClients) {
@@ -1146,7 +1341,8 @@ object YouTubeMusicInnerTubeClient {
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
         preferHls: Boolean,
-        streamHeaders: Map<String, String>
+        streamHeaders: Map<String, String>,
+        videoId: String = ""
     ): List<ResolvedAudioStream> {
         val streamingData = json.optJSONObject("streamingData") ?: return emptyList()
         val videoDurationMs = (json.optJSONObject("videoDetails")
@@ -1170,9 +1366,9 @@ object YouTubeMusicInnerTubeClient {
         if (adaptive != null) {
             for (i in 0 until adaptive.length()) {
                 val fmt = adaptive.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
                 val mime = fmt.optString("mimeType").lowercase()
                 if (!mime.startsWith("audio/")) continue
+                val url = LibreTubeLocalExtractor.resolveFormatStreamUrl(videoId, fmt) ?: continue
                 val bitrateBps = fmt.optInt("averageBitrate", fmt.optInt("bitrate", 0))
                 val kbps = (bitrateBps / 1000).coerceAtLeast(1)
                 val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
@@ -1237,7 +1433,7 @@ object YouTubeMusicInnerTubeClient {
             val muxed = mutableListOf<Triple<Int, String, Long>>()
             for (i in 0 until formats.length()) {
                 val fmt = formats.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val url = LibreTubeLocalExtractor.resolveFormatStreamUrl(videoId, fmt) ?: continue
                 val height = fmt.optInt("height", 360)
                 val approxDur = fmt.optString("approxDurationMs").toLongOrNull() ?: videoDurationMs
                 muxed.add(Triple(height, url, approxDur))

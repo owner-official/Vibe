@@ -89,6 +89,15 @@ object AppCacheManager {
         streamUrlCache.remove(key)
     }
 
+    fun evictResolvedStreamsForTrack(trackId: String) {
+        val cleanId = trackId.trim()
+        if (cleanId.isEmpty()) return
+        val prefix = "v2|$cleanId|"
+        streamUrlCache.keys.filter { it.startsWith(prefix) || it == cleanId }.forEach {
+            streamUrlCache.remove(it)
+        }
+    }
+
     fun clearMemoryCaches() {
         trendingCache.clear()
         undergroundCache.clear()

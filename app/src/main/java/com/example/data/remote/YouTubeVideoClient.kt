@@ -88,6 +88,7 @@ object YouTubeVideoClient {
         val isEmbedded: Boolean = false,
         val attachWebVisitorContext: Boolean = false,
         val attachMobileVisitorId: Boolean = false,
+        val usesSignatureTimestamp: Boolean = false,
         val extraFields: Map<String, Any> = emptyMap()
     )
 
@@ -107,7 +108,33 @@ object YouTubeVideoClient {
                 "osVersion" to "18.3.2.22D82"
             )
         ),
-        // 2. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client
+        // 2. ANDROID_VR 1.71.26 — Quest 3 Android 12L SDK 32 client (unthrottled adaptive video + M4A audio)
+        VideoPlayerClientSpec(
+            label = "YouTube VR",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.71.26",
+            headerClientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            attachMobileVisitorId = true,
+            extraFields = mapOf(
+                "deviceMake" to "Oculus",
+                "deviceModel" to "Quest 3",
+                "osName" to "Android",
+                "osVersion" to "12L",
+                "androidSdkVersion" to 32
+            )
+        ),
+        // 3. TVHTML5_SIMPLY 1.0 — yt-dlp's top unauthenticated fallback for copyrighted music & videos (cipher + sts!)
+        VideoPlayerClientSpec(
+            label = "YouTube TV Simply",
+            clientName = "TVHTML5_SIMPLY",
+            clientVersion = "1.0",
+            headerClientId = "75",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
+        ),
+        // 4. TVHTML5_SIMPLY_EMBEDDED_PLAYER 2.0 — resilient Smart TV embedded client (cipher + sts, NO web cookies!)
         VideoPlayerClientSpec(
             label = "YouTube TV Embed",
             clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
@@ -115,18 +142,20 @@ object YouTubeVideoClient {
             headerClientId = "85",
             userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
             isEmbedded = true,
-            attachWebVisitorContext = true
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
         ),
-        // 3. TVHTML5 7.20250923.16.00 — resilient Living Room / Smart TV client
+        // 5. TVHTML5 7.20250923.16.00 — resilient Living Room / Smart TV client (cipher + sts, NO web cookies!)
         VideoPlayerClientSpec(
             label = "YouTube TV",
             clientName = "TVHTML5",
             clientVersion = "7.20250923.16.00",
             headerClientId = "7",
             userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
-            attachWebVisitorContext = true
+            attachWebVisitorContext = false,
+            usesSignatureTimestamp = true
         ),
-        // 4. ANDROID_VR 1.65.10 — Quest 3 Android 12L build
+        // 6. ANDROID_VR 1.65.10 — Quest 3 Android 12L build
         VideoPlayerClientSpec(
             label = "YouTube VR Alt",
             clientName = "ANDROID_VR",
@@ -142,44 +171,31 @@ object YouTubeVideoClient {
                 "androidSdkVersion" to 32
             )
         ),
-        // 5. WEB_SAFARI — macOS Safari returning HLS master + adaptive formats
+        // 7. VISIONOS 0.1 — lightweight Apple Vision Pro HLS + adaptive client
+        VideoPlayerClientSpec(
+            label = "YouTube VisionOS",
+            clientName = "VISIONOS",
+            clientVersion = "0.1",
+            headerClientId = "101",
+            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+            extraFields = mapOf(
+                "deviceMake" to "Apple",
+                "deviceModel" to "RealityDevice14,1",
+                "osName" to "visionOS",
+                "osVersion" to "1.3.21O771"
+            )
+        ),
+        // 8. WEB_SAFARI — macOS Safari returning HLS master + decipherable adaptive formats
         VideoPlayerClientSpec(
             label = "YouTube Safari",
             clientName = "WEB_SAFARI",
             clientVersion = "1.20260101.01.00",
             headerClientId = "67",
             userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15",
-            attachWebVisitorContext = true
+            attachWebVisitorContext = true,
+            usesSignatureTimestamp = true
         ),
-        // 6. ANDROID_TESTSUITE 1.9 — clean Android fallback client
-        VideoPlayerClientSpec(
-            label = "YouTube TestSuite",
-            clientName = "ANDROID_TESTSUITE",
-            clientVersion = "1.9",
-            headerClientId = "30",
-            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "11",
-                "androidSdkVersion" to 30
-            )
-        ),
-        // 7. ANDROID_CREATOR 24.30.100 — Creator client fallback
-        VideoPlayerClientSpec(
-            label = "YouTube Creator",
-            clientName = "ANDROID_CREATOR",
-            clientVersion = "24.30.100",
-            headerClientId = "14",
-            userAgent = "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
-            )
-        ),
-        // 8. IOS 19.45.4 — secondary iOS client
+        // 9. IOS 19.45.4 — secondary iOS client
         VideoPlayerClientSpec(
             label = "YouTube iOS Alt",
             clientName = "IOS",
@@ -194,59 +210,69 @@ object YouTubeVideoClient {
                 "osVersion" to "18.1.1.22B91"
             )
         ),
-        // 9. MWEB — mobile web fallback with live visitor context
+        // 10. MWEB — mobile web fallback with live visitor context + cipher deciphering
         VideoPlayerClientSpec(
             label = "YouTube MWeb",
             clientName = "MWEB",
             clientVersion = "2.20260101.01.00",
             headerClientId = "2",
             userAgent = BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT,
-            attachWebVisitorContext = true
-        ),
-        // 10. ANDROID_VR 1.71.26 — fallback adaptive client (ranked behind decrypted NewPipe / TVHTML5 / HLS)
-        VideoPlayerClientSpec(
-            label = "YouTube VR",
-            clientName = "ANDROID_VR",
-            clientVersion = "1.71.26",
-            headerClientId = "28",
-            userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip",
-            attachMobileVisitorId = true,
-            extraFields = mapOf(
-                "deviceMake" to "Oculus",
-                "deviceModel" to "Quest 3",
-                "osName" to "Android",
-                "osVersion" to "14",
-                "androidSdkVersion" to 34
-            )
+            attachWebVisitorContext = true,
+            usesSignatureTimestamp = true
         )
     )
 
+    private val webSessionLock = Any()
+
+    private data class CachedVideoSearchEntry(
+        val items: List<YouTubeVideoItem>,
+        val cachedAtMs: Long
+    )
+
+    private val videoSearchCache = java.util.concurrent.ConcurrentHashMap<String, CachedVideoSearchEntry>()
+    private const val VIDEO_SEARCH_CACHE_TTL_MS = 3 * 60 * 1000L
+    private const val MAX_VIDEO_SEARCH_CACHE_ENTRIES = 28
+
     // -------------------------------------------------------------------------
-    // Dynamic YouTube Web Session Bootstrap (visitorData + key + clientVersion)
+    // Dynamic YouTube Web Session Bootstrap (Single-Flight visitorData + key)
     // -------------------------------------------------------------------------
-    private fun ensureYouTubeWebSession() {
+    private fun invalidateYouTubeWebSession() {
+        synchronized(webSessionLock) {
+            cachedVisitorData = null
+            cachedApiKey = null
+            sessionFetchedAtMs = 0L
+        }
+    }
+
+    private fun ensureYouTubeWebSession(forceRefresh: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!cachedVisitorData.isNullOrBlank() && !cachedApiKey.isNullOrBlank() && now - sessionFetchedAtMs < SESSION_TTL_MS) {
+        if (!forceRefresh && !cachedVisitorData.isNullOrBlank() && !cachedApiKey.isNullOrBlank() && now - sessionFetchedAtMs < SESSION_TTL_MS) {
             return
         }
-        runCatching {
-            val req = Request.Builder()
-                .url("https://www.youtube.com/?hl=en&gl=${YouTubeMusicInnerTubeClient.activeRegionCode()}")
-                .get()
-                .header("User-Agent", WEB_UA)
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Cookie", "SOCS=CAI; CONSENT=YES+cb")
-                .build()
-            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val html = resp.body?.string().orEmpty()
-                    visitorDataRegex.find(html)?.groupValues?.getOrNull(1)
-                        ?.takeIf { it.isNotBlank() }?.let { cachedVisitorData = it }
-                    apiKeyRegex.find(html)?.groupValues?.getOrNull(1)
-                        ?.takeIf { it.isNotBlank() }?.let { cachedApiKey = it }
-                    clientVersionRegex.find(html)?.groupValues?.getOrNull(1)
-                        ?.takeIf { it.startsWith("2.") }?.let { cachedWebVersion = it }
-                    sessionFetchedAtMs = now
+        synchronized(webSessionLock) {
+            val recheckNow = System.currentTimeMillis()
+            if (!forceRefresh && !cachedVisitorData.isNullOrBlank() && !cachedApiKey.isNullOrBlank() && recheckNow - sessionFetchedAtMs < SESSION_TTL_MS) {
+                return
+            }
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/?hl=en&gl=${YouTubeMusicInnerTubeClient.activeRegionCode()}")
+                    .get()
+                    .header("User-Agent", WEB_UA)
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Cookie", "SOCS=CAI; CONSENT=YES+cb")
+                    .build()
+                NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        visitorDataRegex.find(html)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotBlank() }?.let { cachedVisitorData = it }
+                        apiKeyRegex.find(html)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotBlank() }?.let { cachedApiKey = it }
+                        clientVersionRegex.find(html)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.startsWith("2.") }?.let { cachedWebVersion = it }
+                        sessionFetchedAtMs = System.currentTimeMillis()
+                    }
                 }
             }
         }
@@ -291,16 +317,35 @@ object YouTubeVideoClient {
         val clean = query.trim()
         if (clean.isBlank()) return@withContext emptyList()
 
+        val cacheKey = "${YouTubeMusicInnerTubeClient.activeRegionCode()}|${clean.lowercase()}"
+        val now = System.currentTimeMillis()
+        videoSearchCache[cacheKey]?.let { entry ->
+            if (now - entry.cachedAtMs < VIDEO_SEARCH_CACHE_TTL_MS && entry.items.isNotEmpty()) {
+                return@withContext entry.items
+            }
+        }
+
+        fun cacheAndReturn(items: List<YouTubeVideoItem>): List<YouTubeVideoItem> {
+            if (items.isNotEmpty()) {
+                if (videoSearchCache.size >= MAX_VIDEO_SEARCH_CACHE_ENTRIES) {
+                    val oldestKey = videoSearchCache.entries.minByOrNull { it.value.cachedAtMs }?.key
+                    if (oldestKey != null) videoSearchCache.remove(oldestKey)
+                }
+                videoSearchCache[cacheKey] = CachedVideoSearchEntry(items, System.currentTimeMillis())
+            }
+            return items
+        }
+
         // 1. Primary: Official YouTube WEB InnerTube Search (NO music/song filter!)
         val webApiResults = runCatching { searchViaYouTubeWebInnerTube(clean) }.getOrDefault(emptyList())
         if (webApiResults.isNotEmpty()) {
-            return@withContext webApiResults
+            return@withContext cacheAndReturn(webApiResults)
         }
 
         // 2. Fallback: Direct YouTube Web Results HTML (`ytInitialData`) — mirrors YouTube browser results 1:1
         val webHtmlResults = runCatching { searchViaYouTubeResultsHtml(clean) }.getOrDefault(emptyList())
         if (webHtmlResults.isNotEmpty()) {
-            return@withContext webHtmlResults
+            return@withContext cacheAndReturn(webHtmlResults)
         }
 
         // 3. Fallback: LibreTube NewPipeExtractor general YouTube video search
@@ -308,7 +353,7 @@ object YouTubeVideoClient {
             .getOrDefault(emptyList())
             .ifEmpty { runCatching { searchViaNewPipeGeneral(clean) }.getOrDefault(emptyList()) }
         if (newPipeResults.isNotEmpty()) {
-            return@withContext newPipeResults
+            return@withContext cacheAndReturn(newPipeResults)
         }
 
         // 4. Fallback: Piped general search (try user's host + public healthy fallbacks)
@@ -324,7 +369,7 @@ object YouTubeVideoClient {
                 else parsePipedSearchItems(pipedApi.search("$host/search", clean, "videos").items.orEmpty())
             }.getOrDefault(emptyList())
             if (pipedResults.isNotEmpty()) {
-                return@withContext pipedResults
+                return@withContext cacheAndReturn(pipedResults)
             }
         }
 
@@ -353,7 +398,7 @@ object YouTubeVideoClient {
         }.distinctBy { it.videoId }.take(25)
     }
 
-    private fun searchViaYouTubeWebInnerTube(query: String): List<YouTubeVideoItem> {
+    private fun searchViaYouTubeWebInnerTube(query: String, allowSessionRetry: Boolean = true): List<YouTubeVideoItem> {
         ensureYouTubeWebSession()
         val region = YouTubeMusicInnerTubeClient.activeRegionCode()
         val vd = cachedVisitorData
@@ -386,15 +431,26 @@ object YouTubeVideoClient {
             reqBuilder.header("X-Goog-Visitor-Id", vd)
         }
 
-        NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+        var shouldRetrySession = false
+        val parsed = NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (!resp.isSuccessful) {
                 Log.w(YTV_TAG, "WEB search HTTP ${resp.code}")
-                return emptyList()
+                if (allowSessionRetry && (resp.code == 400 || resp.code == 403)) {
+                    shouldRetrySession = true
+                }
+                return@use emptyList()
             }
             val body = resp.body?.string().orEmpty()
-            if (body.isBlank()) return emptyList()
-            return parseYouTubeSearchJson(body)
+            if (body.isBlank()) return@use emptyList()
+            parseYouTubeSearchJson(body)
         }
+
+        if (parsed.isEmpty() && shouldRetrySession && allowSessionRetry) {
+            invalidateYouTubeWebSession()
+            ensureYouTubeWebSession(forceRefresh = true)
+            return searchViaYouTubeWebInnerTube(query, allowSessionRetry = false)
+        }
+        return parsed
     }
 
     private fun searchViaYouTubeResultsHtml(query: String): List<YouTubeVideoItem> {
@@ -655,16 +711,32 @@ object YouTubeVideoClient {
     private val failedClientsByVideo =
         java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, Long>>()
 
-    fun inferClientTag(resolvedVia: String?, streamUrl: String? = null): String {
-        val urlTag = streamUrl.orEmpty().let { u ->
-            Regex("""[?&]c=([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
-                .find(u)?.groupValues?.getOrNull(1)?.uppercase()
+    @Volatile
+    private var preferredVideoClientTag: String? = null
+
+    fun getPreferredVideoClientTag(): String? = preferredVideoClientTag
+
+    fun markClientSucceeded(resolvedVia: String?, streamUrl: String? = null) {
+        val tag = inferClientTag(resolvedVia, streamUrl)
+        if (tag.isNotBlank()) {
+            preferredVideoClientTag = tag
+            Log.i(YTV_TAG, "Promoted sticky video client '$tag'")
         }
-        if (!urlTag.isNullOrBlank()) return urlTag
+    }
+
+    internal fun resetPreferredVideoClient() {
+        preferredVideoClientTag = null
+    }
+
+    fun inferClientTag(resolvedVia: String?, streamUrl: String? = null): String {
+        val urlTag = LibreTubeLocalExtractor.extractClientTagFromUrl(streamUrl.orEmpty())
+        if (urlTag.isNotBlank()) return urlTag
         val via = resolvedVia.orEmpty().uppercase()
         return when {
             via.contains("YOUTUBE VR") -> "ANDROID_VR"
             via.contains("YOUTUBE IOS") -> "IOS"
+            via.contains("VISIONOS") -> "VISIONOS"
+            via.contains("TV SIMPLY") -> "TVHTML5_SIMPLY"
             via.contains("YOUTUBE TV EMBED") -> "TVHTML5_SIMPLY_EMBEDDED_PLAYER"
             via.contains("YOUTUBE TV") -> "TVHTML5"
             via.contains("SAFARI") -> "WEB_SAFARI"
@@ -683,6 +755,9 @@ object YouTubeVideoClient {
         if (cleanId.length != 11) return
         val tag = inferClientTag(resolvedVia, streamUrl)
         if (tag.isBlank()) return
+        if (preferredVideoClientTag == tag) {
+            preferredVideoClientTag = null
+        }
         val map = failedClientsByVideo.getOrPut(cleanId) {
             java.util.concurrent.ConcurrentHashMap()
         }
@@ -715,6 +790,7 @@ object YouTubeVideoClient {
         if (videoId.length != 11) return@withContext null
 
         val failedClients = getActiveFailedClients(videoId)
+        val stickyTag = preferredVideoClientTag?.takeUnless { it in failedClients }
 
         // Warm web & mobile visitor sessions concurrently (non-blocking if already warm)
         val sessionDeferred = async {
@@ -725,13 +801,19 @@ object YouTubeVideoClient {
         }
 
         // 1. PURE NATIVE PARALLEL RACE across LibreTube Full-Local (NewPipe DASH MPD)
-        //    and healthy InnerTube clients (excluding clients that already stalled/errored for this video).
-        val activePlayerClients = playerClients.filter { spec ->
+        //    and healthy InnerTube clients (sticky preferred client runs first!).
+        val filteredClients = playerClients.filter { spec ->
             spec.clientName !in failedClients
         }.ifEmpty { playerClients }
+        val activePlayerClients = if (!stickyTag.isNullOrBlank()) {
+            filteredClients.sortedBy { if (it.clientName == stickyTag) 0 else 1 }
+        } else {
+            filteredClients
+        }
         val runNewPipe = "NEWPIPE" !in failedClients || failedClients.size >= playerClients.size
+        val unprobedFallbacks = java.util.concurrent.CopyOnWriteArrayList<ResolvedVideoStream>()
 
-        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(8_000L) {
+        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(11_500L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
                 val totalRacers = activePlayerClients.size + (if (runNewPipe) 1 else 0) + (if (failedClients.isNotEmpty()) 1 else 0)
@@ -743,6 +825,7 @@ object YouTubeVideoClient {
                         try {
                             val libreTube = LibreTubeLocalExtractor.extractLibreTubeVideoStream(videoId, videoQuality)
                             if (libreTube != null) {
+                                unprobedFallbacks.add(libreTube)
                                 selectVerifiedPlayableStream(libreTube, videoQuality)?.let {
                                     winnerChannel.trySend(it)
                                 }
@@ -753,12 +836,12 @@ object YouTubeVideoClient {
                     }
                 }
 
-                // When recovering from a failed YouTube CDN client (e.g. ANDROID_VR 1-min cutoff),
-                // ALSO race Invidious local=true muxed proxy immediately alongside alternate InnerTube clients!
+                // When recovering from a failed YouTube CDN client, also race Invidious/Piped immediately
                 if (failedClients.isNotEmpty() && "INVIDIOUS" !in failedClients) {
                     launch(Dispatchers.IO) {
                         try {
                             runCatching { resolveViaInvidiousVideo(videoId, videoQuality) }.getOrNull()?.let {
+                                unprobedFallbacks.add(it)
                                 selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
                             }
                         } finally {
@@ -772,15 +855,17 @@ object YouTubeVideoClient {
                                 .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
                                 .take(3)
                             for (host in candidateHosts) {
-                                val hit = runCatching {
+                                val raw = runCatching {
                                     val resp = pipedApi.getStreams("$host/streams/$videoId")
-                                    buildPipedResolvedStream(videoId, resp, videoQuality)?.let {
-                                        selectVerifiedPlayableStream(it, videoQuality)
-                                    }
+                                    buildPipedResolvedStream(videoId, resp, videoQuality)
                                 }.getOrNull()
-                                if (hit != null) {
-                                    winnerChannel.trySend(hit)
-                                    break
+                                if (raw != null) {
+                                    unprobedFallbacks.add(raw)
+                                    val hit = selectVerifiedPlayableStream(raw, videoQuality)
+                                    if (hit != null) {
+                                        winnerChannel.trySend(hit)
+                                        break
+                                    }
                                 }
                             }
                         } finally {
@@ -789,17 +874,17 @@ object YouTubeVideoClient {
                     }
                 }
 
-                // Racers B..I: InnerTube video clients in parallel
+                // Racers B..K: InnerTube video clients in parallel
                 for (spec in activePlayerClients) {
                     launch(Dispatchers.IO) {
                         try {
                             val vd = when {
                                 spec.attachWebVisitorContext -> {
-                                    withTimeoutOrNull(1_200L) { sessionDeferred.await() }
+                                    withTimeoutOrNull(1_400L) { sessionDeferred.await() }
                                     cachedVisitorData
                                 }
                                 spec.attachMobileVisitorId -> {
-                                    withTimeoutOrNull(800L) { mobileVisitorDeferred.await() }
+                                    withTimeoutOrNull(900L) { mobileVisitorDeferred.await() }
                                 }
                                 else -> null
                             }
@@ -816,6 +901,7 @@ object YouTubeVideoClient {
                                 videoQuality = videoQuality
                             )
                             if (candidate != null) {
+                                unprobedFallbacks.add(candidate)
                                 selectVerifiedPlayableStream(candidate, videoQuality)?.let {
                                     winnerChannel.trySend(it)
                                 }
@@ -831,10 +917,14 @@ object YouTubeVideoClient {
                     val candidates = mutableListOf(first)
                     val firstOpt = first.options.getOrNull(first.defaultOptionIndex)
                     val firstTag = inferClientTag(first.resolvedVia, firstOpt?.videoUrl)
-                    // If an un-HLS ANDROID_VR or IOS DASH client arrived first (~150ms), allow up to 1.8s
-                    // for NewPipe (full JS &n= anti-throttle decryption), TVHTML5, or IOS HLS to finish!
-                    val isFastFragileFirst = (firstTag == "ANDROID_VR" || (firstTag == "IOS" && firstOpt?.isHls != true))
-                    val collectWindowMs = if (isFastFragileFirst) 1_800L else 650L
+                    val isStickyWinner = !stickyTag.isNullOrBlank() && firstTag == stickyTag
+                    val isFastFragileFirst = !isStickyWinner &&
+                        (firstTag == "ANDROID_VR" || (firstTag == "IOS" && firstOpt?.isHls != true))
+                    val collectWindowMs = when {
+                        isStickyWinner -> 220L
+                        isFastFragileFirst -> 1_100L
+                        else -> 450L
+                    }
                     val collectDeadline = System.currentTimeMillis() + collectWindowMs
                     while (true) {
                         val rem = collectDeadline - System.currentTimeMillis()
@@ -843,11 +933,14 @@ object YouTubeVideoClient {
                         candidates.add(extra)
                         val extraOpt = extra.options.getOrNull(extra.defaultOptionIndex)
                         val extraTag = inferClientTag(extra.resolvedVia, extraOpt?.videoUrl)
-                        if (extraTag == "NEWPIPE" || extraTag == "TVHTML5" || (extraTag == "IOS" && extraOpt?.isHls == true)) {
-                            // Give just a tiny grace window for a peer and finish promptly once resilient stream arrives
-                            val shortCap = System.currentTimeMillis() + 180L
+                        if (extraTag == stickyTag ||
+                            extraTag == "NEWPIPE" ||
+                            extraTag == "TVHTML5" ||
+                            (extraTag == "IOS" && extraOpt?.isHls == true)
+                        ) {
+                            val shortCap = System.currentTimeMillis() + 140L
                             if (shortCap < collectDeadline) {
-                                val peer = withTimeoutOrNull(180L) { winnerChannel.receiveCatching().getOrNull() }
+                                val peer = withTimeoutOrNull(140L) { winnerChannel.receiveCatching().getOrNull() }
                                 if (peer != null) candidates.add(peer)
                             }
                             break
@@ -871,8 +964,8 @@ object YouTubeVideoClient {
             return@withContext parallelNativeWinner
         }
 
-        // 2. PURE NATIVE PROXY RACE against healthy Invidious / Piped hosts (4.5s cap; zero YouTube iframe/ads!)
-        val proxyWinner: ResolvedVideoStream? = withTimeoutOrNull(4_500L) {
+        // 2. PURE NATIVE PROXY RACE against healthy Invidious / Piped hosts (6.0s cap; zero YouTube iframe/ads!)
+        val proxyWinner: ResolvedVideoStream? = withTimeoutOrNull(6_000L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
                 val remaining = AtomicInteger(2)
@@ -880,6 +973,7 @@ object YouTubeVideoClient {
                 launch(Dispatchers.IO) {
                     try {
                         runCatching { resolveViaInvidiousVideo(videoId, videoQuality) }.getOrNull()?.let {
+                            unprobedFallbacks.add(it)
                             selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
                         }
                     } finally {
@@ -892,15 +986,17 @@ object YouTubeVideoClient {
                             .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
                             .take(4)
                         for (host in candidateHosts) {
-                            val hit = runCatching {
+                            val raw = runCatching {
                                 val resp = pipedApi.getStreams("$host/streams/$videoId")
-                                buildPipedResolvedStream(videoId, resp, videoQuality)?.let {
-                                    selectVerifiedPlayableStream(it, videoQuality)
-                                }
+                                buildPipedResolvedStream(videoId, resp, videoQuality)
                             }.getOrNull()
-                            if (hit != null) {
-                                winnerChannel.trySend(hit)
-                                break
+                            if (raw != null) {
+                                unprobedFallbacks.add(raw)
+                                val hit = selectVerifiedPlayableStream(raw, videoQuality)
+                                if (hit != null) {
+                                    winnerChannel.trySend(hit)
+                                    break
+                                }
                             }
                         }
                     } finally {
@@ -933,11 +1029,21 @@ object YouTubeVideoClient {
             return@withContext proxyWinner
         }
 
+        // 3. Soft fallback: if strict network probes timed out on a slow/firewalled carrier network
+        //    but native extractors DID return playable stream URLs, hand the highest-scored candidate
+        //    to ExoPlayer directly (ExoPlayer's own recovery loop handles option fallback seamlessly).
+        val bestUnprobed = unprobedFallbacks.maxByOrNull { scoreCandidateStream(it, videoQuality) }
+        if (bestUnprobed != null) {
+            BotBypassAudioResolver.cacheVerifiedVideoStreamAudio(bestUnprobed)
+            Log.w(YTV_TAG, "Using best extracted video stream after probe timeout for $videoId via ${bestUnprobed.resolvedVia}")
+            return@withContext bestUnprobed
+        }
+
         Log.w(YTV_TAG, "All pure native extractors returned null for $videoId (never activating iframe/ads)")
         null
     }
 
-    private fun scoreCandidateStream(
+    internal fun scoreCandidateStream(
         stream: ResolvedVideoStream,
         preference: VideoQualityPreference
     ): Int {
@@ -950,17 +1056,19 @@ object YouTubeVideoClient {
         if (stream.options.any { it.isDash }) score += 1_500
         if (stream.options.any { it.isHls }) score += 1_200
 
-        // Resilient client affinity: NewPipe (decrypted JS &n= anti-throttle), TVHTML5, WEB_SAFARI,
-        // and segmented iOS HLS playlists do NOT hit GVS's unauthenticated 60-second cutoff.
+        // Resilient client affinity + sticky preferred video client boost
         val tag = inferClientTag(stream.resolvedVia, activeOpt.videoUrl)
+        if (!preferredVideoClientTag.isNullOrBlank() && tag == preferredVideoClientTag) {
+            score += 3_200
+        }
         score += when (tag) {
             "NEWPIPE" -> 2_600
             "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> 2_300
-            "IOS" -> if (activeOpt.isHls) 2_400 else 200
+            "IOS" -> if (activeOpt.isHls) 2_400 else 600
             "WEB_SAFARI" -> 1_800
             "INVIDIOUS", "PIPED" -> 1_800
-            "ANDROID_TESTSUITE", "ANDROID_CREATOR" -> 900
-            "ANDROID_VR" -> 200
+            "ANDROID_TESTSUITE", "ANDROID_CREATOR" -> 1_100
+            "ANDROID_VR" -> 900
             else -> 500
         }
 
@@ -991,13 +1099,17 @@ object YouTubeVideoClient {
         ) ?: return null
         if (resolved.isEmbeddedFallback) return null
         val audioUrl = resolved.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        val alignedHeaders = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+            url = audioUrl,
+            preferredHeaders = resolved.requestHeaders
+        ).ifEmpty {
+            LibreTubeLocalExtractor.inferClientHeadersForUrl(audioUrl)
+        }
         val audioStream = com.example.model.ResolvedAudioStream(
             url = audioUrl,
             resolvedVia = resolved.resolvedVia.ifBlank { "Video Audio" },
             audioCodecLabel = resolved.audioCodecLabel.ifBlank { "M4A" },
-            requestHeaders = resolved.requestHeaders.ifEmpty {
-                LibreTubeLocalExtractor.inferClientHeadersForUrl(audioUrl)
-            },
+            requestHeaders = alignedHeaders,
             durationMs = resolved.durationMs
         )
         BotBypassAudioResolver.cacheVerifiedVideoAudio(videoId, audioStream)
@@ -1245,21 +1357,21 @@ object YouTubeVideoClient {
         val treatAsHls = isHls || com.example.player.YouTubeChunkedDataSource.isPassthroughUrl(url)
         val isGoogleVideo = !treatAsHls && url.contains("googlevideo.com", ignoreCase = true) &&
             url.contains("videoplayback", ignoreCase = true)
-        val clen = if (isGoogleVideo) {
-            com.example.player.YouTubeChunkedDataSource.parseClenFromUri(android.net.Uri.parse(url))
-        } else -1L
-        val midRange = if (isGoogleVideo && com.example.player.YouTubeChunkedDataSource.isVideoStreamUrl(url)) {
-            buildMidStreamProbeRange(clen)
-        } else null
 
-        val effectiveHeaders = if (headers.isNotEmpty()) {
-            headers
-        } else {
+        val effectiveHeaders = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+            url = url,
+            preferredHeaders = headers
+        ).ifEmpty {
             LibreTubeLocalExtractor.inferClientHeadersForUrl(url)
         }
-        fun applyProbeHeaders(rb: Request.Builder) {
+        fun applyProbeHeaders(rb: Request.Builder, targetUrl: String = url) {
+            val resolvedForTarget = if (targetUrl == url) {
+                effectiveHeaders
+            } else {
+                LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(targetUrl, effectiveHeaders)
+            }
             var hasUa = false
-            effectiveHeaders.forEach { (k, v) ->
+            resolvedForTarget.forEach { (k, v) ->
                 if (v.isNotBlank()) {
                     rb.header(k, v)
                     if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
@@ -1270,9 +1382,8 @@ object YouTubeVideoClient {
             }
         }
 
-        fun probeRangeSlice(start: Long, end: Long, useQueryRange: Boolean, enforceThroughput: Boolean): Boolean {
+        fun probeRangeSlice(start: Long, end: Long, useQueryRange: Boolean): Boolean {
             return runCatching {
-                val startedNs = System.nanoTime()
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
                     com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, start, end)
                 } else {
@@ -1289,31 +1400,16 @@ object YouTubeVideoClient {
                     if (ct.contains("text/html") || ct.contains("application/json")) {
                         return@use false
                     }
-                    if (start > 0L && !(isGoogleVideo && useQueryRange)) {
-                        val contentRange = resp.header("Content-Range").orEmpty()
-                        if (contentRange.isBlank()) return@use false
-                    }
-                    if (enforceThroughput) {
-                        val payload = runCatching { resp.body?.bytes() }.getOrNull() ?: return@use false
-                        val expectedMin = minOf(8_192, (end - start + 1L).toInt()).coerceAtLeast(1)
-                        val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
-                        if (payload.size < expectedMin || elapsedMs > 2_500L) {
-                            Log.w(YTV_TAG, "Rejected slow/incomplete mid-video probe (${payload.size}B in ${elapsedMs}ms)")
-                            return@use false
-                        }
+                    if (resp.code in 200..299) {
+                        val firstBytes = runCatching {
+                            resp.body?.byteStream()?.use { stream ->
+                                val buf = ByteArray(1024)
+                                stream.read(buf)
+                            } ?: 0
+                        }.getOrDefault(0)
+                        if (firstBytes <= 0) return@use false
                     }
                     true
-                }
-            }.getOrDefault(false)
-        }
-
-        fun probeSegmentUrl(segUrl: String): Boolean {
-            return runCatching {
-                val rb = Request.Builder().url(segUrl).also { applyProbeHeaders(it) }
-                NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
-                    if (resp.code !in 200..299) return@use false
-                    val bytesRead = runCatching { resp.body?.byteStream()?.use { it.read(ByteArray(4096)) } ?: 0 }.getOrDefault(0)
-                    bytesRead > 0
                 }
             }.getOrDefault(false)
         }
@@ -1330,50 +1426,29 @@ object YouTubeVideoClient {
                             return@use false
                         }
                         val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
-                        val variantUrls = buildList {
-                            masterTxt.lineSequence().forEach { rawLine ->
-                                val line = rawLine.trim()
-                                if (line.startsWith("http")) {
-                                    add(line)
-                                } else if (line.contains("URI=\"http", ignoreCase = true)) {
-                                    uriAttrRegex.find(line)?.groupValues?.getOrNull(1)?.let { add(it) }
-                                }
+                        val firstVariant = masterTxt.lineSequence().firstNotNullOfOrNull { rawLine ->
+                            val line = rawLine.trim()
+                            when {
+                                line.startsWith("http") -> line
+                                line.contains("URI=\"http", ignoreCase = true) ->
+                                    uriAttrRegex.find(line)?.groupValues?.getOrNull(1)
+                                else -> null
                             }
-                        }.distinct().take(3)
-                        if (variantUrls.isEmpty()) return@use true
+                        } ?: return@use true
 
-                        variantUrls.any { variant ->
-                            runCatching {
-                                val vReq = Request.Builder().url(variant).also { applyProbeHeaders(it) }.build()
-                                NetworkModule.fastProbeHttpClient.newCall(vReq).execute().use { vr ->
-                                    if (vr.code !in 200..299) return@use false
-                                    val vBody = runCatching { vr.body?.string().orEmpty() }.getOrDefault("")
-                                    val segments = extractHlsSegmentUrls(vBody, variant)
-                                    if (segments.isEmpty()) return@use true
-                                    val firstOk = probeSegmentUrl(segments.first())
-                                    if (!firstOk) return@use false
-                                    if (segments.size >= 4) {
-                                        val midSeg = segments[segments.size / 2]
-                                        probeSegmentUrl(midSeg)
-                                    } else {
-                                        true
-                                    }
-                                }
-                            }.getOrDefault(false)
-                        }
+                        // Quick single check that the variant playlist is reachable (no multi-MB .ts downloads)
+                        runCatching {
+                            val vReq = Request.Builder().url(firstVariant).also { applyProbeHeaders(it, firstVariant) }.build()
+                            NetworkModule.fastProbeHttpClient.newCall(vReq).execute().use { vr ->
+                                vr.code in 200..299
+                            }
+                        }.getOrDefault(true)
                     }
                 }.getOrDefault(false)
             }
 
             val headEnd = if (isGoogleVideo) 16_383L else 4_095L
-            if (!probeRangeSlice(0L, headEnd, useQueryRange = useQueryRange, enforceThroughput = false)) {
-                return false
-            }
-            if (midRange != null) {
-                val (midStart, midEnd) = midRange
-                return probeRangeSlice(midStart, midEnd, useQueryRange = useQueryRange, enforceThroughput = true)
-            }
-            return true
+            return probeRangeSlice(0L, headEnd, useQueryRange = useQueryRange)
         }
 
         if (isGoogleVideo) {
@@ -1480,6 +1555,7 @@ object YouTubeVideoClient {
             val clientObj = JSONObject().apply {
                 put("clientName", spec.clientName)
                 put("clientVersion", spec.clientVersion)
+                put("userAgent", spec.userAgent)
                 put("hl", "en")
                 put("gl", YouTubeMusicInnerTubeClient.activeRegionCode())
                 if ((spec.attachWebVisitorContext || spec.attachMobileVisitorId) && !visitorData.isNullOrBlank()) {
@@ -1493,12 +1569,26 @@ object YouTubeVideoClient {
                     put("thirdParty", JSONObject().put("embedUrl", "https://www.youtube.com/"))
                 }
             }
+            val sts = if (spec.usesSignatureTimestamp) {
+                LibreTubeLocalExtractor.getSignatureTimestampOrNull(videoId)
+            } else {
+                null
+            }
             val payload = JSONObject().apply {
                 put("videoId", videoId)
                 put("cpn", generateCpn())
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
                 put("context", contextObj)
+                if (sts != null && sts > 0) {
+                    put(
+                        "playbackContext",
+                        JSONObject().put(
+                            "contentPlaybackContext",
+                            JSONObject().put("signatureTimestamp", sts)
+                        )
+                    )
+                }
             }
 
             val endpointUrl = if (spec.attachWebVisitorContext) {
@@ -1533,7 +1623,7 @@ object YouTubeVideoClient {
                 val json = JSONObject(body)
                 val headers = buildMap {
                     put("User-Agent", spec.userAgent)
-                    if (spec.isEmbedded) {
+                    if (spec.isEmbedded || spec.clientName.startsWith("TVHTML5") || spec.attachWebVisitorContext) {
                         put("Origin", spec.endpointHost)
                         put("Referer", "${spec.endpointHost}/")
                     }
@@ -1590,7 +1680,7 @@ object YouTubeVideoClient {
         if (adaptive != null) {
             for (i in 0 until adaptive.length()) {
                 val fmt = adaptive.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val url = LibreTubeLocalExtractor.resolveFormatStreamUrl(videoId, fmt) ?: continue
                 val rawMime = fmt.optString("mimeType")
                 val mime = rawMime.lowercase()
                 val itag = fmt.optInt("itag", 0)
@@ -1753,7 +1843,7 @@ object YouTubeVideoClient {
         if (formats != null) {
             for (i in 0 until formats.length()) {
                 val fmt = formats.optJSONObject(i) ?: continue
-                val url = fmt.optString("url").takeIf { it.startsWith("http") } ?: continue
+                val url = LibreTubeLocalExtractor.resolveFormatStreamUrl(videoId, fmt) ?: continue
                 if (fallbackMuxedUrl == null) fallbackMuxedUrl = url
                 val w = fmt.optInt("width", 0)
                 val h = fmt.optInt("height", 360)

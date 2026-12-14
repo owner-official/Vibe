@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -235,6 +236,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingInstances = MutableStateFlow(false)
     val isLoadingInstances: StateFlow<Boolean> = _isLoadingInstances.asStateFlow()
 
+    val activeArtworkUrl: StateFlow<String?> = playbackState
+        .map { it.currentTrack?.artworkUrl }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val activeTrackId: StateFlow<String?> = playbackState
+        .map { it.currentTrack?.id }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val isPlayingFlow: StateFlow<Boolean> = playbackState
+        .map { it.isPlaying }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val hasActiveTrack: StateFlow<Boolean> = playbackState
+        .map { it.currentTrack != null }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private var homeFeedJob: kotlinx.coroutines.Job? = null
+    private var trendsFeedJob: kotlinx.coroutines.Job? = null
+    private var hasLoadedSettingsData: Boolean = false
+
     init {
         playbackEngine.onTrackStarted = { track ->
             viewModelScope.launch {
@@ -250,6 +275,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 audioFormat = currentPrefs.audioFormat,
                 proxyPipedStreams = currentPrefs.proxyPipedStreams,
                 attemptStage = attemptStage
+            )
+        }
+        playbackEngine.streamPrefetcher = { nextTrack ->
+            val currentPrefs = preferences.value
+            repository.prefetchTrackStream(
+                track = nextTrack,
+                pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+                audioQuality = currentPrefs.audioQuality,
+                audioFormat = currentPrefs.audioFormat,
+                proxyPipedStreams = currentPrefs.proxyPipedStreams,
+                isDownloaded = downloadedTrackIds.value.contains(nextTrack.id)
             )
         }
         playbackEngine.videoStreamResolver = { track ->
@@ -337,16 +373,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Prioritize Home feed on cold start so low-end phones render content immediately
+        // without contending against duplicate Trends/Settings/Artist network calls!
         loadHomeFeed("All")
-        loadTrendsFeed("All", "week")
-        loadDiscoverArtists()
-        loadPublicPipedInstances()
-        refreshCacheSize()
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(650L)
+            loadDiscoverArtists()
+            refreshCacheSize()
+        }
     }
 
-    // --- Home Feed ---
+    fun ensureTrendsLoaded() {
+        val state = _trendsState.value
+        if (state.tracks.isEmpty() && !state.isLoading) {
+            loadTrendsFeed(state.selectedGenre, state.selectedTime)
+        }
+    }
+
+    fun ensureSettingsDataLoaded() {
+        refreshCacheSize()
+        if (!hasLoadedSettingsData && _pipedInstances.value.isEmpty() && !_isLoadingInstances.value) {
+            hasLoadedSettingsData = true
+            loadPublicPipedInstances()
+        }
+    }
+
+    // --- Home Feed (Progressive: renders trending tracks immediately without waiting on secondary carousels) ---
     fun loadHomeFeed(genre: String = _homeState.value.selectedGenre) {
-        viewModelScope.launch {
+        homeFeedJob?.cancel()
+        homeFeedJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
             _homeState.update { it.copy(selectedGenre = genre, isLoading = true, errorMessage = null) }
 
@@ -356,10 +411,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val undergroundDeferred = async { repository.fetchUndergroundTracks(prefs.streamSource) }
             val playlistsDeferred = async { repository.fetchTrendingPlaylists(prefs.streamSource, "week") }
 
+            // Emit primary trending tracks immediately as soon as InnerTube responds!
             val trendingResult = trendingDeferred.await()
-            val undergroundResult = undergroundDeferred.await()
-            val playlistsResult = playlistsDeferred.await()
-
             val trendingList = trendingResult.getOrDefault(emptyList())
             val errorMsg = if (trendingList.isEmpty() && trendingResult.isFailure) {
                 trendingResult.exceptionOrNull()?.localizedMessage
@@ -371,9 +424,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isLoading = false,
                     trendingTracks = trendingList,
                     visibleTrendingCount = 10,
-                    undergroundTracks = undergroundResult.getOrDefault(emptyList()),
-                    curatedPlaylists = playlistsResult.getOrDefault(emptyList()),
                     errorMessage = errorMsg
+                )
+            }
+
+            // Seed Trends tab for "All / week" with zero extra network call!
+            if (genre == "All" && trendingList.isNotEmpty() && _trendsState.value.tracks.isEmpty() &&
+                _trendsState.value.selectedGenre == "All" && _trendsState.value.selectedTime == "week"
+            ) {
+                _trendsState.update {
+                    it.copy(
+                        isLoading = false,
+                        tracks = trendingList,
+                        visibleTrackCount = 10,
+                        errorMessage = null
+                    )
+                }
+            }
+
+            val undergroundResult = undergroundDeferred.await()
+            val playlistsResult = playlistsDeferred.await()
+            _homeState.update {
+                it.copy(
+                    undergroundTracks = undergroundResult.getOrDefault(it.undergroundTracks),
+                    curatedPlaylists = playlistsResult.getOrDefault(it.curatedPlaylists)
                 )
             }
         }
@@ -392,7 +466,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         genre: String = _trendsState.value.selectedGenre,
         time: String = _trendsState.value.selectedTime
     ) {
-        viewModelScope.launch {
+        trendsFeedJob?.cancel()
+        trendsFeedJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
             _trendsState.update {
                 it.copy(selectedGenre = genre, selectedTime = time, isLoading = true, errorMessage = null)

@@ -107,6 +107,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -168,6 +169,7 @@ fun YouTubeVideoPlayerOverlay(
     var resolvedStream by remember(video.videoId) { mutableStateOf<ResolvedVideoStream?>(null) }
     var selectedQualityIndex by remember(video.videoId) { mutableIntStateOf(0) }
     var triedOptionIndices by remember(video.videoId) { mutableStateOf(setOf<Int>()) }
+    var audioFallbackStep by remember(video.videoId) { mutableIntStateOf(0) }
     var isResolving by remember(video.videoId) { mutableStateOf(true) }
     var errorMessage by remember(video.videoId) { mutableStateOf<String?>(null) }
     var retryNonce by remember(video.videoId) { mutableIntStateOf(0) }
@@ -231,20 +233,25 @@ fun YouTubeVideoPlayerOverlay(
             .addInterceptor { chain ->
                 val original = chain.request()
                 val reqUrl = original.url.toString()
-                val headers = if (original.url.host.endsWith("googlevideo.com", ignoreCase = true) &&
-                    reqUrl.contains("c=", ignoreCase = true)
-                ) {
-                    com.example.data.remote.LibreTubeLocalExtractor.inferClientHeadersForUrl(reqUrl)
-                } else {
-                    activeHeadersRef.get()
+                val headers = com.example.data.remote.LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+                    url = reqUrl,
+                    preferredHeaders = activeHeadersRef.get()
+                )
+                val rb = original.newBuilder()
+                var hasUa = original.header("User-Agent") != null
+                headers.forEach { (k, v) ->
+                    if (v.isNotBlank()) {
+                        rb.header(k, v)
+                        if (k.equals("User-Agent", ignoreCase = true)) hasUa = true
+                    }
                 }
-                if (headers.isEmpty()) {
-                    chain.proceed(original)
-                } else {
-                    val rb = original.newBuilder()
-                    headers.forEach { (k, v) -> if (v.isNotBlank()) rb.header(k, v) }
-                    chain.proceed(rb.build())
+                if (!hasUa) {
+                    rb.header(
+                        "User-Agent",
+                        com.example.data.remote.BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT
+                    )
                 }
+                chain.proceed(rb.build())
             }
             .build()
         val okFactory = OkHttpDataSource.Factory(httpClient)
@@ -384,22 +391,43 @@ fun YouTubeVideoPlayerOverlay(
             override fun onPlayerError(error: PlaybackException) {
                 val stream = resolvedStream
                 val activeOpt = stream?.options?.getOrNull(selectedQualityIndex)
+                val failedUrl = if (isAudioOnly) {
+                    stream?.audioOnlyUrl ?: activeOpt?.audioUrl ?: activeOpt?.videoUrl
+                } else {
+                    activeOpt?.videoUrl
+                }
                 val failedTag = if (stream != null) {
-                    YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
-                    YouTubeVideoClient.inferClientTag(stream.resolvedVia, activeOpt?.videoUrl)
+                    YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, failedUrl)
+                    YouTubeVideoClient.inferClientTag(stream.resolvedVia, failedUrl)
                 } else ""
-                if (!isAudioOnly && stream != null) {
-                    val resumeAt = maxOf(
-                        exoPlayer.currentPosition.coerceAtLeast(0L),
-                        lastGoodPlayingPosMs,
-                        if (System.currentTimeMillis() - lastSeekAtMs <= 45_000L) pendingSeekMs else 0L,
-                        positionMs
-                    )
-                    if (resumeAt > 1_500L) {
-                        pendingSeekMs = resumeAt
-                        lastSeekAtMs = System.currentTimeMillis()
-                        positionMs = resumeAt
+                val resumeAt = maxOf(
+                    exoPlayer.currentPosition.coerceAtLeast(0L),
+                    lastGoodPlayingPosMs,
+                    if (System.currentTimeMillis() - lastSeekAtMs <= 45_000L) pendingSeekMs else 0L,
+                    positionMs
+                )
+                if (resumeAt > 1_500L) {
+                    pendingSeekMs = resumeAt
+                    lastSeekAtMs = System.currentTimeMillis()
+                    positionMs = resumeAt
+                }
+
+                if (isAudioOnly && stream != null) {
+                    val audioCandidates = buildList {
+                        stream.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { add(it) }
+                        stream.options.mapNotNull { it.audioUrl?.takeIf { u -> u.startsWith("http", ignoreCase = true) } }.forEach { add(it) }
+                        stream.options.filter { it.isHls }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                        stream.options.filter { !it.isHls && it.audioUrl == null }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                    }.distinct()
+                    if (audioFallbackStep + 1 < audioCandidates.size) {
+                        audioFallbackStep += 1
+                        return
+                    } else if (retryNonce < 3) {
+                        com.example.data.remote.BotBypassAudioResolver.evictCachedVideoAudio(video.videoId)
+                        retryNonce++
+                        return
                     }
+                } else if (!isAudioOnly && stream != null) {
                     val updatedTried = triedOptionIndices + selectedQualityIndex
                     val nextUntried = stream.options.indices.firstOrNull { idx ->
                         if (idx in updatedTried) return@firstOrNull false
@@ -437,6 +465,7 @@ fun YouTubeVideoPlayerOverlay(
         errorMessage = null
         resolvedStream = null
         triedOptionIndices = emptySet()
+        audioFallbackStep = 0
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
 
@@ -456,7 +485,7 @@ fun YouTubeVideoPlayerOverlay(
     }
 
     // Load either Video+Audio OR dedicated Audio-Only stream while preserving exact timestamp!
-    LaunchedEffect(resolvedStream, selectedQualityIndex, isAudioOnly) {
+    LaunchedEffect(resolvedStream, selectedQualityIndex, isAudioOnly, audioFallbackStep) {
         val stream = resolvedStream ?: return@LaunchedEffect
         val resumePos = maxOf(
             exoPlayer.currentPosition.coerceAtLeast(0L),
@@ -479,12 +508,25 @@ fun YouTubeVideoPlayerOverlay(
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, isAudioOnly)
             .build()
 
+        fun buildMediaItemForUrl(url: String, forceHls: Boolean = false): MediaItem {
+            val builder = MediaItem.Builder().setUri(Uri.parse(url))
+            if (forceHls || YouTubeChunkedDataSource.isPassthroughUrl(url)) {
+                builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            return builder.build()
+        }
+
         val mediaSource = if (isAudioOnly) {
-            val audioUrl = stream.audioOnlyUrl
-                ?: stream.options.firstOrNull { !it.audioUrl.isNullOrBlank() }?.audioUrl
+            val audioCandidates = buildList {
+                stream.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { add(it) }
+                stream.options.mapNotNull { it.audioUrl?.takeIf { u -> u.startsWith("http", ignoreCase = true) } }.forEach { add(it) }
+                stream.options.filter { it.isHls }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                stream.options.filter { !it.isHls && it.audioUrl == null }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+            }.distinct()
+            val audioUrl = audioCandidates.getOrNull(audioFallbackStep)
                 ?: stream.options.getOrNull(selectedQualityIndex)?.videoUrl
                 ?: return@LaunchedEffect
-            videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(audioUrl)))
+            videoMediaSourceFactory.createMediaSource(buildMediaItemForUrl(audioUrl))
         } else {
             val option = stream.options.getOrNull(selectedQualityIndex) ?: return@LaunchedEffect
             val dashManifest = if (option.isDash && !option.dashManifestXml.isNullOrBlank()) {
@@ -497,12 +539,14 @@ fun YouTubeVideoPlayerOverlay(
                         .createMediaSource(dashManifest)
                 }
                 !option.isHls && !option.audioUrl.isNullOrBlank() -> {
-                    val videoSrc = videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.videoUrl)))
-                    val audioSrc = videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.audioUrl)))
+                    val videoSrc = videoMediaSourceFactory.createMediaSource(buildMediaItemForUrl(option.videoUrl))
+                    val audioSrc = videoMediaSourceFactory.createMediaSource(buildMediaItemForUrl(option.audioUrl))
                     MergingMediaSource(true, videoSrc, audioSrc)
                 }
                 else -> {
-                    videoMediaSourceFactory.createMediaSource(MediaItem.fromUri(Uri.parse(option.videoUrl)))
+                    videoMediaSourceFactory.createMediaSource(
+                        buildMediaItemForUrl(option.videoUrl, forceHls = option.isHls)
+                    )
                 }
             }
         }
@@ -1350,26 +1394,32 @@ private fun AudioOnlyStageBackdrop(
     accentColor: Color
 ) {
     val context = LocalContext.current
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val bgRequest = remember(thumbnailUrl, context, perf.backdropBlurSourcePx, perf.coilCrossfadeMs) {
+        ImageRequest.Builder(context)
+            .data(thumbnailUrl)
+            .size(perf.backdropBlurSourcePx)
+            .crossfade(perf.coilCrossfadeMs)
+            .allowRgb565(true)
+            .build()
+    }
     Box(
         modifier = Modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
     ) {
-        // Blurred full-bleed thumbnail wash
+        // Blurred full-bleed thumbnail wash (compact decode size for zero jank)
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(thumbnailUrl)
-                .crossfade(300)
-                .build(),
+            model = bgRequest,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (perf.supportsCheapBlur) {
                         Modifier.blur(28.dp)
                     } else Modifier
                 )
-                .alpha(0.45f)
+                .alpha(if (perf.supportsCheapBlur) 0.45f else 0.28f)
         )
         Box(
             modifier = Modifier

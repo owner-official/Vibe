@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-            val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val activeArtworkUrl by viewModel.activeArtworkUrl.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
                 viewModel.playbackEngine.appCloseEvents.collect {
@@ -215,7 +215,7 @@ class MainActivity : ComponentActivity() {
                 amoledBlack = prefs.amoledBlack,
                 dynamicColor = prefs.dynamicColor,
                 coverAdaptiveTheme = prefs.coverAdaptiveTheme,
-                activeArtworkUrl = playbackState.currentTrack?.artworkUrl
+                activeArtworkUrl = activeArtworkUrl
             ) {
                 SonoraAppRoot(viewModel = viewModel)
             }
@@ -235,8 +235,12 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SonoraAppRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
+    val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+    val activeArtworkUrl by viewModel.activeArtworkUrl.collectAsStateWithLifecycle()
+    val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
+    val hasMiniPlayer by viewModel.hasActiveTrack.collectAsStateWithLifecycle()
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
@@ -306,7 +310,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
     fun pushScreen(screen: AppScreen) {
         if (screen == AppScreen.Settings) {
-            viewModel.refreshCacheSize()
+            viewModel.ensureSettingsDataLoaded()
         }
         if (backStack.lastOrNull() != screen) {
             backStack.add(screen)
@@ -333,10 +337,15 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         pushScreen(AppScreen.ArtistDetail)
     }
 
-    val hasMiniPlayer = playbackState.currentTrack != null
     val coverPalette = LocalCoverPalette.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == MainTab.TRENDS) {
+            viewModel.ensureTrendsLoaded()
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -355,33 +364,32 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
         )
 
-        // Dynamix-inspired blurred cover-art ambient wash across top of the app (supports offline covers too)
-        val activeArtModel = remember(playbackState.currentTrack?.artworkUrl) {
-            com.example.util.ArtworkUrlHelper.toCoilModel(playbackState.currentTrack?.artworkUrl)
+        // Dynamix-inspired blurred cover-art ambient wash across top of the app.
+        // Skip the blurred AsyncImage completely on Android < 12 and low-RAM phones (the lightweight
+        // drawBehind radial gradient below already renders the adaptive cover glow at near-zero cost!).
+        val activeArtModel = remember(activeArtworkUrl) {
+            com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl)
         }
         if (prefs.coverAdaptiveTheme && activeArtModel != null) {
-            val bgModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .blur(72.dp)
-                    .alpha(if (isDarkTheme) (if (prefs.amoledBlack) 0.22f else 0.30f) else 0.16f)
-            } else {
-                Modifier
-                    .fillMaxWidth()
-                    .height(340.dp)
-                    .alpha(0f)
+            if (perf.supportsCheapBlur) {
+                val bgRequest = remember(activeArtModel, context, perf.backdropBlurSourcePx) {
+                    ImageRequest.Builder(context)
+                        .data(activeArtModel)
+                        .crossfade(350)
+                        .size(perf.backdropBlurSourcePx)
+                        .build()
+                }
+                AsyncImage(
+                    model = bgRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .blur(72.dp)
+                        .alpha(if (isDarkTheme) (if (prefs.amoledBlack) 0.22f else 0.30f) else 0.16f)
+                )
             }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(activeArtModel)
-                    .crossfade(500)
-                    .size(200)
-                    .build(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = bgModifier
-            )
             // Soft radial & vertical scrim blending cover blur seamlessly into the theme canvas
             val bgColor = MaterialTheme.colorScheme.background
             Box(
@@ -520,7 +528,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 title = {
                                     OwnerBrandTitle(
                                         accentColor = coverPalette.accent,
-                                        isPlaying = playbackState.isPlaying
+                                        isPlaying = isPlaying
                                     )
                                 },
                                 actions = {
@@ -632,7 +640,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                             MainTab.HOME -> HomeScreen(
                                                 state = homeState,
                                                 listenHistory = listenHistory,
-                                                currentTrackId = playbackState.currentTrack?.id,
+                                                currentTrackId = activeTrackId,
                                                 likedTrackIds = likedTrackIds,
                                                 downloadedTrackIds = downloadedTrackIds,
                                                 activeQuality = prefs.audioQuality,
@@ -658,7 +666,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
                                             MainTab.TRENDS -> TrendsScreen(
                                                 state = trendsState,
-                                                currentTrackId = playbackState.currentTrack?.id,
+                                                currentTrackId = activeTrackId,
                                                 likedTrackIds = likedTrackIds,
                                                 downloadedTrackIds = downloadedTrackIds,
                                                 onSelectGenre = { genre -> viewModel.loadTrendsFeed(genre = genre) },
@@ -680,8 +688,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 downloadedTotalBytes = downloadedTotalBytes,
                                                 downloadedTrackIds = downloadedTrackIds,
                                                 subscribedArtists = subscribedArtists,
-                                                currentTrackId = playbackState.currentTrack?.id,
-                                                isPlaying = playbackState.isPlaying,
+                                                currentTrackId = activeTrackId,
+                                                isPlaying = isPlaying,
                                                 likedTrackIds = likedTrackIds,
                                                 onUpdateOwnerProfile = viewModel::setOwnerProfile,
                                                 onToggleCoverAdaptiveTheme = viewModel::setCoverAdaptiveTheme,
@@ -757,7 +765,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 AppScreen.Search -> SearchScreen(
                                     state = searchState,
                                     searchHistory = searchHistory,
-                                    currentTrackId = playbackState.currentTrack?.id,
+                                    currentTrackId = activeTrackId,
                                     likedTrackIds = likedTrackIds,
                                     downloadedTrackIds = downloadedTrackIds,
                                     subscribedArtistIds = subscribedArtistIds,
@@ -850,7 +858,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         isSubscribed = subscribedArtistIds.contains(artistId),
                                         currentGroup = currentGroup,
                                         availableGroups = subscriptionGroups,
-                                        currentTrackId = playbackState.currentTrack?.id,
+                                        currentTrackId = activeTrackId,
                                         likedTrackIds = likedTrackIds,
                                         onBack = ::popScreen,
                                         onToggleSubscribe = viewModel::toggleSubscribe,
@@ -897,7 +905,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         state = playlistDetailState,
                                         resolvedTracks = resolvedTracks,
                                         isBookmarked = playlistDetailState.remotePlaylist?.id?.let { bookmarkedPlaylistIds.contains(it) } == true,
-                                        currentTrackId = playbackState.currentTrack?.id,
+                                        currentTrackId = activeTrackId,
                                         likedTrackIds = likedTrackIds,
                                         downloadedTrackIds = downloadedTrackIds,
                                         onBack = ::popScreen,
@@ -948,8 +956,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(220)),
                         exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180))
                     ) {
+                        val miniPlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
                         MiniPlayerBar(
-                            playbackState = playbackState,
+                            playbackState = miniPlaybackState,
                             onExpand = { isFullPlayerExpanded = true },
                             onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
                             onSkipNext = { viewModel.playbackEngine.skipNext() },
@@ -971,7 +980,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
         // Expandable Full-Screen Audio Player Overlay
         AnimatedVisibility(
-            visible = isFullPlayerExpanded && playbackState.currentTrack != null,
+            visible = isFullPlayerExpanded && hasMiniPlayer,
             enter = slideInVertically(
                 animationSpec = spring(
                     dampingRatio = 0.88f,
@@ -984,14 +993,15 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 targetOffsetY = { it }
             ) + fadeOut(tween(180))
         ) {
-            val activeTrackId = playbackState.currentTrack?.id
+            val fullPlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val fullActiveTrackId = fullPlaybackState.currentTrack?.id
             FullPlayerOverlay(
                 playbackEngine = viewModel.playbackEngine,
-                playbackState = playbackState,
+                playbackState = fullPlaybackState,
                 currentQuality = prefs.audioQuality,
-                isLiked = activeTrackId != null && likedTrackIds.contains(activeTrackId),
-                isDownloaded = activeTrackId != null && downloadedTrackIds.contains(activeTrackId),
-                downloadProgress = activeTrackId?.let { downloadProgress[it] },
+                isLiked = fullActiveTrackId != null && likedTrackIds.contains(fullActiveTrackId),
+                isDownloaded = fullActiveTrackId != null && downloadedTrackIds.contains(fullActiveTrackId),
+                downloadProgress = fullActiveTrackId?.let { downloadProgress[it] },
                 onCollapse = { isFullPlayerExpanded = false },
                 onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
                 onSkipNext = { viewModel.playbackEngine.skipNext() },
@@ -1080,7 +1090,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     optionsTrack?.let { track ->
         val isTrackDownloaded = downloadedTrackIds.contains(track.id)
         val isYouTubeTrack = track.isYouTubeVideoTrack()
-        val isPlayingThisTrack = playbackState.currentTrack?.id == track.id
+        val isPlayingThisTrack = activeTrackId == track.id
         TrackOptionsBottomSheet(
             track = track,
             isLiked = likedTrackIds.contains(track.id),
@@ -1100,7 +1110,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             },
             onPlayAsSongOnly = if (isYouTubeTrack) {
                 {
-                    if (isPlayingThisTrack && playbackState.isVideoMode) {
+                    if (isPlayingThisTrack && viewModel.playbackState.value.isVideoMode) {
                         viewModel.setVideoMode(false)
                     } else {
                         viewModel.playTrackList(
@@ -1114,7 +1124,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             } else null,
             onWatchVideo = if (isYouTubeTrack) {
                 {
-                    if (isPlayingThisTrack && !playbackState.isVideoMode) {
+                    if (isPlayingThisTrack && !viewModel.playbackState.value.isVideoMode) {
                         viewModel.setVideoMode(true)
                     } else {
                         viewModel.playbackEngine.playVideoQueue(

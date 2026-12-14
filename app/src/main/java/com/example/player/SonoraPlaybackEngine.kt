@@ -80,10 +80,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     var onTrackStarted: ((Track) -> Unit)? = null
     var onStreamFallbackNotice: ((String) -> Unit)? = null
     var streamUrlResolver: (suspend (Track, Int) -> ResolvedAudioStream)? = null
+    var streamPrefetcher: ((Track) -> Unit)? = null
     var videoStreamResolver: (suspend (Track) -> ResolvedVideoStream?)? = null
     var sponsorBlockResolver: (suspend (Track) -> List<SponsorSegment>)? = null
     var lyricsResolver: (suspend (Track) -> TrackLyrics?)? = null
     var relatedTracksResolver: (suspend (Track) -> List<Track>)? = null
+
+    private var lastPrefetchedForTrackId: String? = null
 
     private var equalizer: Equalizer? = null
     private var sleepTimerJob: Job? = null
@@ -144,13 +147,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .addInterceptor { chain ->
                 val original = chain.request()
                 val reqUrl = original.url.toString()
-                val isGoogleVideo = original.url.host.endsWith("googlevideo.com", ignoreCase = true) &&
-                    reqUrl.contains("c=", ignoreCase = true)
-                val headers = if (isGoogleVideo) {
-                    LibreTubeLocalExtractor.inferClientHeadersForUrl(reqUrl)
-                } else {
-                    activeStreamHeaders.get()
-                }
+                val headers = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+                    url = reqUrl,
+                    preferredHeaders = activeStreamHeaders.get()
+                )
                 val builder = original.newBuilder()
                 var hasUa = original.header("User-Agent") != null
                 headers.forEach { (k, v) ->
@@ -187,20 +187,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // Continuous anti-cutoff buffering:
-        // Keeps 45s-150s buffered ahead so video downloads smoothly past the 1-minute mark
-        // without artificially idling HTTP connections at 60s, while chunked DataSource
-        // still fetches bounded 1-3 MB video / 512 KB audio slices.
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                45_000,  // minBufferMs
-                150_000, // maxBufferMs (continuous past 1 min!)
-                650,     // bufferForPlaybackMs (instant startup)
-                1_800    // bufferForPlaybackAfterRebufferMs (smooth rebuffer cushion)
-            )
-            .setBackBuffer(20_000, false)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        // Adaptive rolling LoadControl:
+        // - Audio Mode (ALL songs): exact 1-min fetch (60s cap), pauses until 30s crosses (<30s left),
+        //   then refills the next 1-minute window!
+        // - Video Mode: continuous anti-cutoff buffering (30s..95s low-RAM / 45s..150s standard).
+        val perf = com.example.util.DevicePerformanceProfile.detect(appContext)
+        val loadControl = SonoraAdaptiveLoadControl(
+            isVideoModeProvider = { _state.value.isVideoMode || isPlayerLoadedWithVideoSource },
+            videoMinBufferMs = perf.exoMinBufferMs,
+            videoMaxBufferMs = perf.exoMaxBufferMs,
+            backBufferMs = perf.exoBackBufferMs
+        )
 
         ExoPlayer.Builder(appContext)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -305,6 +302,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     }
 
                     val dur = playerDur.takeIf { it > 0L } ?: expectedDurMs
+                    // Promote working audio/video API in the sticky hybrid router once stream is cleanly ready!
+                    if (isPlayerLoadedWithVideoSource) {
+                        val rv = currentResolvedVideo
+                        val activeOpt = rv?.options?.getOrNull(_state.value.selectedVideoQualityIndex)
+                        if (rv != null) {
+                            com.example.data.remote.YouTubeVideoClient.markClientSucceeded(
+                                resolvedVia = rv.resolvedVia,
+                                streamUrl = activeOpt?.videoUrl
+                            )
+                        }
+                    } else {
+                        currentResolvedStream?.let { resolved ->
+                            BotBypassAudioResolver.reportPlaybackSuccess(resolved)
+                        }
+                    }
                     _state.update {
                         it.copy(
                             isBuffering = false,
@@ -312,6 +324,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
                             errorMessage = null
                         )
+                    }
+                    // Silently warm the next track's stream URL once the current track is ready
+                    val curSnap = _state.value
+                    val curTrack = curSnap.currentTrack
+                    if (curTrack != null && curTrack.id != lastPrefetchedForTrackId) {
+                        val nextTrack = curSnap.queue.getOrNull(curSnap.currentIndex + 1)
+                        if (nextTrack != null && !nextTrack.isLocal) {
+                            lastPrefetchedForTrackId = curTrack.id
+                            streamPrefetcher?.invoke(nextTrack)
+                        }
                     }
                     ensureEqualizerAttached()
                 }
@@ -462,6 +484,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
 
                 if (currentAttemptStage < MAX_RECOVERY_STAGE) {
+                    // Demote the failed audio engine and evict stale cached URLs so the next attempt
+                    // and future songs automatically switch to a healthier API!
+                    activeStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
+                    BotBypassAudioResolver.evictCachedTrackStream(
+                        trackId = current.id,
+                        videoId = BotBypassAudioResolver.extractVideoId(current)
+                    )
+                    com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(current.id)
                     val nextStage = currentAttemptStage + 1
                     currentAttemptStage = nextStage
                     Log.i("SonoraPlayer", "Recovering '${current.title}' via stage $nextStage at ${savedPosMs}ms")
@@ -516,15 +546,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         if (resolvedVideo != null && currentVideoTrackId == track.id) {
-            // Jump ONLY to an option from a DIFFERENT client or segmented HLS playlist — NEVER retry
-            // progressive MP4/DASH options from the exact same failed YouTube client session!
+            // Try an untried option from a different client, HLS playlist, OR a direct muxed MP4
+            // (when a DASH MPD manifest failed) before spending time on a full re-extraction!
             val nextOptionIdx = resolvedVideo.options.indices.firstOrNull { idx ->
                 if (idx in triedVideoOptionIndices) return@firstOrNull false
                 val opt = resolvedVideo.options[idx]
                 if (opt.videoUrl in failedVideoUrls) return@firstOrNull false
                 if (!opt.audioUrl.isNullOrBlank() && opt.audioUrl in failedVideoUrls) return@firstOrNull false
                 val optTag = com.example.data.remote.YouTubeVideoClient.inferClientTag(resolvedVideo.resolvedVia, opt.videoUrl)
-                val sameFailedClient = failedClientTag.isNotBlank() && optTag == failedClientTag && !opt.isHls
+                val isMuxedFallbackAfterDash = failedOpt?.isDash == true && !opt.isDash && opt.audioUrl == null
+                val sameFailedClient = failedClientTag.isNotBlank() && optTag == failedClientTag && !opt.isHls && !isMuxedFallbackAfterDash
                 !sameFailedClient
             }
 
@@ -896,7 +927,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         url = resolvedVid.audioOnlyUrl,
                         resolvedVia = resolvedVid.resolvedVia.ifBlank { "Video Audio" },
                         audioCodecLabel = resolvedVid.audioCodecLabel.ifBlank { "M4A" },
-                        requestHeaders = resolvedVid.requestHeaders,
+                        requestHeaders = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
+                            url = resolvedVid.audioOnlyUrl,
+                            preferredHeaders = resolvedVid.requestHeaders
+                        ),
                         durationMs = resolvedVid.durationMs
                     )
                 }

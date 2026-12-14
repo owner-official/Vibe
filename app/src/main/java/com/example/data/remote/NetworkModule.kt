@@ -4,6 +4,7 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import retrofit2.Retrofit
@@ -16,12 +17,21 @@ object NetworkModule {
     @Volatile
     private var httpCache: Cache? = null
 
-    private val sharedConnectionPool = ConnectionPool(10, 3, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(12, 3, TimeUnit.MINUTES)
 
-    fun initHttpCache(cacheDir: File) {
+    // Default OkHttp maxRequestsPerHost is only 5, which queues parallel InnerTube
+    // client races + catalog + artwork calls to youtube.com / googlevideo.com!
+    private val sharedDispatcher: Dispatcher by lazy {
+        Dispatcher().apply {
+            maxRequests = 40
+            maxRequestsPerHost = 12
+        }
+    }
+
+    fun initHttpCache(cacheDir: File, maxSizeBytes: Long = 40L * 1024L * 1024L) {
         if (httpCache == null) {
             runCatching {
-                httpCache = Cache(File(cacheDir, "http_cache"), 50L * 1024L * 1024L)
+                httpCache = Cache(File(cacheDir, "http_cache"), maxSizeBytes.coerceAtLeast(10L * 1024L * 1024L))
             }
         }
     }
@@ -36,13 +46,14 @@ object NetworkModule {
      */
     val rawHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dispatcher(sharedDispatcher)
             .connectionPool(sharedConnectionPool)
             .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }

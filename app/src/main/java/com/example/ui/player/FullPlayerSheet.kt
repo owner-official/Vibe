@@ -210,18 +210,23 @@ fun FullPlayerOverlay(
     val accentGlow = coverPalette.accent
     val secondaryGlow = coverPalette.secondary
 
-    // Subtle organic ambient breathing while playing
-    val ambientTransition = rememberInfiniteTransition(label = "ambient_aura")
-    val auraPulse by ambientTransition.animateFloat(
-        initialValue = 0.92f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(4200, easing = FastOutSlowInEasing),
-            repeatMode = AnimRepeatMode.Reverse
-        ),
-        label = "aura_pulse"
-    )
-    val effectivePulse = if (playbackState.isPlaying) auraPulse else 0.94f
+    val perf = com.example.util.LocalPerformanceProfile.current
+    // Subtle organic ambient breathing ONLY while actively playing on capable hardware
+    val effectivePulse = if (playbackState.isPlaying && perf.enableAmbientAnimations) {
+        val ambientTransition = rememberInfiniteTransition(label = "ambient_aura")
+        val auraPulse by ambientTransition.animateFloat(
+            initialValue = 0.92f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(4200, easing = FastOutSlowInEasing),
+                repeatMode = AnimRepeatMode.Reverse
+            ),
+            label = "aura_pulse"
+        )
+        auraPulse
+    } else {
+        0.95f
+    }
 
     // Signature Apple Music spring scale: artwork breathes out when playing, settles softly when paused
     val artScale by animateFloatAsState(
@@ -264,28 +269,33 @@ fun FullPlayerOverlay(
             )
             .testTag("full_player_screen")
     ) {
-        // Layer 1: Full-Bleed Blurred Album Cover Backdrop (supports offline downloaded covers too)
+        // Layer 1: Full-Bleed Blurred Album Cover Backdrop (decode at compact blur resolution to save ~95% GPU/RAM!)
         val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
         if (backdropArtModel != null) {
             val ctx = LocalContext.current
-            AsyncImage(
-                model = ImageRequest.Builder(ctx)
+            val backdropReq = remember(backdropArtModel, ctx, perf.backdropBlurSourcePx, perf.coilCrossfadeMs) {
+                ImageRequest.Builder(ctx)
                     .data(backdropArtModel)
-                    .crossfade(350)
-                    .build(),
+                    .size(perf.backdropBlurSourcePx)
+                    .crossfade(if (perf.isLowRamDevice) 0 else 280)
+                    .allowRgb565(true)
+                    .build()
+            }
+            AsyncImage(
+                model = backdropReq,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .scale(1.45f)
                     .then(
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (perf.supportsCheapBlur) {
                             Modifier.blur(96.dp)
                         } else {
-                            Modifier.alpha(0.32f)
+                            Modifier
                         }
                     )
-                    .alpha(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.72f else 0.28f)
+                    .alpha(if (perf.supportsCheapBlur) 0.72f else 0.24f)
             )
         }
 

@@ -1,42 +1,47 @@
 package com.example
 
 import android.app.Application
+import android.graphics.Bitmap
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.example.data.remote.NetworkModule
+import com.example.util.DevicePerformanceProfile
 import java.io.File
 
 /**
- * Custom Application configuring high-performance Coil artwork caching (150 MB disk + 25% RAM)
- * and OkHttp HTTP response disk caching (50 MB) for instant covers and smooth browsing.
+ * Custom Application configuring hardware-adaptive Coil artwork caching (RGB_565 + lower memory
+ * cap on low-RAM phones, ARGB_8888 on standard devices) and OkHttp HTTP response disk caching.
  */
 class OwnersVibeApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        NetworkModule.initHttpCache(cacheDir)
+        val perf = DevicePerformanceProfile.detect(this)
+        NetworkModule.initHttpCache(cacheDir, maxSizeBytes = perf.httpCacheBytes)
     }
 
     override fun newImageLoader(): ImageLoader {
+        val perf = DevicePerformanceProfile.detect(this)
         return ImageLoader.Builder(this)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(perf.coilMemoryCachePercent)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(File(cacheDir, "coil_image_cache"))
-                    .maxSizeBytes(150L * 1024L * 1024L)
+                    .maxSizeBytes(perf.coilDiskCacheBytes)
                     .build()
             }
-            .bitmapConfig(android.graphics.Bitmap.Config.ARGB_8888)
-            .allowRgb565(false)
+            .bitmapConfig(if (perf.allowRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888)
+            .allowRgb565(perf.allowRgb565)
+            .allowHardware(true)
             // Ignore short CDN max-age headers so album covers load instantaneously from disk cache
             .respectCacheHeaders(false)
-            .crossfade(220)
+            .crossfade(perf.coilCrossfadeMs)
             .build()
     }
 }

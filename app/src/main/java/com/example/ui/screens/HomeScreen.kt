@@ -245,19 +245,27 @@ fun HomeScreen(
                         shape = heroShape
                     )
             ) {
+                val perf = com.example.util.LocalPerformanceProfile.current
                 val heroArtModel = remember(spotlightTrack?.artworkUrl) {
                     ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl)
                 }
                 if (heroArtModel != null) {
                     val context = LocalContext.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
+                    val heroDecodePx = if (perf.isLowRamDevice) 640 else 960
+                    val heroRequest = remember(heroArtModel, context, heroDecodePx, perf.coilCrossfadeMs, perf.allowRgb565) {
+                        ImageRequest.Builder(context)
                             .data(heroArtModel)
-                            .crossfade(280)
-                            .build(),
+                            .size(heroDecodePx)
+                            .crossfade(perf.coilCrossfadeMs)
+                            .allowHardware(true)
+                            .allowRgb565(perf.allowRgb565)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = heroRequest,
                         contentDescription = "Featured music showcase",
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
+                        filterQuality = if (perf.isLowRamDevice) FilterQuality.Low else FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -270,16 +278,21 @@ fun HomeScreen(
                 }
 
                 val secondaryColor = MaterialTheme.colorScheme.secondary
-                val heroPulseAnim = rememberInfiniteTransition(label = "hero_glow_pulse")
-                val heroGlowPulse by heroPulseAnim.animateFloat(
-                    initialValue = 0.82f,
-                    targetValue = 1.15f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(4200, easing = FastOutSlowInEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "hero_glow_alpha"
-                )
+                val heroGlowPulse = if (perf.enableAmbientAnimations) {
+                    val heroPulseAnim = rememberInfiniteTransition(label = "hero_glow_pulse")
+                    val p by heroPulseAnim.animateFloat(
+                        initialValue = 0.82f,
+                        targetValue = 1.15f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(4200, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "hero_glow_alpha"
+                    )
+                    p
+                } else {
+                    0.96f
+                }
                 // Cinematic multi-stop readability scrim + subtle breathing dual-tone cosmic glow
                 Box(
                     modifier = Modifier

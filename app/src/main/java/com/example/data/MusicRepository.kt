@@ -58,7 +58,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val REPO_TAG = "MusicRepository"
-private const val ENGINE_TIMEOUT_MS = 7_500L
+private const val ENGINE_TIMEOUT_MS = 6_000L
+private const val SECONDARY_ENGINE_TIMEOUT_MS = 3_200L
+private const val SECONDARY_GRACE_MS = 1_200L
 
 class MusicRepository(
     private val context: Context,
@@ -233,14 +235,22 @@ class MusicRepository(
                     }.orEmpty()
                 }
                 val audiusJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
 
                 val ytm = ytmJob.await()
-                val saavn = saavnJob.await()
-                val audius = audiusJob.await()
+                val saavn = if (ytm.size >= 8) {
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                } else {
+                    saavnJob.await()
+                }
+                val audius = if (ytm.size + saavn.size >= 10) {
+                    withTimeoutOrNull(450L) { audiusJob.await() }.orEmpty().also { audiusJob.cancel() }
+                } else {
+                    audiusJob.await()
+                }
 
                 // YouTube Music first so charts & trending feel identical to YouTube Music!
                 val primaryMix = interleaveAndDedupeTracks(
@@ -272,12 +282,12 @@ class MusicRepository(
                     }.orEmpty()
                 }
                 val saavnJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val audiusJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runCatching {
                             val host = audiusHost()
                             audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 16)
@@ -287,9 +297,19 @@ class MusicRepository(
                     }.orEmpty()
                 }
 
-                val blended = interleaveAndDedupeTracks(
-                    listOf(ytmJob.await(), saavnJob.await(), audiusJob.await())
-                )
+                val ytm = ytmJob.await()
+                val saavn = if (ytm.size >= 8) {
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                } else {
+                    saavnJob.await()
+                }
+                val audius = if (ytm.size + saavn.size >= 10) {
+                    withTimeoutOrNull(450L) { audiusJob.await() }.orEmpty().also { audiusJob.cancel() }
+                } else {
+                    audiusJob.await()
+                }
+
+                val blended = interleaveAndDedupeTracks(listOf(ytm, saavn, audius))
                 blended.ifEmpty {
                     runCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }.getOrDefault(emptyList())
                 }.take(24)
@@ -311,12 +331,12 @@ class MusicRepository(
                     }.orEmpty()
                 }
                 val saavnJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val audiusJob = async {
-                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runCatching {
                             val host = audiusHost()
                             audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 12)
@@ -325,9 +345,19 @@ class MusicRepository(
                     }.orEmpty()
                 }
 
-                val blended = interleaveAndDedupePlaylists(
-                    listOf(ytmJob.await(), saavnJob.await(), audiusJob.await())
-                )
+                val ytm = ytmJob.await()
+                val saavn = if (ytm.size >= 6) {
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                } else {
+                    saavnJob.await()
+                }
+                val audius = if (ytm.size + saavn.size >= 8) {
+                    withTimeoutOrNull(450L) { audiusJob.await() }.orEmpty().also { audiusJob.cancel() }
+                } else {
+                    audiusJob.await()
+                }
+
+                val blended = interleaveAndDedupePlaylists(listOf(ytm, saavn, audius))
                 blended.ifEmpty {
                     runCatching { LibreTubeLocalExtractor.fetchTrendingPlaylists() }.getOrDefault(emptyList())
                 }.take(18)
@@ -475,7 +505,7 @@ class MusicRepository(
 
                     // Other APIs (India-first JioSaavn + Apple Music + Deezer) fetched lightly ONLY for 1-2 bonus songs
                     val otherJob = async {
-                        withTimeoutOrNull(4_500L) {
+                        withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                             val saavnJob = async {
                                 runCatching {
                                     SaavnApiClient.searchTracks(
@@ -503,7 +533,13 @@ class MusicRepository(
                         }.orEmpty()
                     }
 
-                    ytmJob.await() to otherJob.await()
+                    val ytmPrimary = ytmJob.await()
+                    val bonusOther = if (ytmPrimary.size >= 6) {
+                        withTimeoutOrNull(SECONDARY_GRACE_MS) { otherJob.await() }.orEmpty().also { otherJob.cancel() }
+                    } else {
+                        otherJob.await()
+                    }
+                    ytmPrimary to bonusOther
                 }
                 if (fetchedPair.first.isNotEmpty()) AppCacheManager.putSearchTracks(ytmCacheKey, fetchedPair.first)
                 if (fetchedPair.second.isNotEmpty()) AppCacheManager.putSearchTracks(bonusCacheKey, fetchedPair.second)
@@ -953,6 +989,28 @@ class MusicRepository(
                 }
             }
         }
+    }
+
+    fun prefetchTrackStream(
+        track: Track,
+        pipedBaseUrl: String,
+        audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
+        audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
+        proxyPipedStreams: Boolean = true,
+        isDownloaded: Boolean = false
+    ) {
+        if (isDownloaded || track.isLocal || track.source == TrackSource.LOCAL) return
+        val cacheKey = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        if (AppCacheManager.getResolvedStream(cacheKey) != null) return
+        BotBypassAudioResolver.prefetchStream(
+            track = track,
+            preferredPipedBaseUrl = pipedBaseUrl,
+            audiusApi = audiusApi,
+            pipedApi = pipedApi,
+            audioQuality = audioQuality,
+            audioFormat = audioFormat,
+            proxyPipedStreams = proxyPipedStreams
+        )
     }
 
     suspend fun resolvePlayableStreamUrl(

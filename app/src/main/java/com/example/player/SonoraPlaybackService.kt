@@ -12,11 +12,13 @@ import android.os.Build
 import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -26,6 +28,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.MainActivity
 import com.example.R
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -35,6 +38,54 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
+/**
+ * Tracks notification swipe/close events distinctly from the explicit Cross (`X`) close button.
+ *
+ * - 1st notification swipe-dismiss: keeps the song playing uninterrupted and re-posts the notification.
+ * - 2nd notification swipe-dismiss (within the active window): stops the song and closes playback.
+ * - Tapping the `X` close icon next to Next Song always closes immediately on the 1st click.
+ */
+internal class NotificationDismissTracker(
+    private val doubleDismissWindowMs: Long = DEFAULT_DOUBLE_DISMISS_WINDOW_MS
+) {
+    enum class Outcome {
+        KEEP_PLAYING_AND_REPOST,
+        STOP_SONG_AND_CLOSE
+    }
+
+    private var dismissCount: Int = 0
+    private var lastDismissTimestampMs: Long = 0L
+
+    @Synchronized
+    fun onNotificationDismissed(nowMs: Long = System.currentTimeMillis()): Outcome {
+        if (dismissCount > 0 && (nowMs - lastDismissTimestampMs) > doubleDismissWindowMs) {
+            dismissCount = 0
+        }
+        dismissCount += 1
+        lastDismissTimestampMs = nowMs
+        return if (dismissCount >= 2) {
+            dismissCount = 0
+            lastDismissTimestampMs = 0L
+            Outcome.STOP_SONG_AND_CLOSE
+        } else {
+            Outcome.KEEP_PLAYING_AND_REPOST
+        }
+    }
+
+    @Synchronized
+    fun reset() {
+        dismissCount = 0
+        lastDismissTimestampMs = 0L
+    }
+
+    @Synchronized
+    fun currentDismissCount(): Int = dismissCount
+
+    companion object {
+        const val DEFAULT_DOUBLE_DISMISS_WINDOW_MS = 30_000L
+    }
+}
+
 @OptIn(UnstableApi::class)
 class SonoraPlaybackService : MediaSessionService() {
 
@@ -42,15 +93,19 @@ class SonoraPlaybackService : MediaSessionService() {
         const val NOTIFICATION_CHANNEL_ID = "sonora_media_playback_channel"
         const val NOTIFICATION_ID = 1042
         const val ACTION_CLOSE_APP = "com.example.player.ACTION_CLOSE_APP"
+        const val ACTION_NOTIFICATION_DISMISSED = "com.example.player.ACTION_NOTIFICATION_DISMISSED"
         const val ACTION_FINISH_ACTIVITY = "com.example.player.ACTION_FINISH_ACTIVITY"
+        private const val REQUEST_CODE_DISMISS = 2042
     }
 
     private var mediaSession: MediaSession? = null
     @Volatile
     private var closedByUserInService: Boolean = false
+    private val dismissTracker = NotificationDismissTracker()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val closeSessionCommand = SessionCommand(ACTION_CLOSE_APP, Bundle.EMPTY)
 
+    // Cross (X) button next to Next Song in notification: 1 click immediately stops song & closes!
     private val closeAppButton: CommandButton by lazy {
         CommandButton.Builder(CommandButton.ICON_UNDEFINED)
             .setCustomIconResId(R.drawable.ic_notification_close)
@@ -60,11 +115,24 @@ class SonoraPlaybackService : MediaSessionService() {
             .build()
     }
 
+    private val dismissResetPlayerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            dismissTracker.reset()
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                closedByUserInService = false
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         ensureNotificationChannel()
 
         val engine = SonoraPlaybackEngine.getInstance(applicationContext)
+        engine.exoPlayer.addListener(dismissResetPlayerListener)
 
         // Wrap ExoPlayer with ForwardingPlayer so lock-screen & notification Next/Previous buttons
         // always stay enabled and drive SonoraPlaybackEngine's full multi-track queue!
@@ -92,18 +160,22 @@ class SonoraPlaybackService : MediaSessionService() {
             override fun hasPreviousMediaItem(): Boolean = engine.state.value.queue.isNotEmpty()
 
             override fun seekToNext() {
+                dismissTracker.reset()
                 engine.skipNext()
             }
 
             override fun seekToNextMediaItem() {
+                dismissTracker.reset()
                 engine.skipNext()
             }
 
             override fun seekToPrevious() {
+                dismissTracker.reset()
                 engine.skipPrevious()
             }
 
             override fun seekToPreviousMediaItem() {
+                dismissTracker.reset()
                 engine.skipPrevious()
             }
         }
@@ -115,6 +187,16 @@ class SonoraPlaybackService : MediaSessionService() {
             this,
             0,
             launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = Intent(this, SonoraPlaybackService::class.java).apply {
+            action = ACTION_NOTIFICATION_DISMISSED
+        }
+        val dismissPendingIntent = PendingIntent.getService(
+            this,
+            REQUEST_CODE_DISMISS,
+            dismissIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -174,7 +256,7 @@ class SonoraPlaybackService : MediaSessionService() {
             }
         }
 
-        val notificationProvider = DefaultMediaNotificationProvider.Builder(this)
+        val delegateProvider = DefaultMediaNotificationProvider.Builder(this)
             .setChannelId(NOTIFICATION_CHANNEL_ID)
             .setChannelName(R.string.notification_channel_playback)
             .setNotificationId(NOTIFICATION_ID)
@@ -182,7 +264,43 @@ class SonoraPlaybackService : MediaSessionService() {
             .apply {
                 setSmallIcon(R.drawable.ic_notification_music)
             }
-        setMediaNotificationProvider(notificationProvider)
+
+        // Wrap DefaultMediaNotificationProvider to attach our 2-swipe deleteIntent while keeping
+        // the Cross (X) button next to Next Song as a 1-tap immediate close!
+        val dismissAwareProvider = object : MediaNotification.Provider {
+            override fun createNotification(
+                mediaSession: MediaSession,
+                mediaButtonPreferences: ImmutableList<CommandButton>,
+                actionFactory: MediaNotification.ActionFactory,
+                onNotificationChangedCallback: MediaNotification.Provider.Callback
+            ): MediaNotification {
+                val wrappedCallback = MediaNotification.Provider.Callback { updated ->
+                    updated.notification.deleteIntent = dismissPendingIntent
+                    onNotificationChangedCallback.onNotificationChanged(updated)
+                }
+                val created = delegateProvider.createNotification(
+                    mediaSession,
+                    mediaButtonPreferences,
+                    actionFactory,
+                    wrappedCallback
+                )
+                created.notification.deleteIntent = dismissPendingIntent
+                return created
+            }
+
+            override fun handleCustomCommand(
+                session: MediaSession,
+                action: String,
+                extras: Bundle
+            ): Boolean {
+                if (action == ACTION_CLOSE_APP) {
+                    performFullCloseAndExit()
+                    return true
+                }
+                return delegateProvider.handleCustomCommand(session, action, extras)
+            }
+        }
+        setMediaNotificationProvider(dismissAwareProvider)
 
         val sessionCallback = object : MediaSession.Callback {
             override fun onConnect(
@@ -222,17 +340,46 @@ class SonoraPlaybackService : MediaSessionService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_CLOSE_APP) {
-            performFullCloseAndExit()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_CLOSE_APP -> {
+                // Cross (X) icon next to Next Song: 1 click immediately closes song & service!
+                performFullCloseAndExit()
+                return START_NOT_STICKY
+            }
+            ACTION_NOTIFICATION_DISMISSED -> {
+                // Swiping/closing the notification itself:
+                // 1st dismiss -> keep song playing & re-post notification!
+                // 2nd dismiss -> stop song & close playback!
+                val engine = SonoraPlaybackEngine.getInstance(applicationContext)
+                if (closedByUserInService || engine.isClosedByUser) {
+                    stopForegroundAndCancelNotification()
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                when (dismissTracker.onNotificationDismissed()) {
+                    NotificationDismissTracker.Outcome.KEEP_PLAYING_AND_REPOST -> {
+                        mediaSession?.let { session ->
+                            onUpdateNotification(session, true)
+                        }
+                        return START_STICKY
+                    }
+                    NotificationDismissTracker.Outcome.STOP_SONG_AND_CLOSE -> {
+                        performStopPlaybackFromDoubleDismiss()
+                        return START_NOT_STICKY
+                    }
+                }
+            }
         }
+
         val engine = SonoraPlaybackEngine.getInstance(applicationContext)
         if (engine.isClosedByUser) {
             stopForegroundAndCancelNotification()
             stopSelf()
             return START_NOT_STICKY
         }
-        return super.onStartCommand(intent, flags, startId)
+        closedByUserInService = false
+        super.onStartCommand(intent, flags, startId)
+        return START_STICKY
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
@@ -241,14 +388,20 @@ class SonoraPlaybackService : MediaSessionService() {
             stopForegroundAndCancelNotification()
             return
         }
-        super.onUpdateNotification(session, startInForegroundRequired)
+        val hasActiveTrack = engine.state.value.currentTrack != null
+        val keepInForeground = startInForegroundRequired || (hasActiveTrack && (engine.exoPlayer.playWhenReady || engine.state.value.isBuffering))
+        super.onUpdateNotification(session, keepInForeground)
     }
 
+    /**
+     * Triggered by a single tap on the Cross (`X`) button next to Next Song in the notification:
+     * immediately stops playback, removes notification, and closes cleanly.
+     */
     private fun performFullCloseAndExit() {
         closedByUserInService = true
+        dismissTracker.reset()
         val engine = SonoraPlaybackEngine.getInstance(applicationContext)
 
-        // Detach session from MediaSessionService first so state changes cannot re-post the notification
         runCatching {
             mediaSession?.let { session ->
                 removeSession(session)
@@ -259,12 +412,33 @@ class SonoraPlaybackService : MediaSessionService() {
 
         engine.shutdownAndCloseApp()
 
-        // Notify MainActivity (even if currently in background) to finish and remove from recents
         runCatching {
             val finishIntent = Intent(ACTION_FINISH_ACTIVITY).setPackage(packageName)
             sendBroadcast(finishIntent)
         }
 
+        stopForegroundAndCancelNotification()
+        stopSelf()
+    }
+
+    /**
+     * Triggered when the user closes/swipes the notification 2 times:
+     * stops the song and closes the playback notification cleanly (distinct from `X` button).
+     */
+    private fun performStopPlaybackFromDoubleDismiss() {
+        closedByUserInService = true
+        dismissTracker.reset()
+        val engine = SonoraPlaybackEngine.getInstance(applicationContext)
+
+        runCatching {
+            mediaSession?.let { session ->
+                removeSession(session)
+                session.release()
+            }
+            mediaSession = null
+        }
+
+        engine.stopAndClear(stopService = false)
         stopForegroundAndCancelNotification()
         stopSelf()
     }
@@ -303,20 +477,34 @@ class SonoraPlaybackService : MediaSessionService() {
         return mediaSession
     }
 
+    /**
+     * Closing/swiping the app away from Recents MUST NOT stop music playback!
+     * Only tear down the service if the user explicitly closed playback via the notification
+     * or if no track is loaded at all.
+     */
     override fun onTaskRemoved(rootIntent: Intent?) {
         val engine = SonoraPlaybackEngine.getInstance(applicationContext)
-        val player = mediaSession?.player
-        if (engine.isClosedByUser || player == null || !player.playWhenReady || player.mediaItemCount == 0) {
+        val hasActiveTrack = engine.state.value.currentTrack != null
+        if (closedByUserInService || engine.isClosedByUser || !hasActiveTrack) {
             stopForegroundAndCancelNotification()
             runCatching {
                 mediaSession?.release()
                 mediaSession = null
             }
             stopSelf()
+            return
+        }
+        // Keep background foreground playback alive and notification pinned when app is closed!
+        mediaSession?.let { session ->
+            onUpdateNotification(session, true)
         }
     }
 
     override fun onDestroy() {
+        runCatching {
+            SonoraPlaybackEngine.getInstance(applicationContext)
+                .exoPlayer.removeListener(dismissResetPlayerListener)
+        }
         stopForegroundAndCancelNotification()
         serviceScope.cancel()
         mediaSession?.release()

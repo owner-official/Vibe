@@ -33,10 +33,14 @@ import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
 import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.json.JSONObject
+import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.io.IOException
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 private const val TAG = "LibreTubeLocal"
 
@@ -479,7 +483,8 @@ object LibreTubeLocalExtractor {
         videoIdOrUrl: String,
         quality: AudioQualityPreference,
         format: AudioFormatPreference,
-        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null
+        streamValidator: ((ResolvedAudioStream) -> Boolean)? = null,
+        onUnvalidatedCandidate: ((ResolvedAudioStream) -> Unit)? = null
     ): ResolvedAudioStream {
         ensureInitialized()
         val service = ServiceList.YouTube
@@ -519,11 +524,6 @@ object LibreTubeLocalExtractor {
             rankStreamsByQuality(alternateFiltered, quality) { it.averageBitrate }
 
         val streamDurationMs = streamInfo.duration.coerceAtLeast(0L) * 1000L
-        // Attach a clean Android mobile User-Agent (no desktop Firefox UA or web cookies) so OkHttpDataSource
-        // never sends `okhttp/4.x`, which googlevideo.com CDNs reject with HTTP 403.
-        val matchedHeaders = mapOf(
-            "User-Agent" to "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
-        )
 
         val candidates = ArrayList<ResolvedAudioStream>(rankedAudio.size + 4)
         val seenUrls = HashSet<String>()
@@ -540,6 +540,9 @@ object LibreTubeLocalExtractor {
                 MediaFormat.WEBMA -> "WebM"
                 else -> audio.format?.name ?: "Audio"
             }
+            // Match exact CDN headers to the signed `&c=` client tag (ANDROID_VR / IOS / TVHTML5 / etc.)
+            // so googlevideo.com never rejects NewPipe audio streams with HTTP 403!
+            val urlHeaders = inferClientHeadersForUrl(audio.content)
             addCandidate(
                 ResolvedAudioStream(
                     url = audio.content,
@@ -548,7 +551,7 @@ object LibreTubeLocalExtractor {
                     bitrateKbps = audio.averageBitrate.coerceAtLeast(0),
                     relatedTracks = relatedTracks,
                     chapters = chapters,
-                    requestHeaders = matchedHeaders,
+                    requestHeaders = urlHeaders,
                     durationMs = streamDurationMs
                 )
             )
@@ -563,7 +566,7 @@ object LibreTubeLocalExtractor {
                     audioCodecLabel = "HLS",
                     relatedTracks = relatedTracks,
                     chapters = chapters,
-                    requestHeaders = matchedHeaders,
+                    requestHeaders = inferClientHeadersForUrl(hlsUrl),
                     durationMs = streamDurationMs
                 )
             )
@@ -582,7 +585,7 @@ object LibreTubeLocalExtractor {
                         bitrateKbps = 128,
                         relatedTracks = relatedTracks,
                         chapters = chapters,
-                        requestHeaders = matchedHeaders,
+                        requestHeaders = inferClientHeadersForUrl(muxed.content),
                         durationMs = streamDurationMs
                     )
                 )
@@ -594,34 +597,57 @@ object LibreTubeLocalExtractor {
         if (streamValidator == null) {
             return candidates.first()
         }
-        return candidates.firstOrNull { streamValidator(it) }
-            ?: throw IllegalStateException("No reachable NewPipe audio stream found for this track.")
+        for (cand in candidates) {
+            onUnvalidatedCandidate?.invoke(cand)
+            if (streamValidator(cand)) {
+                return cand
+            }
+        }
+        throw IllegalStateException("No reachable NewPipe audio stream found for this track.")
     }
 
+    private val urlClientTagRegex = Regex("""(?:[?&]c=|/c/)([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+
     /**
-     * Infers the exact HTTP request headers expected by YouTube's `googlevideo.com` CDN from the
-     * URL's signed `&c=` client tag so ExoPlayer never suffers HTTP 403 User-Agent mismatches.
+     * Extracts YouTube's signed client tag from BOTH query-encoded (`?c=IOS`, `&c=ANDROID_VR`)
+     * AND path-encoded HLS manifest/segment URLs (`.../c/IOS/...`, `.../c/ANDROID_VR/...`).
      */
-    fun inferClientHeadersForUrl(url: String): Map<String, String> {
-        val clientTag = Regex("""[?&]c=([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
-            .find(url)
+    fun extractClientTagFromUrl(url: String): String {
+        if (url.isBlank()) return ""
+        return urlClientTagRegex.find(url)
             ?.groupValues
             ?.getOrNull(1)
             ?.uppercase()
             .orEmpty()
+    }
+
+    fun hasClientTagInUrl(url: String): Boolean = extractClientTagFromUrl(url).isNotBlank()
+
+    /**
+     * Infers the exact HTTP request headers expected by YouTube's `googlevideo.com` CDN from the
+     * URL's signed `c=` or `/c/` client tag so ExoPlayer never suffers HTTP 403 User-Agent mismatches.
+     */
+    fun inferClientHeadersForUrl(url: String): Map<String, String> {
+        val clientTag = extractClientTagFromUrl(url)
 
         return when {
             clientTag == "ANDROID_VR" -> mapOf(
-                "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 14; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                "User-Agent" to "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
             )
-            clientTag == "IOS" -> mapOf(
+            clientTag == "IOS" || clientTag == "IOS_MUSIC" -> mapOf(
                 "User-Agent" to "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            )
+            clientTag == "VISIONOS" -> mapOf(
+                "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15"
             )
             clientTag == "ANDROID_CREATOR" -> mapOf(
                 "User-Agent" to "com.google.android.apps.youtube.creator/24.30.100 (Linux; U; Android 14) gzip"
             )
             clientTag == "ANDROID_TESTSUITE" -> mapOf(
-                "User-Agent" to "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip"
+                "User-Agent" to "com.google.android.youtube/1.9 (Linux; U; Android 13) gzip"
+            )
+            clientTag == "ANDROID_MUSIC" -> mapOf(
+                "User-Agent" to "com.google.android.apps.youtube.music/8.10.52 (Linux; U; Android 14) gzip"
             )
             clientTag.startsWith("ANDROID") -> mapOf(
                 "User-Agent" to "com.google.android.youtube/20.11.40 (Linux; U; Android 14) gzip"
@@ -636,12 +662,146 @@ object LibreTubeLocalExtractor {
                 "Origin" to "https://www.youtube.com",
                 "Referer" to "https://www.youtube.com/"
             )
+            clientTag == "WEB" || clientTag == "WEB_REMIX" || clientTag == "WEB_EMBEDDED_PLAYER" -> mapOf(
+                "User-Agent" to DEFAULT_BROWSER_UA,
+                "Origin" to "https://www.youtube.com",
+                "Referer" to "https://www.youtube.com/"
+            )
             else -> mapOf(
                 "User-Agent" to BotBypassAudioResolver.DEFAULT_MOBILE_USER_AGENT,
                 "Origin" to "https://www.youtube.com",
                 "Referer" to "https://www.youtube.com/"
             )
         }
+    }
+
+    /**
+     * Resolves CDN request headers for [url], preserving exact client-version headers in
+     * [preferredHeaders] whenever their `User-Agent` already matches the URL's signed client family
+     * (e.g., `ANDROID_VR 1.65.10` or `IOS 19.45.4`) and correcting mismatched/missing headers via
+     * [inferClientHeadersForUrl].
+     */
+    fun resolveEffectiveHeadersForUrl(
+        url: String,
+        preferredHeaders: Map<String, String>
+    ): Map<String, String> {
+        val isGoogleVideo = url.contains("googlevideo.com", ignoreCase = true)
+        val clientTag = if (isGoogleVideo) extractClientTagFromUrl(url) else ""
+        if (clientTag.isBlank()) {
+            return preferredHeaders
+        }
+        val preferredUa = preferredHeaders.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            .orEmpty()
+        if (preferredUa.isNotBlank() && isUserAgentCompatibleWithClientTag(preferredUa, clientTag)) {
+            return preferredHeaders
+        }
+        return inferClientHeadersForUrl(url)
+    }
+
+    internal fun isUserAgentCompatibleWithClientTag(userAgent: String, clientTag: String): Boolean {
+        val ua = userAgent.lowercase()
+        val tag = clientTag.uppercase()
+        return when {
+            tag == "ANDROID_VR" -> ua.contains("youtube.vr.oculus")
+            tag == "IOS" || tag == "IOS_MUSIC" -> ua.contains("com.google.ios.youtube")
+            tag == "VISIONOS" -> ua.contains("safari") && !ua.contains("chrome")
+            tag == "ANDROID_CREATOR" -> ua.contains("youtube.creator")
+            tag == "ANDROID_TESTSUITE" -> ua.contains("com.google.android.youtube")
+            tag == "ANDROID_MUSIC" -> ua.contains("youtube.music")
+            tag.startsWith("ANDROID") -> ua.contains("com.google.android.youtube")
+            tag.startsWith("TVHTML5") -> ua.contains("cobalt")
+            tag == "WEB_SAFARI" -> ua.contains("safari") && !ua.contains("chrome")
+            tag == "MWEB" -> ua.contains("mobile")
+            tag.startsWith("WEB") -> ua.contains("mozilla/5.0") && !ua.contains("com.google.")
+            else -> true
+        }
+    }
+
+    /**
+     * Fetches YouTube's live `signatureTimestamp` (`sts`) via NewPipeExtractor's cached JS player
+     * manager so TVHTML5 / WEB InnerTube clients return decryptable streams for copyrighted music.
+     */
+    fun getSignatureTimestampOrNull(videoId: String): Int? {
+        if (videoId.length != 11) return null
+        ensureInitialized()
+        return runCatching {
+            YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId)
+        }.onFailure {
+            Log.d(TAG, "getSignatureTimestamp failed for $videoId: ${it.message}")
+        }.getOrNull()
+    }
+
+    /**
+     * Extracts a playable `googlevideo.com` URL from an InnerTube format object — supporting BOTH
+     * direct `url` fields AND `signatureCipher` / `cipher` fields (used by TVHTML5 / WEB clients on
+     * copyrighted YouTube Music songs) — and deobfuscates YouTube's `n`-parameter throttling when
+     * present via NewPipeExtractor's bundled Rhino JS player manager.
+     */
+    fun resolveFormatStreamUrl(videoId: String, formatJson: JSONObject): String? {
+        val directUrl = formatJson.optString("url").takeIf { it.startsWith("http", ignoreCase = true) }
+        val rawUrl = if (directUrl != null) {
+            directUrl
+        } else {
+            val cipherRaw = formatJson.optString("signatureCipher")
+                .ifBlank { formatJson.optString("cipher") }
+                .trim()
+            if (cipherRaw.isBlank()) return null
+            decipherSignatureCipherUrl(videoId, cipherRaw) ?: return null
+        }
+        return deobfuscateThrottlingParam(videoId, rawUrl)
+    }
+
+    internal fun parseQueryParams(rawQuery: String): Map<String, String> {
+        val params = LinkedHashMap<String, String>()
+        rawQuery.split("&").forEach { pair ->
+            if (pair.isBlank()) return@forEach
+            val idx = pair.indexOf('=')
+            if (idx <= 0) return@forEach
+            val key = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }
+                .getOrDefault(pair.substring(0, idx))
+            val value = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }
+                .getOrDefault(pair.substring(idx + 1))
+            params[key] = value
+        }
+        return params
+    }
+
+    private fun decipherSignatureCipherUrl(videoId: String, cipherRaw: String): String? {
+        val params = parseQueryParams(cipherRaw)
+        val baseUrl = params["url"]?.takeIf { it.startsWith("http", ignoreCase = true) } ?: return null
+        val obfuscatedSig = params["s"]?.takeIf { it.isNotBlank() } ?: return baseUrl
+        val sigParamName = params["sp"]?.takeIf { it.isNotBlank() } ?: "sig"
+        ensureInitialized()
+        val decryptedSig = runCatching {
+            YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, obfuscatedSig)
+        }.onFailure {
+            Log.d(TAG, "Signature decipher failed for $videoId: ${it.message}")
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        val sep = if (baseUrl.contains("?")) "&" else "?"
+        val encodedSig = runCatching { URLEncoder.encode(decryptedSig, "UTF-8") }.getOrDefault(decryptedSig)
+        return "$baseUrl$sep$sigParamName=$encodedSig"
+    }
+
+    private fun deobfuscateThrottlingParam(videoId: String, url: String): String {
+        if (!url.contains("googlevideo.com", ignoreCase = true)) return url
+        val hasNParam = url.contains("&n=", ignoreCase = true) ||
+            url.contains("?n=", ignoreCase = true) ||
+            url.contains("/n/", ignoreCase = true)
+        if (!hasNParam || videoId.length != 11) return url
+        val clientTag = extractClientTagFromUrl(url)
+        // Mobile VR / iOS URLs already receive unthrottled CDN URLs; only run JS n-deobfuscation
+        // on TV / Web / Android streams that actually suffer n-parameter 403/throttling.
+        if (clientTag == "ANDROID_VR" || clientTag == "IOS" || clientTag == "VISIONOS") {
+            return url
+        }
+        ensureInitialized()
+        return runCatching {
+            YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, url)
+                .takeIf { it.startsWith("http", ignoreCase = true) }
+                ?: url
+        }.getOrDefault(url)
     }
 
     /**

@@ -16,8 +16,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import com.example.model.AppThemeMode
+import com.example.util.DevicePerformanceProfile
+import com.example.util.LocalPerformanceProfile
 
 private val SonoraDarkColorScheme = darkColorScheme(
     primary = CoralCrimson,
@@ -170,12 +173,15 @@ fun SonoraTheme(
         }
     }
 
+    val perfProfile = remember(context) { DevicePerformanceProfile.detect(context) }
+
     MaterialTheme(
         colorScheme = coverAdaptedScheme,
         typography = Typography
     ) {
         CompositionLocalProvider(
             LocalCoverPalette provides coverPalette,
+            LocalPerformanceProfile provides perfProfile,
             LocalContentColor provides coverAdaptedScheme.onBackground
         ) {
             content()

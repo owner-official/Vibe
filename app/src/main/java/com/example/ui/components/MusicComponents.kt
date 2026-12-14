@@ -113,13 +113,16 @@ fun ArtworkImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(12.dp),
-    fallbackDrawable: Int = R.drawable.img_default_album_art
+    fallbackDrawable: Int = R.drawable.img_default_album_art,
+    maxDecodePx: Int? = null
 ) {
     val context = LocalContext.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val upgradedUrl = remember(url) { ArtworkUrlHelper.upgrade(url) }
     var activeUrl by remember(upgradedUrl) { mutableStateOf(upgradedUrl) }
     val coilModel = remember(activeUrl) { ArtworkUrlHelper.toCoilModel(activeUrl) }
     val isLocalFile = remember(activeUrl) { ArtworkUrlHelper.isLocalUri(activeUrl) }
+    val decodePx = maxDecodePx ?: perf.artworkThumbnailMaxPx
 
     if (coilModel == null) {
         Image(
@@ -129,11 +132,13 @@ fun ArtworkImage(
             modifier = modifier.clip(shape)
         )
     } else {
-        val request = remember(coilModel, isLocalFile, context) {
+        val request = remember(coilModel, isLocalFile, context, decodePx, perf.coilCrossfadeMs, perf.allowRgb565) {
             ImageRequest.Builder(context)
                 .data(coilModel)
-                .crossfade(if (isLocalFile) 0 else 220)
+                .size(decodePx)
+                .crossfade(if (isLocalFile) 0 else perf.coilCrossfadeMs)
                 .allowHardware(true)
+                .allowRgb565(perf.allowRgb565)
                 .build()
         }
         AsyncImage(
@@ -148,7 +153,7 @@ fun ArtworkImage(
                 }
             },
             contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.High,
+            filterQuality = if (perf.isLowRamDevice) FilterQuality.Low else FilterQuality.Medium,
             modifier = modifier.clip(shape)
         )
     }

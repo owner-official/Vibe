@@ -83,34 +83,47 @@ fun OwnerRgbLogoOrb(
     showWaves: Boolean = true,
     ringWidth: Dp = 2.0.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "owner_rgb_orb")
-    val spinDeg by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 3200 else 5000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rgb_ring_spin"
-    )
-    val wavePhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 2200 else 3400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rgb_wave_phase"
-    )
-    val breathPulse by transition.animateFloat(
-        initialValue = 0.80f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 1100 else 2100, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "rgb_breath_pulse"
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val spinDeg: Float
+    val wavePhase: Float
+    val breathPulse: Float
+    if (perf.enableAmbientAnimations) {
+        val transition = rememberInfiniteTransition(label = "owner_rgb_orb")
+        val s by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isPlaying) 3200 else 5000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "rgb_ring_spin"
+        )
+        val w by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isPlaying) 2200 else 3400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "rgb_wave_phase"
+        )
+        val b by transition.animateFloat(
+            initialValue = 0.80f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = if (isPlaying) 1100 else 2100, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "rgb_breath_pulse"
+        )
+        spinDeg = s
+        wavePhase = w
+        breathPulse = b
+    } else {
+        spinDeg = 0f
+        wavePhase = 0.35f
+        breathPulse = 0.90f
+    }
 
     val spectrum = remember(accentColor) {
         listOf(
@@ -135,10 +148,10 @@ fun OwnerRgbLogoOrb(
                 // 1. Soft GPU-feathered RGB ambient corona glow radiating from BENEATH the circle
                 val coronaRadius = baseRadius * (1.38f + 0.08f * breathPulse)
                 rotate(degrees = spinDeg, pivot = center) {
-                    // Layered concentric soft-alpha strokes create buttery true optical Gaussian falloff on GPU
-                    val glowLayers = 5
+                    // Fewer glow layers on low-RAM phones for zero overdraw
+                    val glowLayers = if (perf.enableAmbientAnimations) 5 else 2
                     for (layer in 0 until glowLayers) {
-                        val frac = layer.toFloat() / (glowLayers - 1).toFloat()
+                        val frac = layer.toFloat() / (glowLayers - 1).coerceAtLeast(1).toFloat()
                         val r = baseRadius * (1.02f + frac * 0.24f)
                         val strokePx = baseRadius * (0.14f + frac * 0.14f)
                         val alpha = ((1f - frac).pow(1.65f) * 0.34f * breathPulse * boost).coerceIn(0f, 0.42f)
@@ -155,7 +168,7 @@ fun OwnerRgbLogoOrb(
                 }
 
                 // 2. Three staggered soft-blurred RGB waves expanding smoothly out from underneath the boundary
-                if (showWaves) {
+                if (showWaves && perf.enableAmbientAnimations) {
                     val waveCount = 3
                     val maxSpread = baseRadius * if (isPlaying) 0.64f else 0.48f
 
@@ -288,23 +301,28 @@ fun ShimmeringBrandText(
     maxLines: Int = 1
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val perf = com.example.util.LocalPerformanceProfile.current
     var measuredWidthPx by remember { mutableFloatStateOf(380f) }
 
-    val transition = rememberInfiniteTransition(label = "brand_text_shimmer")
-    // 0.0 -> 0.72 performs the silky shimmer glide; 0.72 -> 1.0 rests briefly for refined luxury pacing
-    val rawPhase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = durationMillis, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shimmer_cycle"
-    )
-    val sweepFraction = if (rawPhase <= 0.74f) {
-        ShimmerSweepEasing.transform((rawPhase / 0.74f).coerceIn(0f, 1f))
+    val sweepFraction = if (perf.enableAmbientAnimations) {
+        val transition = rememberInfiniteTransition(label = "brand_text_shimmer")
+        // 0.0 -> 0.72 performs the silky shimmer glide; 0.72 -> 1.0 rests briefly for refined luxury pacing
+        val rawPhase by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = durationMillis, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "shimmer_cycle"
+        )
+        if (rawPhase <= 0.74f) {
+            ShimmerSweepEasing.transform((rawPhase / 0.74f).coerceIn(0f, 1f))
+        } else {
+            1.15f // off-edge rest phase
+        }
     } else {
-        1.15f // off-edge rest phase
+        0.48f
     }
 
     val baseInk = if (isDark) Color(0xFFDDE7FF) else Color(0xFF14182B)
@@ -366,16 +384,22 @@ fun OwnerBrandTitle(
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val transition = rememberInfiniteTransition(label = "brand_sub_pulse")
-    val livePulse by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1300, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "live_dot_pulse"
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val livePulse = if (isPlaying && perf.enableAmbientAnimations) {
+        val transition = rememberInfiniteTransition(label = "brand_sub_pulse")
+        val p by transition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1300, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "live_dot_pulse"
+        )
+        p
+    } else {
+        0.92f
+    }
 
     Row(
         modifier = modifier.padding(start = 4.dp),
