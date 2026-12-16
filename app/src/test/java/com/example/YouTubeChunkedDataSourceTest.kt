@@ -418,4 +418,398 @@ class YouTubeChunkedDataSourceTest {
             ds.close()
         }
     }
+
+    @Test
+    fun progressiveWildcardContentRangeStreamsBeyondInitial768KbSlice() {
+        val totalSize = 960 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 29 + 3) and 0xFF).toByte() }
+        val url = "https://cdn.example.com/audio.aac"
+
+        val wildcardServer = object : BaseDataSource(true) {
+            private var start = 0
+            private var remaining = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                val pos = dataSpec.position.toInt().coerceIn(0, expected.size)
+                val len = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.length.toInt(), expected.size - pos)
+                } else {
+                    expected.size - pos
+                }
+                start = pos
+                remaining = len.coerceAtLeast(0)
+                headers = if (len > 0) {
+                    mapOf(
+                        "Content-Range" to listOf("bytes $pos-${pos + len - 1}/*"),
+                        "Content-Length" to listOf(len.toString())
+                    )
+                } else emptyMap()
+                return remaining.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (remaining <= 0) return C.RESULT_END_OF_INPUT
+                val toRead = minOf(length, remaining)
+                System.arraycopy(expected, start, buffer, offset, toRead)
+                start += toRead
+                remaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(wildcardServer)
+        try {
+            val opened = ds.open(DataSpec(Uri.parse(url)))
+            assertEquals(C.LENGTH_UNSET.toLong(), opened)
+
+            val out = ByteArray(totalSize)
+            var totalRead = 0
+            val tmp = ByteArray(32 * 1024)
+            while (totalRead < totalSize) {
+                val n = ds.read(tmp, 0, tmp.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, totalRead, n)
+                totalRead += n
+            }
+            assertEquals(totalSize, totalRead)
+            assertArrayEquals(expected, out)
+        } finally {
+            ds.close()
+        }
+
+        val seekOffset = 800 * 1024
+        val dsSeek = YouTubeChunkedDataSource(wildcardServer)
+        try {
+            val openedSeek = dsSeek.open(DataSpec(Uri.parse(url), seekOffset.toLong(), C.LENGTH_UNSET.toLong(), null))
+            assertEquals(C.LENGTH_UNSET.toLong(), openedSeek)
+
+            val expectedTail = expected.copyOfRange(seekOffset, totalSize)
+            val tailOut = ByteArray(expectedTail.size)
+            var tailRead = 0
+            val tmp = ByteArray(32 * 1024)
+            while (tailRead < tailOut.size) {
+                val n = dsSeek.read(tmp, 0, tmp.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, tailOut, tailRead, n)
+                tailRead += n
+            }
+            assertEquals(expectedTail.size, tailRead)
+            assertArrayEquals(expectedTail, tailOut)
+        } finally {
+            dsSeek.close()
+        }
+    }
+
+    @Test
+    fun progressive200OkWithoutContentRangeReopensUnboundedAndStreamsFullSong() {
+        val totalSize = 960 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 23 + 9) and 0xFF).toByte() }
+        val url = "https://cdn.example.com/song.m4a"
+        var openCount = 0
+
+        val plain200Server = object : BaseDataSource(true) {
+            private var start = 0
+            private var remaining = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                openCount++
+                currentUri = dataSpec.uri
+                val pos = dataSpec.position.toInt().coerceIn(0, expected.size)
+                val len = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.length.toInt(), expected.size - pos)
+                } else {
+                    expected.size - pos
+                }
+                start = pos
+                remaining = len.coerceAtLeast(0)
+                headers = mapOf("Content-Length" to listOf(remaining.toString()))
+                return remaining.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (remaining <= 0) return C.RESULT_END_OF_INPUT
+                val toRead = minOf(length, remaining)
+                System.arraycopy(expected, start, buffer, offset, toRead)
+                start += toRead
+                remaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(plain200Server)
+        try {
+            val opened = ds.open(DataSpec(Uri.parse(url)))
+            assertEquals(totalSize.toLong(), opened)
+            assertEquals(2, openCount)
+
+            val out = ByteArray(totalSize)
+            var totalRead = 0
+            val tmp = ByteArray(32 * 1024)
+            while (totalRead < totalSize) {
+                val n = ds.read(tmp, 0, tmp.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, totalRead, n)
+                totalRead += n
+            }
+            assertEquals(totalSize, totalRead)
+            assertArrayEquals(expected, out)
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun youtubeChunkedMissingClenMidSeekDoesNotTruncateWithPerChunkContentLength() {
+        val totalSize = 960 * 1024
+        val seekOffset = 600 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 11 + 17) and 0xFF).toByte() }
+        // Intentionally NO clen= query parameter
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4"
+
+        val noContentRangeHeaderServer = object : BaseDataSource(true) {
+            private var activeStart = 0
+            private var activeRemaining = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                if (dataSpec.uri.getQueryParameter("range") != null) {
+                    throw HttpDataSource.InvalidResponseCodeException(
+                        403, "Rejected", null, emptyMap(), dataSpec, ByteArray(0)
+                    )
+                }
+                val pos = dataSpec.position.toInt().coerceAtLeast(0)
+                if (pos >= expected.size) {
+                    throw HttpDataSource.InvalidResponseCodeException(
+                        416, "Range Not Satisfiable", null, emptyMap(), dataSpec, ByteArray(0)
+                    )
+                }
+                val len = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.length.toInt(), expected.size - pos)
+                } else {
+                    expected.size - pos
+                }
+                activeStart = pos
+                activeRemaining = len.coerceAtLeast(0)
+                // Only per-chunk wildcard Content-Range returned (no /total) alongside per-chunk Content-Length!
+                headers = mapOf(
+                    "Content-Range" to listOf("bytes $pos-${pos + activeRemaining - 1}/*"),
+                    "Content-Length" to listOf(activeRemaining.toString())
+                )
+                return activeRemaining.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (activeRemaining <= 0) return C.RESULT_END_OF_INPUT
+                val toRead = minOf(length, activeRemaining)
+                System.arraycopy(expected, activeStart, buffer, offset, toRead)
+                activeStart += toRead
+                activeRemaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(noContentRangeHeaderServer)
+        try {
+            ds.open(DataSpec(Uri.parse(url), seekOffset.toLong(), C.LENGTH_UNSET.toLong(), null))
+            val expectedTail = expected.copyOfRange(seekOffset, totalSize)
+            val out = ByteArray(expectedTail.size)
+            var totalRead = 0
+            val tmp = ByteArray(16 * 1024)
+            while (totalRead < out.size) {
+                val n = ds.read(tmp, 0, tmp.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, totalRead, n)
+                totalRead += n
+            }
+            assertEquals(expectedTail.size, totalRead)
+            assertArrayEquals(expectedTail, out)
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun youtubeChunkedZeroByteQueryRangeFallsBackToHttpRange() {
+        val totalSize = 900 * 1024
+        val expected = ByteArray(totalSize) { idx -> ((idx * 37 + 1) and 0xFF).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=$totalSize"
+
+        val zeroByteQueryServer = object : BaseDataSource(true) {
+            private var activeStart = 0
+            private var activeRemaining = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                val rangeParam = dataSpec.uri.getQueryParameter("range")
+                if (rangeParam != null) {
+                    val parts = rangeParam.split("-")
+                    val start = parts[0].toInt()
+                    val end = parts[1].toInt()
+                    if (start >= 384 * 1024) {
+                        // Simulate silent 200 OK with 0 bytes on chunk 2+
+                        activeStart = start
+                        activeRemaining = 0
+                        headers = mapOf("Content-Length" to listOf("0"))
+                        return 0L
+                    }
+                    activeStart = start
+                    activeRemaining = (minOf(end, expected.lastIndex) - start + 1).coerceAtLeast(0)
+                    headers = mapOf("Content-Length" to listOf(activeRemaining.toString()))
+                    return activeRemaining.toLong()
+                }
+                val pos = dataSpec.position.toInt().coerceIn(0, expected.size)
+                val len = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                    minOf(dataSpec.length.toInt(), expected.size - pos)
+                } else {
+                    expected.size - pos
+                }
+                activeStart = pos
+                activeRemaining = len.coerceAtLeast(0)
+                headers = mapOf(
+                    "Content-Range" to listOf("bytes $pos-${pos + len - 1}/$totalSize"),
+                    "Content-Length" to listOf(activeRemaining.toString())
+                )
+                return activeRemaining.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (activeRemaining <= 0) return C.RESULT_END_OF_INPUT
+                val toRead = minOf(length, activeRemaining)
+                System.arraycopy(expected, activeStart, buffer, offset, toRead)
+                activeStart += toRead
+                activeRemaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(zeroByteQueryServer)
+        try {
+            val opened = ds.open(DataSpec(Uri.parse(url)))
+            assertEquals(totalSize.toLong(), opened)
+
+            val out = ByteArray(totalSize)
+            var totalRead = 0
+            val tmp = ByteArray(16 * 1024)
+            while (totalRead < totalSize) {
+                val n = ds.read(tmp, 0, tmp.size)
+                if (n == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(tmp, 0, out, totalRead, n)
+                totalRead += n
+            }
+            assertEquals(totalSize, totalRead)
+            assertArrayEquals(expected, out)
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test(expected = IOException::class)
+    fun youtubeChunkedDoubleEmptyEofThrowsInsteadOfSilentEof() {
+        val totalSize = 1800 * 1024
+        val firstChunk = ByteArray(384 * 1024) { idx -> (idx and 0xFF).toByte() }
+        val url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=$totalSize"
+
+        val stuckAfter384KbServer = object : BaseDataSource(true) {
+            private var activeStart = 0
+            private var activeRemaining = 0
+            private var currentUri: Uri? = null
+            private var headers: Map<String, List<String>> = emptyMap()
+
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                val rangeParam = dataSpec.uri.getQueryParameter("range")
+                if (rangeParam != null) {
+                    val start = rangeParam.substringBefore("-").toInt()
+                    val end = rangeParam.substringAfter("-").toInt()
+                    if (start >= firstChunk.size) {
+                        activeRemaining = 0
+                        headers = mapOf("Content-Length" to listOf("0"))
+                        return 0L
+                    }
+                    activeStart = start
+                    activeRemaining = (minOf(end, firstChunk.lastIndex) - start + 1).coerceAtLeast(0)
+                    headers = mapOf("Content-Length" to listOf(activeRemaining.toString()))
+                    return activeRemaining.toLong()
+                }
+                // Even HTTP Range returns 0 bytes after first chunk!
+                activeRemaining = 0
+                headers = emptyMap()
+                return 0L
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (activeRemaining <= 0) return C.RESULT_END_OF_INPUT
+                val toRead = minOf(length, activeRemaining)
+                System.arraycopy(firstChunk, activeStart, buffer, offset, toRead)
+                activeStart += toRead
+                activeRemaining -= toRead
+                return toRead
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() { currentUri = null }
+        }
+
+        val ds = YouTubeChunkedDataSource(stuckAfter384KbServer)
+        try {
+            ds.open(DataSpec(Uri.parse(url)))
+            val buf = ByteArray(32 * 1024)
+            while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {
+                // Consume until exception is thrown
+            }
+        } finally {
+            ds.close()
+        }
+    }
+
+    @Test
+    fun hybridFailureFeedbackDemotesPreferredEngine() {
+        BotBypassAudioResolver.resetHybridEngineStats()
+        try {
+            assertEquals(
+                BotBypassAudioResolver.HybridAudioEngine.INNERTUBE_M4A,
+                BotBypassAudioResolver.getPreferredHybridEngine()
+            )
+            BotBypassAudioResolver.reportPlaybackFailure(
+                ResolvedAudioStream(
+                    url = "https://rr1---sn.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR",
+                    resolvedVia = "YT Music Android VR",
+                    audioCodecLabel = "M4A"
+                )
+            )
+            assertFalse(
+                BotBypassAudioResolver.getPreferredHybridEngine() ==
+                    BotBypassAudioResolver.HybridAudioEngine.INNERTUBE_M4A
+            )
+        } finally {
+            BotBypassAudioResolver.resetHybridEngineStats()
+        }
+    }
 }
+

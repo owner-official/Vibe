@@ -128,6 +128,14 @@ class YouTubeChunkedDataSource(
                     for (attempt in 0 until 3) {
                         try {
                             val opened = upstream.open(directSpec)
+                            if (opened == 0L && boundedLen > 0L) {
+                                Log.w(TAG, "YouTube single-shot query-range returned 0 bytes; falling back to standard HTTP Range")
+                                closeUpstreamQuietly()
+                                singleShotUseQueryRange = false
+                                val openedFallback = openProgressiveWithRetry(cleanSpec)
+                                ensureRangeHonoredIfSeeking(dataSpec.position)
+                                return openedFallback
+                            }
                             return if (opened != C.LENGTH_UNSET.toLong()) opened else boundedLen
                         } catch (e: HttpDataSource.InvalidResponseCodeException) {
                             if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
@@ -249,9 +257,8 @@ class YouTubeChunkedDataSource(
         }
 
         var isBoundedActive = useBoundedSlice
-        var activeFirstSpec = firstSpec
-        val openedLen = try {
-            openProgressiveWithRetry(activeFirstSpec)
+        var openedLen = try {
+            openProgressiveWithRetry(firstSpec)
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             if (useBoundedSlice &&
                 (e.responseCode == 403 || e.responseCode == 400 ||
@@ -260,7 +267,6 @@ class YouTubeChunkedDataSource(
                 Log.w(TAG, "Bounded progressive Range rejected (${e.responseCode}); falling back to unchunked GET")
                 closeUpstreamQuietly()
                 isBoundedActive = false
-                activeFirstSpec = dataSpec
                 openProgressiveWithRetry(dataSpec)
             } else {
                 throw e
@@ -271,9 +277,10 @@ class YouTubeChunkedDataSource(
             ensureRangeHonoredIfSeeking(dataSpec.position)
         }
 
+        var hasContentRange = hasContentRangeHeader(upstream.responseHeaders)
         val totalSizeFromRange = parseContentRangeTotal(upstream.responseHeaders)
         if (isBoundedActive && totalSizeFromRange > 0L) {
-            // Server honored HTTP 206 Partial Content! Track total stream length and fetch rolling slices.
+            // Server honored HTTP 206 Partial Content with known total! Track total stream length and fetch rolling slices.
             progressiveChunked = true
             currentChunkPlanned = openedLen.takeIf { it > 0L } ?: initialSliceLen
             val available = (totalSizeFromRange - dataSpec.position).coerceAtLeast(0L)
@@ -286,6 +293,30 @@ class YouTubeChunkedDataSource(
             return remainingBytes
         }
 
+        if (isBoundedActive && hasContentRange) {
+            // Server honored HTTP 206 Partial Content with wildcard total (`bytes 0-786431/*`).
+            // Keep progressive chunked slicing active without artificially clamping file length to 768 KB!
+            progressiveChunked = true
+            currentChunkPlanned = openedLen.takeIf { it > 0L } ?: initialSliceLen
+            remainingBytes = requestedLen
+            totalKnownEnd = if (requestedLen != C.LENGTH_UNSET.toLong()) {
+                dataSpec.position + requestedLen
+            } else {
+                C.LENGTH_UNSET.toLong()
+            }
+            return remainingBytes
+        }
+
+        // If our bounded 768 KB Range probe received 200 OK (no Content-Range) at position 0,
+        // reopen with the full unbounded spec so upstream never truncates playback at 768 KB!
+        if (isBoundedActive && !hasContentRange && dataSpec.position == 0L) {
+            closeUpstreamQuietly()
+            isBoundedActive = false
+            openedLen = openProgressiveWithRetry(dataSpec)
+            currentUri = upstream.uri ?: dataSpec.uri
+            hasContentRange = hasContentRangeHeader(upstream.responseHeaders)
+        }
+
         // Server returned full 200 OK or non-ranged response: stream normally with transparent reconnects
         progressiveChunked = false
         if (openedLen != C.LENGTH_UNSET.toLong() && openedLen >= 0L) {
@@ -295,26 +326,29 @@ class YouTubeChunkedDataSource(
                 openedLen
             }
             totalKnownEnd = dataSpec.position + remainingBytes
-        } else {
-            val totalSize = parseTotalSizeFromHeaders(upstream.responseHeaders)
-            if (totalSize > 0L) {
-                val available = (totalSize - dataSpec.position).coerceAtLeast(0L)
-                remainingBytes = if (requestedLen != C.LENGTH_UNSET.toLong()) {
-                    min(requestedLen, available)
-                } else {
-                    available
-                }
-                totalKnownEnd = dataSpec.position + remainingBytes
-            } else {
-                remainingBytes = requestedLen
-                totalKnownEnd = if (requestedLen != C.LENGTH_UNSET.toLong()) {
-                    dataSpec.position + requestedLen
-                } else {
-                    C.LENGTH_UNSET.toLong()
-                }
-            }
+            return remainingBytes
         }
-        return openedLen
+
+        val totalSize = parseContentRangeTotal(upstream.responseHeaders).takeIf { it > 0L }
+            ?: if (!hasContentRange && dataSpec.position == 0L) parseContentLengthOnly(upstream.responseHeaders) else -1L
+        if (totalSize > 0L) {
+            val available = (totalSize - dataSpec.position).coerceAtLeast(0L)
+            remainingBytes = if (requestedLen != C.LENGTH_UNSET.toLong()) {
+                min(requestedLen, available)
+            } else {
+                available
+            }
+            totalKnownEnd = dataSpec.position + remainingBytes
+            return remainingBytes
+        }
+
+        remainingBytes = requestedLen
+        totalKnownEnd = if (requestedLen != C.LENGTH_UNSET.toLong()) {
+            dataSpec.position + requestedLen
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
+        return requestedLen
     }
 
     @Throws(IOException::class)
@@ -460,7 +494,8 @@ class YouTubeChunkedDataSource(
         }
 
         if (remainingBytes == C.LENGTH_UNSET.toLong()) {
-            val totalSize = parseTotalSizeFromHeaders(upstream.responseHeaders)
+            // Never read per-chunk Content-Length as the total stream length — only use Content-Range /total!
+            val totalSize = parseContentRangeTotal(upstream.responseHeaders)
             if (totalSize > 0L) {
                 remainingBytes = (totalSize - nextOffset).coerceAtLeast(0L)
                 totalKnownEnd = totalSize
@@ -510,12 +545,20 @@ class YouTubeChunkedDataSource(
         if (cleanSpec.position > 0L) {
             ensureRangeHonoredIfSeeking(cleanSpec.position)
         }
-        val total = parseTotalSizeFromHeaders(upstream.responseHeaders)
+        val total = parseContentRangeTotal(upstream.responseHeaders).takeIf { it > 0L }
+            ?: if (!hasContentRangeHeader(upstream.responseHeaders) &&
+                cleanSpec.position == 0L &&
+                cleanSpec.length == C.LENGTH_UNSET.toLong()
+            ) parseContentLengthOnly(upstream.responseHeaders) else -1L
         if (total > 0L) {
             val available = (total - cleanSpec.position).coerceAtLeast(0L)
             remainingBytes = if (cleanSpec.length != C.LENGTH_UNSET.toLong()) min(cleanSpec.length, available) else available
             totalKnownEnd = cleanSpec.position + remainingBytes
             return remainingBytes
+        }
+        if (opened != C.LENGTH_UNSET.toLong() && opened >= 0L) {
+            remainingBytes = if (cleanSpec.length != C.LENGTH_UNSET.toLong()) min(cleanSpec.length, opened) else opened
+            totalKnownEnd = cleanSpec.position + remainingBytes
         }
         return opened
     }
@@ -543,7 +586,7 @@ class YouTubeChunkedDataSource(
             ensureRangeHonoredIfSeeking(nextOffset)
         }
         if (remainingBytes == C.LENGTH_UNSET.toLong()) {
-            val total = parseTotalSizeFromHeaders(upstream.responseHeaders)
+            val total = parseContentRangeTotal(upstream.responseHeaders)
             if (total > 0L) {
                 val available = (total - nextOffset).coerceAtLeast(0L)
                 remainingBytes = available
@@ -650,6 +693,7 @@ class YouTubeChunkedDataSource(
     @Throws(IOException::class)
     private fun readBoundedSingleShot(buffer: ByteArray, offset: Int, length: Int): Int {
         var lastError: IOException? = null
+        var emptyEofsSinceProgress = 0
         for (attempt in 0 until MAX_MID_READ_RECONNECTS) {
             val readCount = try {
                 upstream.read(buffer, offset, length)
@@ -665,6 +709,10 @@ class YouTubeChunkedDataSource(
 
             if (readCount == C.RESULT_END_OF_INPUT) {
                 if (remainingBytes > 0L) {
+                    emptyEofsSinceProgress++
+                    if (emptyEofsSinceProgress >= 2) {
+                        throw IOException("Bounded segment returned repeated empty EOFs at offset $nextOffset ($remainingBytes bytes remaining)")
+                    }
                     Log.w(TAG, "Premature EOF in bounded segment at $nextOffset ($remainingBytes bytes remaining); reconnecting")
                     closeUpstreamQuietly()
                     if (!reopenBoundedSingleShotRemainder()) {
@@ -676,6 +724,7 @@ class YouTubeChunkedDataSource(
             }
 
             if (readCount > 0) {
+                emptyEofsSinceProgress = 0
                 nextOffset += readCount
                 if (remainingBytes > 0L) {
                     remainingBytes = (remainingBytes - readCount).coerceAtLeast(0L)
@@ -714,9 +763,15 @@ class YouTubeChunkedDataSource(
                     return C.RESULT_END_OF_INPUT
                 }
                 if (bytesInFinishedChunk == 0L) {
-                    zeroByteChunks++
-                    if (zeroByteChunks >= 2) {
-                        return C.RESULT_END_OF_INPUT
+                    if (useQueryRange) {
+                        Log.w(TAG, "YouTube query-range chunk returned 0 bytes at offset $nextOffset; falling back to HTTP Range")
+                        useQueryRange = false
+                        zeroByteChunks = 0
+                    } else {
+                        zeroByteChunks++
+                        if (zeroByteChunks >= 2) {
+                            throw IOException("YouTube upstream returned empty chunk (0 bytes) at offset $nextOffset")
+                        }
                     }
                 } else {
                     zeroByteChunks = 0
@@ -761,10 +816,16 @@ class YouTubeChunkedDataSource(
             }
 
             if (readCount == C.RESULT_END_OF_INPUT) {
+                val hasKnownRemaining = totalKnownEnd != C.LENGTH_UNSET.toLong() && nextOffset < totalKnownEnd
+                val hasMoreWildcardSlices = progressiveChunked &&
+                    totalKnownEnd == C.LENGTH_UNSET.toLong() &&
+                    remainingBytes != 0L &&
+                    currentChunkRead > 0L
                 // End of current rolling slice or premature socket drop: open next rolling slice if bytes remain!
-                if (totalKnownEnd != C.LENGTH_UNSET.toLong() && nextOffset < totalKnownEnd) {
+                if (hasKnownRemaining || hasMoreWildcardSlices) {
                     closeUpstreamQuietly()
                     if (!reconnectProgressiveAtOffset()) {
+                        remainingBytes = 0L
                         return C.RESULT_END_OF_INPUT
                     }
                     continue
@@ -835,6 +896,12 @@ class YouTubeChunkedDataSource(
         runCatching { upstream.close() }
     }
 
+    private fun hasContentRangeHeader(headers: Map<String, List<String>>): Boolean {
+        return headers.entries.any {
+            it.key.equals("Content-Range", ignoreCase = true) && !it.value.firstOrNull().isNullOrBlank()
+        }
+    }
+
     private fun parseContentRangeTotal(headers: Map<String, List<String>>): Long {
         val rangeHeader = headers.entries
             .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
@@ -844,18 +911,14 @@ class YouTubeChunkedDataSource(
         return rangeHeader.substringAfter("/", "").trim().toLongOrNull()?.takeIf { it > 0L } ?: -1L
     }
 
-    private fun parseTotalSizeFromHeaders(headers: Map<String, List<String>>): Long {
-        val totalFromRange = parseContentRangeTotal(headers)
-        if (totalFromRange > 0L) return totalFromRange
-
+    private fun parseContentLengthOnly(headers: Map<String, List<String>>): Long {
         val contentLen = headers.entries
             .firstOrNull { it.key.equals("Content-Length", ignoreCase = true) }
             ?.value
             ?.firstOrNull()
             ?.trim()
             ?.toLongOrNull()
-        if (contentLen != null && contentLen > 0L) return contentLen
-        return -1L
+        return if (contentLen != null && contentLen > 0L) contentLen else -1L
     }
 
     class Factory(

@@ -759,6 +759,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         videoSwitchJob?.isActive != true
                     ) {
                         val now = System.currentTimeMillis()
+                        if (sinceSeekMs < 2_500L) {
+                            bufferingStartedAtMs = now
+                            totalVideoBufferingStartedAtMs = now
+                            lastStallCheckPositionMs = pos
+                            lastStallCheckBufferedMs = bufferedPos
+                            delay(260L)
+                            continue
+                        }
                         if (curState.isVideoMode && totalVideoBufferingStartedAtMs == 0L) {
                             totalVideoBufferingStartedAtMs = now
                         }
@@ -767,12 +775,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         } else {
                             if (pos <= 1_500L) INITIAL_STARTUP_STALL_TIMEOUT_MS else BUFFERING_STALL_TIMEOUT_MS
                         }
-                        val minBufferAdvanceMs = if (curState.isVideoMode) 2_500L else 500L
+                        val minBufferAdvanceMs = if (curState.isVideoMode) 2_000L else 500L
                         val isActivelyDownloading = lastStallCheckBufferedMs >= 0L &&
                             bufferedPos > lastStallCheckBufferedMs + minBufferAdvanceMs
+                        val bufferedLeadMs = (bufferedPos - pos).coerceAtLeast(0L)
                         val continuousCapHit = curState.isVideoMode &&
                             totalVideoBufferingStartedAtMs > 0L &&
-                            (now - totalVideoBufferingStartedAtMs) >= VIDEO_CONTINUOUS_BUFFERING_CAP_MS
+                            (now - totalVideoBufferingStartedAtMs) >= VIDEO_CONTINUOUS_BUFFERING_CAP_MS &&
+                            bufferedLeadMs < 4_500L &&
+                            !isActivelyDownloading
 
                         if (!continuousCapHit && (bufferingStartedAtMs == 0L || pos != lastStallCheckPositionMs || isActivelyDownloading)) {
                             bufferingStartedAtMs = now
@@ -1400,7 +1411,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         bufferingStartedAtMs = 0L
         totalVideoBufferingStartedAtMs = 0L
         lastStallCheckBufferedMs = -1L
-        _state.update { it.copy(positionMs = clamped) }
+        val unbufferedJump = clamped > exoPlayer.bufferedPosition || exoPlayer.playbackState == Player.STATE_ENDED
+        _state.update {
+            it.copy(
+                positionMs = clamped,
+                errorMessage = null,
+                videoErrorMessage = null,
+                isBuffering = it.isBuffering || unbufferedJump
+            )
+        }
 
         val activeTrack = cur.currentTrack
         when (exoPlayer.playbackState) {
@@ -1434,7 +1453,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     fun seekRelative(deltaMs: Long) {
         val cur = _state.value
-        val basePos = exoPlayer.currentPosition
+        val basePos = if ((System.currentTimeMillis() - lastSeekTimestampMs) <= 4_500L && lastSeekTargetMs > 0L) {
+            lastSeekTargetMs
+        } else {
+            exoPlayer.currentPosition
+        }
         val target = (basePos + deltaMs).coerceIn(0L, cur.durationMs.coerceAtLeast(0L))
         seekTo(target)
     }
@@ -2007,9 +2030,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
-        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 8_000L
-        private const val VIDEO_BUFFERING_STALL_TIMEOUT_MS = 6_000L
-        private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 10_000L
+        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 10_000L
+        private const val VIDEO_BUFFERING_STALL_TIMEOUT_MS = 12_000L
+        private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 22_000L
         private const val BUFFERING_STALL_TIMEOUT_MS = 18_000L
 
         @Volatile

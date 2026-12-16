@@ -119,6 +119,7 @@ object BotBypassAudioResolver {
     fun reportPlaybackFailure(stream: ResolvedAudioStream) {
         val engine = classifyHybridEngine(stream)
         reportEngineFailure(engine)
+        YouTubeMusicInnerTubeClient.reportStreamFailureFromUrl(stream.resolvedVia, stream.url)
     }
 
     fun reportEngineFailure(engine: HybridAudioEngine) {
@@ -1268,8 +1269,31 @@ object BotBypassAudioResolver {
             }
         }
 
-        fun executeProbe(useQueryRange: Boolean): Boolean {
+        fun executeMidStreamProbe(midStart: Long, midEnd: Long, useQueryRange: Boolean): Boolean {
             return runCatching {
+                val midUrl = if (useQueryRange) {
+                    com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, midStart, midEnd)
+                } else {
+                    url
+                }
+                val mReq = Request.Builder().url(midUrl)
+                if (!useQueryRange) {
+                    mReq.header("Range", "bytes=$midStart-$midEnd")
+                }
+                buildProbeHeaders(mReq, midUrl)
+                NetworkModule.fastProbeHttpClient.newCall(mReq.build()).execute().use { mResp ->
+                    if (mResp.code !in 200..299) return@use false
+                    val mCt = mResp.header("Content-Type").orEmpty().lowercase()
+                    if (mCt.contains("text/html") || mCt.contains("application/json")) return@use false
+                    mResp.body?.byteStream()?.use { input ->
+                        input.read(ByteArray(256)) > 0
+                    } == true
+                }
+            }.getOrDefault(false)
+        }
+
+        fun executeProbe(useQueryRange: Boolean): Boolean {
+            val headOutcome = runCatching {
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
                     com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, 0L, 16383L)
                 } else {
@@ -1281,15 +1305,15 @@ object BotBypassAudioResolver {
                 }
                 buildProbeHeaders(reqBuilder, probeUrl)
                 NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.code !in 200..299 && resp.code != 302 && resp.code != 301) return@use false
+                    if (resp.code !in 200..299 && resp.code != 302 && resp.code != 301) return@use (false to 0L)
                     val contentType = resp.header("Content-Type").orEmpty().lowercase()
                     if (!isHls && (contentType.contains("text/html") || contentType.contains("application/json"))) {
-                        return@use false
+                        return@use (false to 0L)
                     }
                     if (isHls && resp.code == 200) {
                         val playlistText = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
                         if (!playlistText.contains("#EXTM3U")) {
-                            return@use false
+                            return@use (false to 0L)
                         }
                         val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
                         val firstChild = playlistText.lineSequence().firstNotNullOfOrNull { rawLine ->
@@ -1309,7 +1333,7 @@ object BotBypassAudioResolver {
                                     cr.code in 200..299
                                 }
                             }.getOrDefault(true)
-                            if (!childOk) return@use false
+                            if (!childOk) return@use (false to 0L)
                         }
                     } else if (isGoogleVideo) {
                         val hasInitialPayload = runCatching {
@@ -1317,36 +1341,45 @@ object BotBypassAudioResolver {
                                 input.read(ByteArray(256)) > 0
                             } == true
                         }.getOrDefault(false)
-                        if (!hasInitialPayload) return@use false
+                        if (!hasInitialPayload) return@use (false to 0L)
+                    }
+
+                    val clenFromUrl = Regex("""[?&]clen=(\d+)""").find(url)
+                        ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                    val contentRange = resp.header("Content-Range").orEmpty()
+                    val totalBytes = when {
+                        clenFromUrl > 0L -> clenFromUrl
+                        contentRange.contains("/") -> contentRange.substringAfter("/", "").toLongOrNull() ?: 0L
+                        resp.code == 200 && !isGoogleVideo -> resp.header("Content-Length")?.toLongOrNull() ?: 0L
+                        else -> 0L
                     }
 
                     // For non-HLS streams, inspect clen / Content-Range total size to catch hidden ~1:31 truncated files
-                    if (!isHls && expectedDurationSeconds >= 130 && stream.bitrateKbps >= 32) {
-                        val clenFromUrl = Regex("""[?&]clen=(\d+)""").find(url)
-                            ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-                        val contentRange = resp.header("Content-Range").orEmpty()
-                        val totalBytes = when {
-                            clenFromUrl > 0L -> clenFromUrl
-                            contentRange.contains("/") -> contentRange.substringAfter("/", "").toLongOrNull() ?: 0L
-                            resp.code == 200 && !isGoogleVideo -> resp.header("Content-Length")?.toLongOrNull() ?: 0L
-                            else -> 0L
-                        }
-                        if (totalBytes > 0L) {
-                            val estSeconds = (totalBytes * 8L) / (stream.bitrateKbps.toLong() * 1000L)
-                            val clearlyTruncated = estSeconds in 1L..55L ||
-                                (expectedDurationSeconds >= 210 &&
-                                    stream.bitrateKbps >= 64 &&
-                                    estSeconds in 1L..95L &&
-                                    estSeconds < (expectedDurationSeconds * 55L / 100L))
-                            if (clearlyTruncated) {
-                                Log.w(BYPASS_TAG, "Rejected truncated stream (~${estSeconds}s vs expected ${expectedDurationSeconds}s)")
-                                return@use false
-                            }
+                    if (!isHls && expectedDurationSeconds >= 130 && stream.bitrateKbps >= 32 && totalBytes > 0L) {
+                        val estSeconds = (totalBytes * 8L) / (stream.bitrateKbps.toLong() * 1000L)
+                        val clearlyTruncated = estSeconds in 1L..55L ||
+                            (expectedDurationSeconds >= 210 &&
+                                stream.bitrateKbps >= 64 &&
+                                estSeconds in 1L..95L &&
+                                estSeconds < (expectedDurationSeconds * 55L / 100L))
+                        if (clearlyTruncated) {
+                            Log.w(BYPASS_TAG, "Rejected truncated stream (~${estSeconds}s vs expected ${expectedDurationSeconds}s)")
+                            return@use (false to 0L)
                         }
                     }
-                    true
+                    (true to totalBytes)
                 }
-            }.getOrDefault(false)
+            }.getOrDefault(false to 0L)
+
+            if (!headOutcome.first) return false
+            if (isGoogleVideo && headOutcome.second > 512_000L) {
+                val midRange = YouTubeVideoClient.buildMidStreamProbeRange(headOutcome.second)
+                if (midRange != null && !executeMidStreamProbe(midRange.first, midRange.second, useQueryRange)) {
+                    Log.w(BYPASS_TAG, "Rejected mid-stream 403/unseekable audio URL at byte ${midRange.first} (${stream.resolvedVia})")
+                    return false
+                }
+            }
+            return true
         }
 
         if (isGoogleVideo) {

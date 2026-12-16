@@ -83,6 +83,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -370,16 +371,36 @@ fun YouTubeVideoPlayerOverlay(
                             lastSeekAtMs = System.currentTimeMillis()
                             positionMs = pendingSeekMs
                             val activeOpt = stream.options.getOrNull(selectedQualityIndex)
-                            YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
-                            val updatedTried = triedOptionIndices + selectedQualityIndex
-                            val nextUntried = stream.options.indices.firstOrNull { idx ->
-                                idx !in updatedTried && (stream.options[idx].isDash || stream.options[idx].isHls || stream.options[idx].audioUrl == null)
-                            }
-                            if (nextUntried != null) {
-                                triedOptionIndices = updatedTried
-                                selectedQualityIndex = nextUntried
+                            val failedUrl = if (isAudioOnly) {
+                                stream.audioOnlyUrl ?: activeOpt?.audioUrl ?: activeOpt?.videoUrl
                             } else {
-                                retryNonce++
+                                activeOpt?.videoUrl
+                            }
+                            YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, failedUrl)
+                            if (isAudioOnly) {
+                                val audioCandidates = buildList {
+                                    stream.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { add(it) }
+                                    stream.options.mapNotNull { it.audioUrl?.takeIf { u -> u.startsWith("http", ignoreCase = true) } }.forEach { add(it) }
+                                    stream.options.filter { it.isHls }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                                    stream.options.filter { !it.isHls && it.audioUrl == null }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                                }.distinct()
+                                if (audioFallbackStep + 1 < audioCandidates.size) {
+                                    audioFallbackStep += 1
+                                } else if (retryNonce < 3) {
+                                    com.example.data.remote.BotBypassAudioResolver.evictCachedVideoAudio(video.videoId)
+                                    retryNonce++
+                                }
+                            } else {
+                                val updatedTried = triedOptionIndices + selectedQualityIndex
+                                val nextUntried = stream.options.indices.firstOrNull { idx ->
+                                    idx !in updatedTried && (stream.options[idx].isDash || stream.options[idx].isHls || stream.options[idx].audioUrl == null)
+                                }
+                                if (nextUntried != null) {
+                                    triedOptionIndices = updatedTried
+                                    selectedQualityIndex = nextUntried
+                                } else {
+                                    retryNonce++
+                                }
                             }
                             return
                         }
@@ -571,9 +592,17 @@ fun YouTubeVideoPlayerOverlay(
         var totalBufSinceMs = 0L
         var lastBufMs = -1L
         var lastPosMs = -1L
+        var seenSeekAtMs = 0L
         while (true) {
+            val now = System.currentTimeMillis()
+            if (lastSeekAtMs > seenSeekAtMs) {
+                seenSeekAtMs = lastSeekAtMs
+                stallSinceMs = now
+                totalBufSinceMs = now
+                lastBufMs = -1L
+            }
             val p = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val holdSeek = pendingSeekMs > 0L && (System.currentTimeMillis() - lastSeekAtMs) <= 25_000L
+            val holdSeek = pendingSeekMs > 0L && (now - lastSeekAtMs) <= 25_000L
             if (holdSeek && p < 1_500L && exoPlayer.playbackState != Player.STATE_READY) {
                 positionMs = pendingSeekMs
             } else if (p > 0L || exoPlayer.isPlaying) {
@@ -589,41 +618,73 @@ fun YouTubeVideoPlayerOverlay(
             if (d != C.TIME_UNSET && d > 0L) durationMs = d
 
             if (exoPlayer.playbackState == Player.STATE_BUFFERING && exoPlayer.playWhenReady && !isResolving && errorMessage == null) {
-                val now = System.currentTimeMillis()
+                if ((now - lastSeekAtMs) < 2_500L) {
+                    stallSinceMs = now
+                    totalBufSinceMs = now
+                    lastPosMs = positionMs
+                    lastBufMs = b
+                    delay(250L)
+                    continue
+                }
                 if (totalBufSinceMs == 0L) totalBufSinceMs = now
-                val activelyAdvancing = lastBufMs >= 0L && b > lastBufMs + (if (!isAudioOnly) 2_500L else 500L)
-                val capHit = !isAudioOnly && (now - totalBufSinceMs) >= 10_000L
+                val activelyAdvancing = lastBufMs >= 0L && b > lastBufMs + (if (!isAudioOnly) 2_000L else 500L)
+                val bufferedLeadMs = (b - positionMs).coerceAtLeast(0L)
+                val capHit = !isAudioOnly &&
+                    (now - totalBufSinceMs) >= 22_000L &&
+                    bufferedLeadMs < 4_500L &&
+                    !activelyAdvancing
                 if (!capHit && (stallSinceMs == 0L || positionMs != lastPosMs || activelyAdvancing)) {
                     stallSinceMs = now
                     lastPosMs = positionMs
                     lastBufMs = b
-                } else if (capHit || (now - stallSinceMs) >= (if (!isAudioOnly) 6_000L else 15_000L)) {
+                } else if (capHit || (now - stallSinceMs) >= (if (!isAudioOnly) 12_000L else 15_000L)) {
                     stallSinceMs = 0L
                     totalBufSinceMs = 0L
                     lastBufMs = -1L
                     val stream = resolvedStream
                     val activeOpt = stream?.options?.getOrNull(selectedQualityIndex)
+                    val failedUrl = if (isAudioOnly) {
+                        stream?.audioOnlyUrl ?: activeOpt?.audioUrl ?: activeOpt?.videoUrl
+                    } else {
+                        activeOpt?.videoUrl
+                    }
                     val failedTag = if (stream != null) {
-                        YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
-                        YouTubeVideoClient.inferClientTag(stream.resolvedVia, activeOpt?.videoUrl)
+                        YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, failedUrl)
+                        YouTubeVideoClient.inferClientTag(stream.resolvedVia, failedUrl)
                     } else ""
                     val resumeAt = maxOf(positionMs, pendingSeekMs, lastGoodPlayingPosMs)
                     if (resumeAt > 1_500L) {
                         pendingSeekMs = resumeAt
                         lastSeekAtMs = now
+                        seenSeekAtMs = now
                     }
-                    val updatedTried = triedOptionIndices + selectedQualityIndex
-                    val nextOpt = stream?.options?.indices?.firstOrNull { idx ->
-                        if (idx in updatedTried) return@firstOrNull false
-                        val cand = stream.options[idx]
-                        val candTag = YouTubeVideoClient.inferClientTag(stream.resolvedVia, cand.videoUrl)
-                        cand.isHls || failedTag.isBlank() || candTag != failedTag
-                    }
-                    if (nextOpt != null) {
-                        triedOptionIndices = updatedTried
-                        selectedQualityIndex = nextOpt
-                    } else if (retryNonce < 3) {
-                        retryNonce++
+                    if (isAudioOnly && stream != null) {
+                        val audioCandidates = buildList {
+                            stream.audioOnlyUrl?.takeIf { it.startsWith("http", ignoreCase = true) }?.let { add(it) }
+                            stream.options.mapNotNull { it.audioUrl?.takeIf { u -> u.startsWith("http", ignoreCase = true) } }.forEach { add(it) }
+                            stream.options.filter { it.isHls }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                            stream.options.filter { !it.isHls && it.audioUrl == null }.map { it.videoUrl }.filter { it.startsWith("http", ignoreCase = true) }.forEach { add(it) }
+                        }.distinct()
+                        if (audioFallbackStep + 1 < audioCandidates.size) {
+                            audioFallbackStep += 1
+                        } else if (retryNonce < 3) {
+                            com.example.data.remote.BotBypassAudioResolver.evictCachedVideoAudio(video.videoId)
+                            retryNonce++
+                        }
+                    } else {
+                        val updatedTried = triedOptionIndices + selectedQualityIndex
+                        val nextOpt = stream?.options?.indices?.firstOrNull { idx ->
+                            if (idx in updatedTried) return@firstOrNull false
+                            val cand = stream.options[idx]
+                            val candTag = YouTubeVideoClient.inferClientTag(stream.resolvedVia, cand.videoUrl)
+                            cand.isHls || failedTag.isBlank() || candTag != failedTag
+                        }
+                        if (nextOpt != null) {
+                            triedOptionIndices = updatedTried
+                            selectedQualityIndex = nextOpt
+                        } else if (retryNonce < 3) {
+                            retryNonce++
+                        }
                     }
                 }
             } else {
@@ -1503,6 +1564,7 @@ private fun VideoScrubberBar(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(progress) }
+    val latestOnSeekFraction by rememberUpdatedState(onSeekFraction)
     val displayProgress = if (dragging) dragFraction else progress
 
     Box(
@@ -1512,7 +1574,7 @@ private fun VideoScrubberBar(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onSeekFraction(frac)
+                    latestOnSeekFraction(frac)
                 }
             }
             .pointerInput(Unit) {
@@ -1527,7 +1589,7 @@ private fun VideoScrubberBar(
                     },
                     onDragEnd = {
                         dragging = false
-                        onSeekFraction(dragFraction)
+                        latestOnSeekFraction(dragFraction)
                     },
                     onDragCancel = {
                         dragging = false

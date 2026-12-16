@@ -818,10 +818,11 @@ object YouTubeVideoClient {
         val runNewPipe = "NEWPIPE" !in failedClients || failedClients.size >= playerClients.size
         val unprobedFallbacks = java.util.concurrent.CopyOnWriteArrayList<ResolvedVideoStream>()
 
-        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(11_500L) {
+        val parallelNativeWinner: ResolvedVideoStream? = withTimeoutOrNull(13_500L) {
             coroutineScope {
                 val winnerChannel = Channel<ResolvedVideoStream>(Channel.UNLIMITED)
-                val totalRacers = activePlayerClients.size + (if (runNewPipe) 1 else 0) + (if (failedClients.isNotEmpty()) 1 else 0)
+                // +1 staggered Invidious/Piped rescue inside Stage 1 so long/restricted videos resolve fast
+                val totalRacers = activePlayerClients.size + (if (runNewPipe) 1 else 0) + 1
                 val remaining = AtomicInteger(totalRacers)
 
                 // Racer A: LibreTube Full-Local Extractor (NewPipeExtractor + synthesized MPEG-DASH MPD!)
@@ -841,21 +842,22 @@ object YouTubeVideoClient {
                     }
                 }
 
-                // When recovering from a failed YouTube CDN client, also race Invidious/Piped immediately
-                if (failedClients.isNotEmpty() && "INVIDIOUS" !in failedClients) {
-                    launch(Dispatchers.IO) {
-                        try {
+                // Staggered Invidious / Piped rescue (immediate if a native client already failed, else 3.2s delay)
+                launch(Dispatchers.IO) {
+                    try {
+                        if (failedClients.isEmpty()) {
+                            kotlinx.coroutines.delay(3_200L)
+                        }
+                        if ("INVIDIOUS" !in failedClients) {
                             runCatching { resolveViaInvidiousVideo(cleanVideoId, videoQuality) }.getOrNull()?.let {
                                 unprobedFallbacks.add(it)
-                                selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
+                                selectVerifiedPlayableStream(it, videoQuality)?.let { ok ->
+                                    winnerChannel.trySend(ok)
+                                    return@launch
+                                }
                             }
-                        } finally {
-                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
-                    }
-                } else if (failedClients.isNotEmpty()) {
-                    launch(Dispatchers.IO) {
-                        try {
+                        if ("PIPED" !in failedClients) {
                             val candidateHosts = BotBypassAudioResolver
                                 .getCachedOrDefaultPipedHosts(pipedBaseUrl, pipedApi)
                                 .take(3)
@@ -873,9 +875,9 @@ object YouTubeVideoClient {
                                     }
                                 }
                             }
-                        } finally {
-                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
+                    } finally {
+                        if (remaining.decrementAndGet() == 0) winnerChannel.close()
                     }
                 }
 
@@ -1397,7 +1399,7 @@ object YouTubeVideoClient {
             }
         }
 
-        fun probeRangeSlice(start: Long, end: Long, useQueryRange: Boolean): Boolean {
+        fun probeRangeSlice(start: Long, end: Long, useQueryRange: Boolean): Pair<Boolean, Long> {
             return runCatching {
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
                     com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, start, end)
@@ -1410,10 +1412,10 @@ object YouTubeVideoClient {
                 }
                 applyProbeHeaders(rb)
                 NetworkModule.fastProbeHttpClient.newCall(rb.build()).execute().use { resp ->
-                    if (resp.code !in 200..299 && resp.code != 301 && resp.code != 302) return@use false
+                    if (resp.code !in 200..299 && resp.code != 301 && resp.code != 302) return@use (false to 0L)
                     val ct = resp.header("Content-Type").orEmpty().lowercase()
                     if (ct.contains("text/html") || ct.contains("application/json")) {
-                        return@use false
+                        return@use (false to 0L)
                     }
                     if (resp.code in 200..299) {
                         val firstBytes = runCatching {
@@ -1422,11 +1424,15 @@ object YouTubeVideoClient {
                                 stream.read(buf)
                             } ?: 0
                         }.getOrDefault(0)
-                        if (firstBytes <= 0) return@use false
+                        if (firstBytes <= 0) return@use (false to 0L)
                     }
-                    true
+                    val crTotal = resp.header("Content-Range")
+                        ?.substringAfter("/", "")
+                        ?.trim()
+                        ?.toLongOrNull() ?: 0L
+                    (true to crTotal)
                 }
-            }.getOrDefault(false)
+            }.getOrDefault(false to 0L)
         }
 
         fun probeOnce(useQueryRange: Boolean): Boolean {
@@ -1463,7 +1469,19 @@ object YouTubeVideoClient {
             }
 
             val headEnd = if (isGoogleVideo) 16_383L else 4_095L
-            return probeRangeSlice(0L, headEnd, useQueryRange = useQueryRange)
+            val (headOk, rangeTotal) = probeRangeSlice(0L, headEnd, useQueryRange = useQueryRange)
+            if (!headOk) return false
+            if (isGoogleVideo) {
+                val urlClen = Regex("""[?&]clen=(\d+)""").find(url)
+                    ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+                val totalKnownBytes = urlClen.takeIf { it > 0L } ?: rangeTotal
+                val midRange = buildMidStreamProbeRange(totalKnownBytes)
+                if (midRange != null && !probeRangeSlice(midRange.first, midRange.second, useQueryRange = useQueryRange).first) {
+                    Log.w(YTV_TAG, "Rejected unseekable/mid-403 video URL at byte ${midRange.first}")
+                    return false
+                }
+            }
+            return true
         }
 
         if (isGoogleVideo) {
@@ -1671,10 +1689,19 @@ object YouTubeVideoClient {
         }
 
         val streamingData = json.optJSONObject("streamingData") ?: return null
-        val durationSec = json.optJSONObject("videoDetails")
+        val detailsDurationSec = json.optJSONObject("videoDetails")
             ?.optString("lengthSeconds")
             ?.toLongOrNull() ?: 0L
-        val durationMs = durationSec * 1000L
+        val maxApproxMs = listOfNotNull(
+            streamingData.optJSONArray("adaptiveFormats"),
+            streamingData.optJSONArray("formats")
+        ).maxOfOrNull { arr ->
+            (0 until arr.length()).maxOfOrNull { idx ->
+                arr.optJSONObject(idx)?.optString("approxDurationMs")?.toLongOrNull() ?: 0L
+            } ?: 0L
+        } ?: 0L
+        val durationSec = if (detailsDurationSec > 0L) detailsDurationSec else (maxApproxMs / 1000L)
+        val durationMs = if (durationSec > 0L) durationSec * 1000L else maxApproxMs
 
         val options = mutableListOf<VideoQualityOption>()
         val hlsUrl = streamingData.optString("hlsManifestUrl").takeIf { it.startsWith("http") }

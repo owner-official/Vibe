@@ -125,6 +125,24 @@ object YouTubeMusicInnerTubeClient {
         }
     }
 
+    fun reportStreamFailureFromUrl(resolvedVia: String, streamUrl: String) {
+        val urlTag = LibreTubeLocalExtractor.extractClientTagFromUrl(streamUrl).uppercase()
+        val viaUpper = resolvedVia.uppercase()
+        val matchedKeys = playerClients.filter { spec ->
+            (urlTag.isNotBlank() && spec.clientName.equals(urlTag, ignoreCase = true)) ||
+                viaUpper.contains(spec.label.uppercase())
+        }.map { "${it.clientName}:${it.clientVersion}" }
+
+        if (matchedKeys.isNotEmpty()) {
+            matchedKeys.forEach { recordAudioClientFailure(it) }
+            return
+        }
+        val pref = preferredInnerTubeClientKey
+        if (!pref.isNullOrBlank()) {
+            recordAudioClientFailure(pref)
+        }
+    }
+
     internal fun recordAudioClientSuccess(clientKey: String) {
         preferredInnerTubeClientKey = clientKey
         audioClientFailureCounts.remove(clientKey)
@@ -1117,12 +1135,13 @@ object YouTubeMusicInnerTubeClient {
                         put("Referer", "${spec.endpointHost}/")
                     }
                 }
+                val effectivePreferHls = preferHls || spec.clientName == "IOS" || spec.clientName == "VISIONOS"
                 val candidates = parsePlayerAudioCandidates(
                     json = json,
                     engineLabel = spec.label,
                     audioQuality = audioQuality,
                     audioFormat = audioFormat,
-                    preferHls = preferHls,
+                    preferHls = effectivePreferHls,
                     streamHeaders = baseStreamHeaders,
                     videoId = videoId
                 )
