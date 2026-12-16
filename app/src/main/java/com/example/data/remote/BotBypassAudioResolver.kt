@@ -398,7 +398,8 @@ object BotBypassAudioResolver {
             )
         }
 
-        val streamCacheKey = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val effectiveAudioQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+        val streamCacheKey = "v2|${track.id}|${effectiveAudioQuality.name}|${audioFormat.name}"
         if (attemptStage == 0) {
             val cached = resolvedStreamCache[streamCacheKey]
             if (cached != null && (System.currentTimeMillis() - cached.cachedAtMs) < STREAM_CACHE_TTL_MS) {
@@ -428,7 +429,7 @@ object BotBypassAudioResolver {
                         preferredPipedBaseUrl = preferredPipedBaseUrl,
                         audiusApi = audiusApi,
                         pipedApi = pipedApi,
-                        audioQuality = audioQuality,
+                        audioQuality = effectiveAudioQuality,
                         audioFormat = audioFormat,
                         proxyPipedStreams = proxyPipedStreams,
                         attemptStage = 0
@@ -458,7 +459,7 @@ object BotBypassAudioResolver {
             preferredPipedBaseUrl = preferredPipedBaseUrl,
             audiusApi = audiusApi,
             pipedApi = pipedApi,
-            audioQuality = audioQuality,
+            audioQuality = effectiveAudioQuality,
             audioFormat = audioFormat,
             proxyPipedStreams = proxyPipedStreams,
             attemptStage = attemptStage
@@ -1485,7 +1486,9 @@ object BotBypassAudioResolver {
     ): List<CandidateFormat> {
         if (candidates.isEmpty()) return emptyList()
         val sortedAsc = candidates.sortedBy { it.bitrateKbps }
-        return when (quality) {
+        val effective = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(quality)
+        return when (effective) {
+            AudioQualityPreference.AUTO -> sortedAsc.sortedBy { abs(it.bitrateKbps - 192) }
             AudioQualityPreference.LOSSLESS,
             AudioQualityPreference.VERY_HIGH -> sortedAsc.reversed()
             AudioQualityPreference.HIGH -> sortedAsc.sortedBy { abs(it.bitrateKbps - 256) }
@@ -1663,7 +1666,9 @@ object BotBypassAudioResolver {
 
                     fun rankInv(items: List<InvFormat>): List<InvFormat> {
                         val sortedAsc = items.sortedBy { it.kbps }
-                        return when (audioQuality) {
+                        val effective = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+                        return when (effective) {
+                            AudioQualityPreference.AUTO -> sortedAsc.sortedBy { abs(it.kbps - 192) }
                             AudioQualityPreference.LOSSLESS,
                             AudioQualityPreference.VERY_HIGH -> sortedAsc.reversed()
                             AudioQualityPreference.HIGH -> sortedAsc.sortedBy { abs(it.kbps - 256) }

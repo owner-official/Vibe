@@ -813,9 +813,9 @@ object LibreTubeLocalExtractor {
      */
     fun extractLibreTubeVideoStream(
         videoId: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? {
-        val cleanId = videoId.removePrefix("yt://").trim()
+        val cleanId = videoId.removePrefix("yt://").removePrefix("yt_").trim()
         if (cleanId.length != 11) return null
         ensureInitialized()
 
@@ -1014,11 +1014,44 @@ object LibreTubeLocalExtractor {
                 }
             }
 
+            // 5. Last-resort adaptive MergingMediaSource fallback ONLY if DASH MPD, HLS, AND muxed MP4 were absent
+            if (options.isEmpty() && !bestAudioUrl.isNullOrBlank() && compatibleVideoOnly.isNotEmpty()) {
+                val cleanAudio = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(bestAudioUrl)
+                compatibleVideoOnly
+                    .filter { it.height in 144..1080 }
+                    .groupBy { it.height }
+                    .mapValues { (_, list) ->
+                        list.sortedWith(
+                            compareByDescending<org.schabi.newpipe.extractor.stream.VideoStream> {
+                                it.format == MediaFormat.MPEG_4
+                            }.thenByDescending { it.bitrate }
+                        ).first()
+                    }
+                    .entries
+                    .sortedByDescending { it.key }
+                    .forEach { (h, vs) ->
+                        options.add(
+                            VideoQualityOption(
+                                label = if (h >= 720) "${h}p HD" else "${h}p",
+                                height = h,
+                                videoUrl = com.example.player.YouTubeChunkedDataSource.stripRangeQueryParam(vs.content),
+                                audioUrl = cleanAudio,
+                                isHls = false,
+                                isDash = false
+                            )
+                        )
+                    }
+            }
+
             if (options.isEmpty()) return@runCatching null
 
             val sampleUrl = options.firstOrNull()?.videoUrl ?: bestAudioUrl.orEmpty()
             val matchedHeaders = inferClientHeadersForUrl(sampleUrl)
-            val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(options, videoQuality)
+            val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+                options = options,
+                preference = videoQuality,
+                autoFallbackTargetHeight = com.example.util.NetworkQualityMonitor.resolveAutoVideoCapHeight()
+            )
             ResolvedVideoStream(
                 videoId = cleanId,
                 options = options,
@@ -1056,7 +1089,9 @@ object LibreTubeLocalExtractor {
         bitrateSelector: (T) -> Int
     ): List<T> {
         if (items.isEmpty()) return emptyList()
-        return when (quality) {
+        val effective = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(quality)
+        return when (effective) {
+            AudioQualityPreference.AUTO -> items.sortedBy { kotlin.math.abs(bitrateSelector(it) - 192) }
             AudioQualityPreference.LOSSLESS,
             AudioQualityPreference.VERY_HIGH -> items.sortedByDescending(bitrateSelector)
             AudioQualityPreference.HIGH -> items.sortedBy { kotlin.math.abs(bitrateSelector(it) - 256) }

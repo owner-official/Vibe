@@ -994,20 +994,21 @@ class MusicRepository(
     fun prefetchTrackStream(
         track: Track,
         pipedBaseUrl: String,
-        audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
+        audioQuality: AudioQualityPreference = AudioQualityPreference.AUTO,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true,
         isDownloaded: Boolean = false
     ) {
         if (isDownloaded || track.isLocal || track.source == TrackSource.LOCAL) return
-        val cacheKey = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val effectiveQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+        val cacheKey = "v2|${track.id}|${effectiveQuality.name}|${audioFormat.name}"
         if (AppCacheManager.getResolvedStream(cacheKey) != null) return
         BotBypassAudioResolver.prefetchStream(
             track = track,
             preferredPipedBaseUrl = pipedBaseUrl,
             audiusApi = audiusApi,
             pipedApi = pipedApi,
-            audioQuality = audioQuality,
+            audioQuality = effectiveQuality,
             audioFormat = audioFormat,
             proxyPipedStreams = proxyPipedStreams
         )
@@ -1016,7 +1017,7 @@ class MusicRepository(
     suspend fun resolvePlayableStreamUrl(
         track: Track,
         pipedBaseUrl: String,
-        audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
+        audioQuality: AudioQualityPreference = AudioQualityPreference.AUTO,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true,
         attemptStage: Int = 0
@@ -1045,7 +1046,8 @@ class MusicRepository(
         }
 
         // 3. Fast Stream URL Cache (evict on recovery attempts so retries always fetch a fresh URL)
-        val cacheKey = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val effectiveQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+        val cacheKey = "v2|${track.id}|${effectiveQuality.name}|${audioFormat.name}"
         if (attemptStage == 0) {
             AppCacheManager.getResolvedStream(cacheKey)?.let { return@withContext it }
         } else {
@@ -1057,7 +1059,7 @@ class MusicRepository(
             preferredPipedBaseUrl = pipedBaseUrl,
             audiusApi = audiusApi,
             pipedApi = pipedApi,
-            audioQuality = audioQuality,
+            audioQuality = effectiveQuality,
             audioFormat = audioFormat,
             proxyPipedStreams = proxyPipedStreams,
             attemptStage = attemptStage
@@ -1154,7 +1156,7 @@ class MusicRepository(
     suspend fun resolveYouTubeVideoStream(
         videoId: String,
         pipedBaseUrl: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         YouTubeVideoClient.resolveVideoStream(
             videoId = videoId,
@@ -1167,7 +1169,7 @@ class MusicRepository(
     suspend fun resolveVideoStreamForTrack(
         track: Track,
         pipedBaseUrl: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
         if (track.isLocal) return@withContext null
         val videoId = BotBypassAudioResolver.lookupVideoIdForTrack(track)

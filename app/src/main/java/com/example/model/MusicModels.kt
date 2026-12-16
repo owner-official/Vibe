@@ -40,6 +40,13 @@ enum class AudioQualityPreference(
     val targetKbps: Int,
     val dataUsageLabel: String
 ) {
+    AUTO(
+        label = "Auto (Network Adaptive)",
+        subtitle = "Adjusts audio quality automatically to your internet speed",
+        badge = "AUTO",
+        targetKbps = 256,
+        dataUsageLabel = "Smart"
+    ),
     LOSSLESS(
         label = "Hi-Res / Max",
         subtitle = "Highest available stream bitrate & studio clarity",
@@ -344,8 +351,8 @@ data class UserPreferences(
     val coverAdaptiveTheme: Boolean = true,
     val streamSource: StreamSourceMode = StreamSourceMode.YOUTUBE_MUSIC,
     val pipedInstanceUrl: String = "https://pipedapi.kavin.rocks",
-    val audioQuality: AudioQualityPreference = AudioQualityPreference.VERY_HIGH,
-    val videoQuality: VideoQualityPreference = VideoQualityPreference.P720,
+    val audioQuality: AudioQualityPreference = AudioQualityPreference.AUTO,
+    val videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO,
     val audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
     val proxyPipedStreams: Boolean = true,
     val sponsorBlockEnabled: Boolean = true,
@@ -391,7 +398,7 @@ data class PlaybackState(
     val videoAspectRatio: Float = 16f / 9f,
     val videoQualityOptions: List<VideoQualityOption> = emptyList(),
     val selectedVideoQualityIndex: Int = 0,
-    val preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.P720,
+    val preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.AUTO,
     val videoErrorMessage: String? = null,
     val errorMessage: String? = null
 )

@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,6 +125,9 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(Modifier.width(4.dp))
+                val networkSnap = remember(preferences.audioQuality, preferences.videoQuality) {
+                    com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
+                }
                 Column {
                     Text(
                         text = stringResource(R.string.settings_title),
@@ -131,7 +135,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Audio ${preferences.audioQuality.badge} · Video ${preferences.videoQuality.badge}",
+                        text = "Audio ${preferences.audioQuality.badge} · Video ${preferences.videoQuality.badge} · ${networkSnap.transportLabel} (${networkSnap.tier.badgeLabel})",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary
                     )
@@ -141,9 +145,16 @@ fun SettingsScreen(
 
         // 1. Multi-Tier Audio Quality & Fidelity Studio Card
         item(key = "section_quality") {
+            val liveSnap = remember(preferences.audioQuality) {
+                com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
+            }
             SettingsSectionCard(
                 title = "Audio Stream Quality",
-                subtitle = "Choose from 6 streaming bitrates — applies immediately to new playback",
+                subtitle = if (preferences.audioQuality == AudioQualityPreference.AUTO) {
+                    "Auto active (${liveSnap.transportLabel}: ${liveSnap.tier.recommendedAudio.targetKbps}K) — or pick a fixed bitrate"
+                } else {
+                    "Choose Auto (default) or lock any streaming bitrate"
+                },
                 icon = Icons.Rounded.HighQuality
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,9 +283,16 @@ fun SettingsScreen(
 
         // 1.5 Video Stream Quality (LibreTube Adaptive DASH / Resolution Preference)
         item(key = "section_video_quality") {
+            val liveVideoSnap = remember(preferences.videoQuality) {
+                com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
+            }
             SettingsSectionCard(
                 title = "Video Stream Quality",
-                subtitle = "Powered by LibreTube adaptive DASH — applies immediately to video playback",
+                subtitle = if (preferences.videoQuality == VideoQualityPreference.AUTO) {
+                    "Auto active (${liveVideoSnap.transportLabel}: up to ${liveVideoSnap.tier.recommendedVideoHeight}p) — or lock a resolution"
+                } else {
+                    "Powered by LibreTube adaptive DASH — applies immediately to video playback"
+                },
                 icon = Icons.Rounded.OndemandVideo
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

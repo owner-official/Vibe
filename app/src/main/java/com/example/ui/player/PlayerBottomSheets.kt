@@ -602,8 +602,14 @@ internal fun QuickQualityBottomSheet(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
+                            val subtitleText = if (quality == AudioQualityPreference.AUTO) {
+                                val snap = com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
+                                "Now: ${snap.transportLabel} (${snap.tier.recommendedAudio.targetKbps} kbps) · ${quality.dataUsageLabel}"
+                            } else {
+                                "${quality.subtitle} · ${quality.dataUsageLabel}"
+                            }
                             Text(
-                                text = "${quality.subtitle} · ${quality.dataUsageLabel}",
+                                text = subtitleText,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,

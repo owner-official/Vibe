@@ -26,9 +26,11 @@ import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.extractor.DefaultExtractorsFactory
 import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.LibreTubeLocalExtractor
 import com.example.data.remote.NetworkModule
+import com.example.util.NetworkQualityMonitor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import com.example.model.EqualizerPreset
@@ -97,7 +99,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var autoplayNext: Boolean = true
     private var sponsorBlockEnabled: Boolean = true
     private var radioAutoplayEnabled: Boolean = true
-    private var preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.P720
+    private var preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     private var originalQueue: List<Track> = emptyList()
     private val radioAppendedTrackIds = mutableSetOf<String>()
     private var currentAttemptStage: Int = 0
@@ -109,6 +111,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private val failedVideoUrls = mutableSetOf<String>()
     private var videoFreshReExtractCount: Int = 0
     private var pendingVideoSeekMs: Long = 0L
+    private var pendingAudioSeekMs: Long = 0L
     private var sameStreamRetryCount: Int = 0
     private var bufferingStartedAtMs: Long = 0L
     private var totalVideoBufferingStartedAtMs: Long = 0L
@@ -177,7 +180,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     private val mediaSourceFactory: DefaultMediaSourceFactory by lazy {
-        DefaultMediaSourceFactory(baseDataSourceFactory)
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+        DefaultMediaSourceFactory(baseDataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(SonoraLoadErrorHandlingPolicy(2))
     }
 
@@ -242,37 +248,63 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     val expectedDurMs = (currentTrack?.durationSeconds ?: 0) * 1000L
                     val playerDur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
 
-                    // If a seek or mid-video resume snapped back to ~0 by an unseekable SeekMap or container init,
-                    // re-seek once; if it STILL snaps to ~0, switch immediately to a seekable stream at targetMs!
+                    // If a seek or mid-stream resume snapped back to ~0 (by an unseekable SeekMap or server reset),
+                    // re-seek once; if it STILL snaps to ~0, immediately switch to a seekable source at targetPos!
                     val curExoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val sinceSeekMs = System.currentTimeMillis() - lastSeekTimestampMs
                     val targetPos = when {
-                        pendingVideoSeekMs > 2_000L -> pendingVideoSeekMs
-                        lastSeekTargetMs > 3_500L && sinceSeekMs <= 12_000L -> lastSeekTargetMs
+                        isPlayerLoadedWithVideoSource && pendingVideoSeekMs > 2_000L -> pendingVideoSeekMs
+                        !isPlayerLoadedWithVideoSource && pendingAudioSeekMs > 2_000L -> pendingAudioSeekMs
+                        lastSeekTargetMs > 3_500L && sinceSeekMs <= 14_000L -> lastSeekTargetMs
                         else -> 0L
                     }
-                    if (isPlayerLoadedWithVideoSource && targetPos > 2_000L && curExoPos < 1_800L) {
-                        pendingVideoSeekMs = 0L
+                    pendingVideoSeekMs = 0L
+                    pendingAudioSeekMs = 0L
+                    if (targetPos > 2_000L && curExoPos < 1_800L) {
                         if (!seekSnapRetried) {
                             seekSnapRetried = true
                             lastSeekTimestampMs = System.currentTimeMillis()
+                            if (isPlayerLoadedWithVideoSource) {
+                                pendingVideoSeekMs = targetPos
+                            } else {
+                                pendingAudioSeekMs = targetPos
+                            }
                             exoPlayer.seekTo(targetPos)
                             return
-                        } else if (currentTrack != null && _state.value.isVideoMode && _state.value.currentIndex in _state.value.queue.indices) {
+                        } else if (currentTrack != null && _state.value.currentIndex in _state.value.queue.indices) {
                             seekSnapRetried = false
-                            recoverNativeVideoPlayback(
-                                track = currentTrack,
-                                activeIdx = _state.value.currentIndex,
-                                savedPosMs = targetPos,
-                                reason = "unseekable snap-to-zero at ${targetPos / 1000}s"
-                            )
-                            return
+                            if (isPlayerLoadedWithVideoSource && _state.value.isVideoMode) {
+                                recoverNativeVideoPlayback(
+                                    track = currentTrack,
+                                    activeIdx = _state.value.currentIndex,
+                                    savedPosMs = targetPos,
+                                    reason = "unseekable snap-to-zero at ${targetPos / 1000}s"
+                                )
+                                return
+                            } else if (!isPlayerLoadedWithVideoSource &&
+                                !currentTrack.isLocal &&
+                                currentTrack.source != TrackSource.LOCAL &&
+                                currentAttemptStage < MAX_RECOVERY_STAGE
+                            ) {
+                                currentResolvedStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
+                                BotBypassAudioResolver.evictCachedTrackStream(
+                                    trackId = currentTrack.id,
+                                    videoId = BotBypassAudioResolver.extractVideoId(currentTrack)
+                                )
+                                com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(currentTrack.id)
+                                val nextStage = currentAttemptStage + 1
+                                currentAttemptStage = nextStage
+                                Log.w("SonoraPlayer", "Audio seek snapped to ${curExoPos}ms instead of ${targetPos}ms; switching via stage $nextStage")
+                                loadAndPlayIndex(
+                                    index = _state.value.currentIndex,
+                                    attemptStage = nextStage,
+                                    resumePositionMs = targetPos
+                                )
+                                return
+                            }
                         }
-                    } else {
-                        pendingVideoSeekMs = 0L
-                        if (targetPos > 2_000L && kotlin.math.abs(curExoPos - targetPos) <= 6_000L) {
-                            seekSnapRetried = false
-                        }
+                    } else if (targetPos > 2_000L && kotlin.math.abs(curExoPos - targetPos) <= 6_000L) {
+                        seekSnapRetried = false
                     }
 
                     // Guard against truncated ~1:31 audio streams when the full song is significantly longer
@@ -372,16 +404,23 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
                     if (isPrematureMidStreamEof &&
                         !cur.isVideoMode &&
-                        endedPosMs >= 10_000L &&
+                        recoveryPos >= 8_000L &&
                         currentAttemptStage < MAX_RECOVERY_STAGE
                     ) {
+                        val safeResumeMs = recoveryPos.coerceIn(1_000L, (actualDurMs - 2_000L).coerceAtLeast(1_000L))
+                        currentResolvedStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
+                        BotBypassAudioResolver.evictCachedTrackStream(
+                            trackId = activeTrack.id,
+                            videoId = BotBypassAudioResolver.extractVideoId(activeTrack)
+                        )
+                        com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(activeTrack.id)
                         val nextStage = currentAttemptStage + 1
                         currentAttemptStage = nextStage
-                        Log.w("SonoraPlayer", "Premature EOF at ${endedPosMs / 1000}s for '${activeTrack.title}' (actual ${actualDurMs / 1000}s); recovering via stage $nextStage")
+                        Log.w("SonoraPlayer", "Premature Audio EOF at ${endedPosMs / 1000}s (resume=${safeResumeMs / 1000}s / ${actualDurMs / 1000}s) for '${activeTrack.title}'; recovering via stage $nextStage")
                         loadAndPlayIndex(
                             index = cur.currentIndex,
                             attemptStage = nextStage,
-                            resumePositionMs = endedPosMs
+                            resumePositionMs = safeResumeMs
                         )
                         return
                     }
@@ -463,10 +502,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     return
                 }
 
-                // First try seamlessly resuming the SAME stream URL at savedPosMs on a mid-song drop
-                // before ever switching audio sources!
+                // First try seamlessly resuming the SAME stream URL at savedPosMs on a transient mid-song drop
+                // before switching audio sources (skip pointless retry on HTTP 403/404/410 auth/expiry errors).
                 val activeStream = currentResolvedStream
-                if (savedPosMs > 3_000L && sameStreamRetryCount < 1 && activeStream != null) {
+                val httpErrCode = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()?.responseCode
+                val isNonRetryableHttp = httpErrCode in listOf(400, 401, 403, 404, 410)
+                if (!isNonRetryableHttp && savedPosMs > 3_000L && sameStreamRetryCount < 1 && activeStream != null) {
                     sameStreamRetryCount += 1
                     Log.i("SonoraPlayer", "Retrying same stream for '${current.title}' at ${savedPosMs}ms before switching sources")
                     playJob?.cancel()
@@ -475,8 +518,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         if (isClosedByUser || _state.value.currentTrack?.id != current.id) return@launch
                         activeStreamHeaders.set(activeStream.requestHeaders)
                         val mediaItem = buildMediaItem(current, activeStream)
-                        exoPlayer.setMediaItem(mediaItem)
-                        exoPlayer.seekTo(savedPosMs)
+                        pendingAudioSeekMs = savedPosMs
+                        lastSeekTargetMs = savedPosMs
+                        lastSeekTimestampMs = System.currentTimeMillis()
+                        lastGoodPlayingPositionMs = savedPosMs
+                        seekSnapRetried = false
+                        exoPlayer.setMediaItem(mediaItem, savedPosMs)
                         exoPlayer.prepare()
                         exoPlayer.playWhenReady = true
                     }
@@ -748,13 +795,20 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                                     reason = "$stallType at ${recoveryPos / 1000}s"
                                 )
                             } else if (currentAttemptStage < MAX_RECOVERY_STAGE) {
+                                val recoveryPos = resolveRecoveryPositionMs(rawPos, curState.positionMs)
+                                currentResolvedStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
+                                BotBypassAudioResolver.evictCachedTrackStream(
+                                    trackId = track.id,
+                                    videoId = BotBypassAudioResolver.extractVideoId(track)
+                                )
+                                com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(track.id)
                                 val nextStage = currentAttemptStage + 1
                                 currentAttemptStage = nextStage
-                                Log.w("SonoraPlayer", "True stall (>${stallThresholdMs}ms with 0 buffer progress) at ${pos / 1000}s for '${track.title}'; recovering via stage $nextStage")
+                                Log.w("SonoraPlayer", "True stall (>${stallThresholdMs}ms with 0 buffer progress) at ${recoveryPos / 1000}s for '${track.title}'; recovering via stage $nextStage")
                                 loadAndPlayIndex(
                                     index = curState.currentIndex,
                                     attemptStage = nextStage,
-                                    resumePositionMs = pos
+                                    resumePositionMs = recoveryPos
                                 )
                             }
                         }
@@ -818,7 +872,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val track = cur.currentTrack ?: return
         if (currentVideoTrackId != track.id || resolved.options.isEmpty()) return
 
-        val desiredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(resolved.options, quality)
+        val desiredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+            options = resolved.options,
+            preference = quality,
+            autoFallbackTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+        )
         if (desiredIdx != cur.selectedVideoQualityIndex) {
             selectVideoQuality(desiredIdx)
         }
@@ -832,7 +890,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             val builder = exoPlayer.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, videoDisabled)
             if (quality == VideoQualityPreference.AUTO) {
-                builder.clearVideoSizeConstraints()
+                val autoCap = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+                if (autoCap <= 480) {
+                    val maxDim = (autoCap * 16) / 9 + 64
+                    builder.setMaxVideoSize(maxDim, maxDim)
+                } else {
+                    builder.clearVideoSizeConstraints()
+                }
             } else {
                 // Allow both 16:9 landscape and 9:16 portrait videos up to the selected resolution tier
                 val maxDim = (quality.maxHeight * 16) / 9 + 64
@@ -1331,6 +1395,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         lastSeekTimestampMs = System.currentTimeMillis()
         lastGoodPlayingPositionMs = clamped
         pendingVideoSeekMs = if (isPlayerLoadedWithVideoSource) clamped else 0L
+        pendingAudioSeekMs = if (!isPlayerLoadedWithVideoSource) clamped else 0L
         seekSnapRetried = false
         bufferingStartedAtMs = 0L
         totalVideoBufferingStartedAtMs = 0L
@@ -1506,6 +1571,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         failedVideoUrls.clear()
         videoFreshReExtractCount = 0
         pendingVideoSeekMs = 0L
+        pendingAudioSeekMs = 0L
         sameStreamRetryCount = 0
         activeStreamHeaders.set(emptyMap())
         runCatching {
@@ -1615,9 +1681,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             failedVideoUrls.clear()
             videoFreshReExtractCount = 0
             pendingVideoSeekMs = 0L
+            pendingAudioSeekMs = 0L
             sameStreamRetryCount = 0
             skippedSegmentUuids.clear()
-            com.example.data.remote.YouTubeVideoClient.clearFailedClients(track.id)
+            com.example.data.remote.YouTubeVideoClient.clearFailedClients(
+                BotBypassAudioResolver.extractVideoId(track) ?: track.id
+            )
             // Immediately silence any previous track before resolving the newly selected track
             runCatching {
                 exoPlayer.playWhenReady = false
@@ -1813,11 +1882,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             ensureMediaSessionConnected()
 
             val mediaItem = buildMediaItem(activeTrackForPlayback, resolved)
-
-            exoPlayer.setMediaItem(mediaItem)
-            if (resumePositionMs > 2_000L) {
-                exoPlayer.seekTo(resumePositionMs)
+            val startPosMs = resumePositionMs.coerceAtLeast(0L)
+            if (startPosMs > 2_000L) {
+                pendingAudioSeekMs = startPosMs
+                lastSeekTargetMs = startPosMs
+                lastSeekTimestampMs = System.currentTimeMillis()
+                lastGoodPlayingPositionMs = startPosMs
+                seekSnapRetried = false
+            } else {
+                pendingAudioSeekMs = 0L
             }
+            exoPlayer.setMediaItem(mediaItem, startPosMs)
             exoPlayer.playbackParameters = PlaybackParameters(
                 _state.value.playbackSpeed,
                 _state.value.playbackPitch

@@ -44,6 +44,8 @@ class YouTubeChunkedDataSource(
     private var currentUri: Uri? = null
     private var singleShotUseQueryRange = false
     private var singleShotEndByte = -1L
+    private var throughputWindowStartMs = 0L
+    private var throughputWindowBytes = 0L
 
     private enum class Mode {
         PASSTHROUGH,
@@ -132,7 +134,7 @@ class YouTubeChunkedDataSource(
                                 Log.w(TAG, "YouTube single-shot query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
                                 closeUpstreamQuietly()
                                 singleShotUseQueryRange = false
-                                val openedFallback = upstream.open(cleanSpec)
+                                val openedFallback = openProgressiveWithRetry(cleanSpec)
                                 ensureRangeHonoredIfSeeking(dataSpec.position)
                                 return openedFallback
                             }
@@ -149,29 +151,41 @@ class YouTubeChunkedDataSource(
                     Log.w(TAG, "YouTube single-shot query-range I/O retries exhausted (${lastSingleErr?.message}); trying standard HTTP Range")
                 }
                 singleShotUseQueryRange = false
-                val openedFallback = upstream.open(cleanSpec)
+                val openedFallback = openProgressiveWithRetry(cleanSpec)
                 ensureRangeHonoredIfSeeking(dataSpec.position)
                 return openedFallback
             }
 
+            if (clen > 0L && dataSpec.position >= clen) {
+                remainingBytes = 0L
+                totalKnownEnd = clen
+                return 0L
+            }
+
+            val strippedUri = stripRangeQueryParam(dataSpec.uri)
+            val normalizedRootSpec = if (strippedUri != dataSpec.uri) {
+                dataSpec.buildUpon().setUri(strippedUri).build()
+            } else {
+                dataSpec
+            }
             mode = Mode.YOUTUBE_CHUNKED
             useQueryRange = clen > 0L
-            rootSpec = dataSpec
-            nextOffset = dataSpec.position
-            currentUri = dataSpec.uri
+            rootSpec = normalizedRootSpec
+            nextOffset = normalizedRootSpec.position
+            currentUri = strippedUri
 
             if (clen > 0L) {
-                val availableFromPos = (clen - dataSpec.position).coerceAtLeast(0L)
+                val availableFromPos = (clen - normalizedRootSpec.position).coerceAtLeast(0L)
                 remainingBytes = if (requestedLen != C.LENGTH_UNSET.toLong()) {
                     min(requestedLen, availableFromPos)
                 } else {
                     availableFromPos
                 }
-                totalKnownEnd = dataSpec.position + remainingBytes
+                totalKnownEnd = normalizedRootSpec.position + remainingBytes
             } else {
                 remainingBytes = requestedLen
                 totalKnownEnd = if (requestedLen != C.LENGTH_UNSET.toLong()) {
-                    dataSpec.position + requestedLen
+                    normalizedRootSpec.position + requestedLen
                 } else {
                     C.LENGTH_UNSET.toLong()
                 }
@@ -183,34 +197,17 @@ class YouTubeChunkedDataSource(
                 openNextChunkWithRetry(isInitialChunk = true)
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 if (e.responseCode == 403 || e.responseCode == 400 || e.responseCode == 416) {
-                    val cleanSpec = dataSpec.buildUpon()
-                        .setUri(stripRangeQueryParam(dataSpec.uri))
-                        .build()
                     if (useQueryRange) {
                         Log.w(TAG, "YouTube query-range rejected (${e.responseCode}); falling back to standard HTTP Range")
                         closeUpstreamQuietly()
                         useQueryRange = false
-                        rootSpec = cleanSpec
                         try {
                             openNextChunkWithRetry(isInitialChunk = true)
-                        } catch (_: IOException) {
-                            closeUpstreamQuietly()
-                            mode = Mode.PASSTHROUGH
-                            rootSpec = null
-                            currentUri = cleanSpec.uri
-                            val openedFallback = upstream.open(cleanSpec)
-                            ensureRangeHonoredIfSeeking(cleanSpec.position)
-                            return openedFallback
+                        } catch (inner: IOException) {
+                            return openProgressiveFallbackAfterChunkReject(normalizedRootSpec, inner)
                         }
                     } else {
-                        Log.w(TAG, "YouTube chunk Range rejected (${e.responseCode}); falling back to direct passthrough")
-                        closeUpstreamQuietly()
-                        mode = Mode.PASSTHROUGH
-                        rootSpec = null
-                        currentUri = cleanSpec.uri
-                        val openedFallback = upstream.open(cleanSpec)
-                        ensureRangeHonoredIfSeeking(cleanSpec.position)
-                        return openedFallback
+                        return openProgressiveFallbackAfterChunkReject(normalizedRootSpec, e)
                     }
                 } else {
                     throw e
@@ -486,13 +483,13 @@ class YouTubeChunkedDataSource(
                         openNextChunkWithRetry(isInitialChunk = false)
                     } catch (inner: HttpDataSource.InvalidResponseCodeException) {
                         if (inner.responseCode == 403 || inner.responseCode == 400) {
-                            fallbackToPassthroughFromOffset(inner)
+                            fallbackToResilientProgressiveFromOffset(inner)
                         } else {
                             throw inner
                         }
                     }
                 } else {
-                    return fallbackToPassthroughFromOffset(e)
+                    return fallbackToResilientProgressiveFromOffset(e)
                 }
             }
             throw e
@@ -500,20 +497,58 @@ class YouTubeChunkedDataSource(
     }
 
     @Throws(IOException::class)
-    private fun fallbackToPassthroughFromOffset(cause: IOException): Long {
-        val base = rootSpec ?: throw cause
-        Log.w(TAG, "Mid-stream Range rejected (${cause.message}) at $nextOffset; switching to direct passthrough")
+    private fun openProgressiveFallbackAfterChunkReject(cleanSpec: DataSpec, cause: IOException): Long {
+        Log.w(TAG, "YouTube chunk Range fallback (${cause.message}) at ${cleanSpec.position}; using resilient progressive mode")
         closeUpstreamQuietly()
-        mode = Mode.PASSTHROUGH
+        mode = Mode.RESILIENT_PROGRESSIVE
+        useQueryRange = false
+        progressiveChunked = false
+        rootSpec = cleanSpec
+        nextOffset = cleanSpec.position
+        currentUri = cleanSpec.uri
+        val opened = openProgressiveWithRetry(cleanSpec)
+        if (cleanSpec.position > 0L) {
+            ensureRangeHonoredIfSeeking(cleanSpec.position)
+        }
+        val total = parseTotalSizeFromHeaders(upstream.responseHeaders)
+        if (total > 0L) {
+            val available = (total - cleanSpec.position).coerceAtLeast(0L)
+            remainingBytes = if (cleanSpec.length != C.LENGTH_UNSET.toLong()) min(cleanSpec.length, available) else available
+            totalKnownEnd = cleanSpec.position + remainingBytes
+            return remainingBytes
+        }
+        return opened
+    }
+
+    @Throws(IOException::class)
+    private fun fallbackToResilientProgressiveFromOffset(cause: IOException): Long {
+        val base = rootSpec ?: throw cause
+        Log.w(TAG, "Mid-stream Range rejected (${cause.message}) at $nextOffset; switching to resilient progressive reconnect")
+        closeUpstreamQuietly()
+        mode = Mode.RESILIENT_PROGRESSIVE
+        useQueryRange = false
+        progressiveChunked = false
         val cleanUri = stripRangeQueryParam(currentUri ?: base.uri)
-        val passthroughSpec = base.buildUpon()
+        val resumeSpec = base.buildUpon()
             .setUri(cleanUri)
             .setPosition(nextOffset)
             .setLength(remainingBytes)
             .build()
-        val opened = upstream.open(passthroughSpec)
+        rootSpec = resumeSpec
+        currentUri = cleanUri
+        currentChunkPlanned = 0L
+        currentChunkRead = 0L
+        val opened = openProgressiveWithRetry(resumeSpec)
         if (nextOffset > 0L) {
             ensureRangeHonoredIfSeeking(nextOffset)
+        }
+        if (remainingBytes == C.LENGTH_UNSET.toLong()) {
+            val total = parseTotalSizeFromHeaders(upstream.responseHeaders)
+            if (total > 0L) {
+                val available = (total - nextOffset).coerceAtLeast(0L)
+                remainingBytes = available
+                totalKnownEnd = nextOffset + available
+            }
         }
         return opened
     }
@@ -654,6 +689,7 @@ class YouTubeChunkedDataSource(
     @Throws(IOException::class)
     private fun readYouTubeChunked(buffer: ByteArray, offset: Int, length: Int): Int {
         var lastError: IOException? = null
+        var zeroByteChunks = 0
         for (readAttempt in 0 until MAX_MID_READ_RECONNECTS) {
             val readCount = try {
                 upstream.read(buffer, offset, length)
@@ -665,34 +701,38 @@ class YouTubeChunkedDataSource(
                 if (reopened == C.RESULT_END_OF_INPUT.toLong()) {
                     return C.RESULT_END_OF_INPUT
                 }
-                if (mode == Mode.PASSTHROUGH) {
-                    return upstream.read(buffer, offset, length)
+                if (mode == Mode.RESILIENT_PROGRESSIVE) {
+                    return readResilientProgressive(buffer, offset, length)
                 }
                 continue
             }
 
             if (readCount == C.RESULT_END_OF_INPUT) {
+                val bytesInFinishedChunk = currentChunkRead
                 closeUpstreamQuietly()
-                if (remainingBytes == C.LENGTH_UNSET.toLong() &&
-                    totalKnownEnd == C.LENGTH_UNSET.toLong() &&
-                    currentChunkRead in 1L until currentChunkPlanned
-                ) {
-                    return C.RESULT_END_OF_INPUT
-                }
                 if (remainingBytes == 0L || (totalKnownEnd != C.LENGTH_UNSET.toLong() && nextOffset >= totalKnownEnd)) {
                     return C.RESULT_END_OF_INPUT
+                }
+                if (bytesInFinishedChunk == 0L) {
+                    zeroByteChunks++
+                    if (zeroByteChunks >= 2) {
+                        return C.RESULT_END_OF_INPUT
+                    }
+                } else {
+                    zeroByteChunks = 0
                 }
                 val nextOpened = openNextChunkWithFallback()
                 if (nextOpened == C.RESULT_END_OF_INPUT.toLong()) {
                     return C.RESULT_END_OF_INPUT
                 }
-                if (mode == Mode.PASSTHROUGH) {
-                    return upstream.read(buffer, offset, length)
+                if (mode == Mode.RESILIENT_PROGRESSIVE) {
+                    return readResilientProgressive(buffer, offset, length)
                 }
                 continue
             }
 
             if (readCount > 0) {
+                recordThroughputBytes(readCount)
                 nextOffset += readCount
                 currentChunkRead += readCount
                 if (remainingBytes != C.LENGTH_UNSET.toLong()) {
@@ -734,6 +774,7 @@ class YouTubeChunkedDataSource(
             }
 
             if (readCount > 0) {
+                recordThroughputBytes(readCount)
                 nextOffset += readCount
                 currentChunkRead += readCount
                 if (remainingBytes != C.LENGTH_UNSET.toLong()) {
@@ -745,12 +786,36 @@ class YouTubeChunkedDataSource(
         throw lastError ?: IOException("Exceeded progressive reconnects at offset $nextOffset")
     }
 
+    private fun recordThroughputBytes(readCount: Int) {
+        if (readCount <= 0) return
+        val now = System.currentTimeMillis()
+        if (throughputWindowStartMs == 0L) {
+            throughputWindowStartMs = now
+        }
+        throughputWindowBytes += readCount
+        val elapsed = now - throughputWindowStartMs
+        if (throughputWindowBytes >= 64L * 1024L && elapsed >= 60L) {
+            com.example.util.NetworkQualityMonitor.recordTransferSample(throughputWindowBytes, elapsed)
+            throughputWindowStartMs = now
+            throughputWindowBytes = 0L
+        }
+    }
+
     override fun getUri(): Uri? = upstream.uri ?: currentUri
 
     override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 
     @Throws(IOException::class)
     override fun close() {
+        val now = System.currentTimeMillis()
+        if (throughputWindowStartMs > 0L && throughputWindowBytes >= 16L * 1024L) {
+            com.example.util.NetworkQualityMonitor.recordTransferSample(
+                throughputWindowBytes,
+                (now - throughputWindowStartMs).coerceAtLeast(25L)
+            )
+        }
+        throughputWindowStartMs = 0L
+        throughputWindowBytes = 0L
         mode = Mode.PASSTHROUGH
         useQueryRange = false
         progressiveChunked = false
@@ -814,7 +879,7 @@ class YouTubeChunkedDataSource(
         private const val PROGRESSIVE_WINDOW_BYTES = 768L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
         private const val MAX_CHUNK_RETRIES = 4
-        private const val MAX_MID_READ_RECONNECTS = 4
+        private const val MAX_MID_READ_RECONNECTS = 5
 
         private val videoItagRegex = Regex("""[?&]itag=(18|22|133|134|135|136|137|160|242|243|244|247|248|271|278|298|299|302|303|394|395|396|397|398|399|400|401)\b""")
 

@@ -18,6 +18,7 @@ class OwnersVibeApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.util.NetworkQualityMonitor.init(this)
         val perf = DevicePerformanceProfile.detect(this)
         NetworkModule.initHttpCache(cacheDir, maxSizeBytes = perf.httpCacheBytes)
     }

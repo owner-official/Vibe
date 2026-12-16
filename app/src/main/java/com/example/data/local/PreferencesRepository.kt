@@ -59,10 +59,10 @@ class PreferencesRepository(private val context: Context) {
             pipedInstanceUrl = prefs[Keys.PIPED_INSTANCE_URL] ?: "https://pipedapi.kavin.rocks",
             audioQuality = prefs[Keys.AUDIO_QUALITY]?.let {
                 runCatching { AudioQualityPreference.valueOf(it) }.getOrNull()
-            } ?: AudioQualityPreference.VERY_HIGH,
+            } ?: AudioQualityPreference.AUTO,
             videoQuality = prefs[Keys.VIDEO_QUALITY]?.let {
                 runCatching { VideoQualityPreference.valueOf(it) }.getOrNull()
-            } ?: VideoQualityPreference.P720,
+            } ?: VideoQualityPreference.AUTO,
             audioFormat = prefs[Keys.AUDIO_FORMAT]?.let {
                 runCatching { AudioFormatPreference.valueOf(it) }.getOrNull()
             } ?: AudioFormatPreference.AUTO,

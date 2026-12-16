@@ -6,6 +6,7 @@ import com.example.model.VideoQualityOption
 import com.example.model.VideoQualityPreference
 import com.example.model.YouTubeVideoItem
 import com.example.player.LibreTubeDashHelper
+import com.example.util.NetworkQualityMonitor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
@@ -751,7 +752,7 @@ object YouTubeVideoClient {
     }
 
     fun markClientFailed(videoId: String, resolvedVia: String? = null, streamUrl: String? = null) {
-        val cleanId = videoId.removePrefix("yt://").trim()
+        val cleanId = videoId.removePrefix("yt://").removePrefix("yt_").trim()
         if (cleanId.length != 11) return
         val tag = inferClientTag(resolvedVia, streamUrl)
         if (tag.isBlank()) return
@@ -766,7 +767,7 @@ object YouTubeVideoClient {
     }
 
     fun clearFailedClients(videoId: String) {
-        val cleanId = videoId.removePrefix("yt://").trim()
+        val cleanId = videoId.removePrefix("yt://").removePrefix("yt_").trim()
         if (cleanId.isNotBlank()) failedClientsByVideo.remove(cleanId)
     }
 
@@ -785,11 +786,12 @@ object YouTubeVideoClient {
         videoId: String,
         pipedApi: PipedApiService,
         pipedBaseUrl: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? = withContext(Dispatchers.IO) {
-        if (videoId.length != 11) return@withContext null
+        val cleanVideoId = videoId.removePrefix("yt://").removePrefix("yt_").trim()
+        if (cleanVideoId.length != 11) return@withContext null
 
-        val failedClients = getActiveFailedClients(videoId)
+        val failedClients = getActiveFailedClients(cleanVideoId)
         val stickyTag = preferredVideoClientTag?.takeUnless { it in failedClients }
 
         // Warm web & mobile visitor sessions concurrently (non-blocking if already warm)
@@ -804,7 +806,10 @@ object YouTubeVideoClient {
         //    and healthy InnerTube clients (sticky preferred client runs first!).
         val filteredClients = playerClients.filter { spec ->
             spec.clientName !in failedClients
-        }.ifEmpty { playerClients }
+        }.ifEmpty {
+            failedClientsByVideo.remove(cleanVideoId)
+            playerClients
+        }
         val activePlayerClients = if (!stickyTag.isNullOrBlank()) {
             filteredClients.sortedBy { if (it.clientName == stickyTag) 0 else 1 }
         } else {
@@ -823,7 +828,7 @@ object YouTubeVideoClient {
                 if (runNewPipe) {
                     launch(Dispatchers.IO) {
                         try {
-                            val libreTube = LibreTubeLocalExtractor.extractLibreTubeVideoStream(videoId, videoQuality)
+                            val libreTube = LibreTubeLocalExtractor.extractLibreTubeVideoStream(cleanVideoId, videoQuality)
                             if (libreTube != null) {
                                 unprobedFallbacks.add(libreTube)
                                 selectVerifiedPlayableStream(libreTube, videoQuality)?.let {
@@ -840,7 +845,7 @@ object YouTubeVideoClient {
                 if (failedClients.isNotEmpty() && "INVIDIOUS" !in failedClients) {
                     launch(Dispatchers.IO) {
                         try {
-                            runCatching { resolveViaInvidiousVideo(videoId, videoQuality) }.getOrNull()?.let {
+                            runCatching { resolveViaInvidiousVideo(cleanVideoId, videoQuality) }.getOrNull()?.let {
                                 unprobedFallbacks.add(it)
                                 selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
                             }
@@ -856,8 +861,8 @@ object YouTubeVideoClient {
                                 .take(3)
                             for (host in candidateHosts) {
                                 val raw = runCatching {
-                                    val resp = pipedApi.getStreams("$host/streams/$videoId")
-                                    buildPipedResolvedStream(videoId, resp, videoQuality)
+                                    val resp = pipedApi.getStreams("$host/streams/$cleanVideoId")
+                                    buildPipedResolvedStream(cleanVideoId, resp, videoQuality)
                                 }.getOrNull()
                                 if (raw != null) {
                                     unprobedFallbacks.add(raw)
@@ -884,7 +889,7 @@ object YouTubeVideoClient {
                                     cachedVisitorData
                                 }
                                 spec.attachMobileVisitorId -> {
-                                    withTimeoutOrNull(900L) { mobileVisitorDeferred.await() }
+                                    withTimeoutOrNull(1_400L) { mobileVisitorDeferred.await() }
                                 }
                                 else -> null
                             }
@@ -894,7 +899,7 @@ object YouTubeVideoClient {
                                 ""
                             }
                             val candidate = resolveViaInnerTubeClient(
-                                videoId = videoId,
+                                videoId = cleanVideoId,
                                 spec = spec,
                                 visitorData = vd,
                                 keySuffix = keySuffix,
@@ -972,7 +977,7 @@ object YouTubeVideoClient {
 
                 launch(Dispatchers.IO) {
                     try {
-                        runCatching { resolveViaInvidiousVideo(videoId, videoQuality) }.getOrNull()?.let {
+                        runCatching { resolveViaInvidiousVideo(cleanVideoId, videoQuality) }.getOrNull()?.let {
                             unprobedFallbacks.add(it)
                             selectVerifiedPlayableStream(it, videoQuality)?.let { ok -> winnerChannel.trySend(ok) }
                         }
@@ -987,8 +992,8 @@ object YouTubeVideoClient {
                             .take(4)
                         for (host in candidateHosts) {
                             val raw = runCatching {
-                                val resp = pipedApi.getStreams("$host/streams/$videoId")
-                                buildPipedResolvedStream(videoId, resp, videoQuality)
+                                val resp = pipedApi.getStreams("$host/streams/$cleanVideoId")
+                                buildPipedResolvedStream(cleanVideoId, resp, videoQuality)
                             }.getOrNull()
                             if (raw != null) {
                                 unprobedFallbacks.add(raw)
@@ -1072,8 +1077,10 @@ object YouTubeVideoClient {
             else -> 500
         }
 
+        val autoTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
         score += when {
-            preference == VideoQualityPreference.AUTO && activeOpt.height >= 720 -> 1_500
+            preference == VideoQualityPreference.AUTO && activeOpt.height >= autoTargetHeight -> 1_500
+            preference == VideoQualityPreference.AUTO -> activeOpt.height
             activeOpt.height == preference.maxHeight -> 2_500
             activeOpt.height <= preference.maxHeight -> activeOpt.height
             else -> 500
@@ -1119,7 +1126,7 @@ object YouTubeVideoClient {
     private fun buildPipedResolvedStream(
         videoId: String,
         resp: PipedStreamsResponseDto,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? {
         val options = mutableListOf<VideoQualityOption>()
         val durationSec = (resp.duration ?: 0L).coerceAtLeast(0L)
@@ -1240,7 +1247,11 @@ object YouTubeVideoClient {
             bestAudioObj?.mimeType.orEmpty().contains("opus", true) -> "Opus"
             else -> "Audio"
         }
-        val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(options, videoQuality)
+        val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+            options = options,
+            preference = videoQuality,
+            autoFallbackTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+        )
         return ResolvedVideoStream(
             videoId = videoId,
             options = options,
@@ -1259,7 +1270,7 @@ object YouTubeVideoClient {
      */
     private fun selectVerifiedPlayableStream(
         candidate: ResolvedVideoStream,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? {
         if (candidate.options.isEmpty()) return null
         val probeCache = HashMap<String, Boolean>()
@@ -1269,7 +1280,11 @@ object YouTubeVideoClient {
             }
         }
 
-        val preferredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(candidate.options, videoQuality)
+        val preferredIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+            options = candidate.options,
+            preference = videoQuality,
+            autoFallbackTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+        )
         val checkOrder = buildList {
             if (preferredIdx in candidate.options.indices) add(preferredIdx)
             if (candidate.defaultOptionIndex in candidate.options.indices && candidate.defaultOptionIndex !in this) {
@@ -1459,7 +1474,7 @@ object YouTubeVideoClient {
 
     private fun resolveViaInvidiousVideo(
         videoId: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? {
         val hosts = BotBypassAudioResolver.getCachedOrDefaultInvidiousHosts()
 
@@ -1526,7 +1541,11 @@ object YouTubeVideoClient {
 
                     if (options.isEmpty()) return@use null
                     val sorted = options.sortedByDescending { if (it.isHls) 750 else it.height }
-                    val bestIdx = com.example.player.LibreTubeDashHelper.selectOptionIndexForQuality(sorted, videoQuality)
+                    val bestIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+                        options = sorted,
+                        preference = videoQuality,
+                        autoFallbackTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+                    )
                     ResolvedVideoStream(
                         videoId = videoId,
                         options = sorted,
@@ -1549,7 +1568,7 @@ object YouTubeVideoClient {
         spec: VideoPlayerClientSpec,
         visitorData: String?,
         keySuffix: String,
-        videoQuality: VideoQualityPreference = VideoQualityPreference.P720
+        videoQuality: VideoQualityPreference = VideoQualityPreference.AUTO
     ): ResolvedVideoStream? {
         return runCatching {
             val clientObj = JSONObject().apply {
@@ -1871,9 +1890,31 @@ object YouTubeVideoClient {
             }
         }
 
+        // 5. Last-resort adaptive MergingMediaSource fallback ONLY if DASH MPD, HLS, AND muxed MP4 were all absent
+        if (options.isEmpty() && bestAudioUrl != null && videoByBucket.isNotEmpty()) {
+            videoByBucket.entries
+                .sortedByDescending { it.key }
+                .forEach { (bucket, cand) ->
+                    options.add(
+                        VideoQualityOption(
+                            label = if (bucket >= 720) "${bucket}p HD" else "${bucket}p",
+                            height = bucket,
+                            videoUrl = cand.url,
+                            audioUrl = bestAudioUrl,
+                            isHls = false,
+                            isDash = false
+                        )
+                    )
+                }
+        }
+
         if (options.isEmpty()) return null
 
-        val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(options, videoQuality)
+        val defaultIdx = LibreTubeDashHelper.selectOptionIndexForQuality(
+            options = options,
+            preference = videoQuality,
+            autoFallbackTargetHeight = NetworkQualityMonitor.resolveAutoVideoCapHeight()
+        )
         val effectiveAudioUrl = bestAudioUrl ?: hlsUrl ?: fallbackMuxedUrl ?: options.first().videoUrl
         val effectiveAudioCodec = bestAudioCodec.ifBlank {
             if (hlsUrl != null && bestAudioUrl == null) "HLS Audio" else "AAC"

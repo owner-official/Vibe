@@ -119,6 +119,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.data.remote.NetworkModule
@@ -260,7 +261,10 @@ fun YouTubeVideoPlayerOverlay(
     }
 
     val videoMediaSourceFactory = remember(videoDsFactory) {
-        DefaultMediaSourceFactory(videoDsFactory)
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+        DefaultMediaSourceFactory(videoDsFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(SonoraLoadErrorHandlingPolicy(2))
     }
 
@@ -318,6 +322,10 @@ fun YouTubeVideoPlayerOverlay(
                                 // Stream snapped to 0 on seek: cycle to a seekable option / fresh client at targetPos!
                                 seekSnapRetried = false
                                 val stream = resolvedStream
+                                if (isAudioOnly && stream != null) {
+                                    audioFallbackStep += 1
+                                    return
+                                }
                                 val activeOpt = stream?.options?.getOrNull(selectedQualityIndex)
                                 if (stream != null) {
                                     YouTubeVideoClient.markClientFailed(video.videoId, stream.resolvedVia, activeOpt?.videoUrl)
@@ -433,7 +441,8 @@ fun YouTubeVideoPlayerOverlay(
                         if (idx in updatedTried) return@firstOrNull false
                         val cand = stream.options[idx]
                         val candTag = YouTubeVideoClient.inferClientTag(stream.resolvedVia, cand.videoUrl)
-                        val sameFailedClient = failedTag.isNotBlank() && candTag == failedTag && !cand.isHls
+                        val isMuxedFallbackAfterDash = activeOpt?.isDash == true && !cand.isDash && cand.audioUrl == null
+                        val sameFailedClient = failedTag.isNotBlank() && candTag == failedTag && !cand.isHls && !isMuxedFallbackAfterDash
                         !sameFailedClient
                     }
                     if (nextUntried != null) {
@@ -551,10 +560,7 @@ fun YouTubeVideoPlayerOverlay(
             }
         }
 
-        exoPlayer.setMediaSource(mediaSource)
-        if (resumePos > 1_500L) {
-            exoPlayer.seekTo(resumePos)
-        }
+        exoPlayer.setMediaSource(mediaSource, resumePos.coerceAtLeast(0L))
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
     }

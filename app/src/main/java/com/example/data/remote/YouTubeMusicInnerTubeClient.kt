@@ -1459,7 +1459,9 @@ object YouTubeMusicInnerTubeClient {
         quality: AudioQualityPreference
     ): List<AudioFormatCandidate> {
         if (candidates.isEmpty()) return emptyList()
-        return when (quality) {
+        val effective = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(quality)
+        return when (effective) {
+            AudioQualityPreference.AUTO -> candidates.sortedBy { abs(it.bitrateKbps - 192) }
             AudioQualityPreference.LOSSLESS,
             AudioQualityPreference.VERY_HIGH -> candidates.sortedByDescending { it.bitrateKbps }
             AudioQualityPreference.HIGH -> candidates.sortedBy { abs(it.bitrateKbps - 256) }

@@ -87,7 +87,9 @@ object SaavnApiClient {
                 .replace("http://", "https://")
             if (!rawUrl.startsWith("https://")) return@runCatching null
 
-            val (suffix, kbps) = when (quality) {
+            val effectiveQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(quality)
+            val (suffix, kbps) = when (effectiveQuality) {
+                AudioQualityPreference.AUTO -> if (supports320) "_320.mp4" to 320 else "_160.mp4" to 160
                 AudioQualityPreference.LOSSLESS,
                 AudioQualityPreference.VERY_HIGH -> if (supports320) "_320.mp4" to 320 else "_160.mp4" to 160
                 AudioQualityPreference.HIGH -> if (supports320) "_320.mp4" to 320 else "_160.mp4" to 160
@@ -115,14 +117,16 @@ object SaavnApiClient {
             ?.getOrNull(1)
             ?.toIntOrNull() ?: 320
 
+        val effectiveQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(quality)
         val desiredKbps = when {
             fallbackStep == 1 -> if (existingKbps > 160) 160 else 96
             fallbackStep >= 2 -> 96
-            quality == AudioQualityPreference.LOSSLESS ||
-                quality == AudioQualityPreference.VERY_HIGH ||
-                quality == AudioQualityPreference.HIGH -> 320
-            quality == AudioQualityPreference.MEDIUM -> 160
-            quality == AudioQualityPreference.LOW -> 96
+            effectiveQuality == AudioQualityPreference.LOSSLESS ||
+                effectiveQuality == AudioQualityPreference.VERY_HIGH ||
+                effectiveQuality == AudioQualityPreference.HIGH ||
+                effectiveQuality == AudioQualityPreference.AUTO -> 320
+            effectiveQuality == AudioQualityPreference.MEDIUM -> 160
+            effectiveQuality == AudioQualityPreference.LOW -> 96
             else -> 48
         }
         val effectiveKbps = desiredKbps.coerceAtMost(existingKbps)

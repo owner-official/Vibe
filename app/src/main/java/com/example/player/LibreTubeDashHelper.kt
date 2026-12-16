@@ -250,18 +250,30 @@ object LibreTubeDashHelper {
      */
     fun selectOptionIndexForQuality(
         options: List<VideoQualityOption>,
-        preference: VideoQualityPreference
+        preference: VideoQualityPreference,
+        autoFallbackTargetHeight: Int = 720
     ): Int {
         if (options.isEmpty()) return 0
 
         if (preference == VideoQualityPreference.AUTO) {
+            val desiredHeight = autoFallbackTargetHeight.coerceIn(144, 1080)
+            if (desiredHeight <= 480) {
+                options.indexOfFirst { !it.isAutoAdaptiveOption() && it.height == desiredHeight }
+                    .takeIf { it >= 0 }?.let { return it }
+                options.indices.filter { !options[it].isAutoAdaptiveOption() && options[it].height in 144..desiredHeight }
+                    .maxByOrNull { options[it].height }
+                    ?.let { return it }
+            }
             options.indexOfFirst { it.isDash && it.label.startsWith("Auto", ignoreCase = true) }
                 .takeIf { it >= 0 }?.let { return it }
             options.indexOfFirst { it.isDash }.takeIf { it >= 0 }?.let { return it }
             options.indexOfFirst { it.isHls }.takeIf { it >= 0 }?.let { return it }
-            options.indexOfFirst { !it.isAutoAdaptiveOption() && it.height == 720 }.takeIf { it >= 0 }?.let { return it }
-            options.indices.filter { !options[it].isAutoAdaptiveOption() && options[it].height <= 1080 }
+            options.indexOfFirst { !it.isAutoAdaptiveOption() && it.height == desiredHeight }.takeIf { it >= 0 }?.let { return it }
+            options.indices.filter { !options[it].isAutoAdaptiveOption() && options[it].height in 144..desiredHeight }
                 .maxByOrNull { options[it].height }
+                ?.let { return it }
+            options.indices.filter { !options[it].isAutoAdaptiveOption() && options[it].height <= 1080 }
+                .minByOrNull { options[it].height }
                 ?.let { return it }
             return 0
         }
