@@ -139,20 +139,20 @@ fun MiniPlayerBar(
                 translationY = animatedOffsetY * 0.28f
             }
             .shadow(
-                elevation = 24.dp,
+                elevation = 26.dp,
                 shape = cardShape,
-                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.56f),
-                spotColor = wavePalette.wavePrimary.copy(alpha = 0.62f)
+                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.66f),
+                spotColor = wavePalette.wavePrimary.copy(alpha = 0.70f)
             )
             .clip(cardShape)
             .border(
-                width = 1.15.dp,
+                width = 1.25.dp,
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = 0.62f),
-                        0.28f to wavePalette.crystalRim.copy(alpha = 0.54f),
-                        0.68f to wavePalette.wavePrimary.copy(alpha = 0.44f),
-                        1.0f to Color.White.copy(alpha = 0.14f)
+                        0.0f to Color.White.copy(alpha = 0.70f),
+                        0.26f to wavePalette.crystalRim.copy(alpha = 0.56f),
+                        0.66f to wavePalette.wavePrimary.copy(alpha = 0.40f),
+                        1.0f to wavePalette.waveSecondary.copy(alpha = 0.48f)
                     )
                 ),
                 shape = cardShape

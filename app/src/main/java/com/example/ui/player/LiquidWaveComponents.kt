@@ -5,12 +5,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -21,9 +16,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
@@ -52,13 +49,15 @@ import com.example.ui.theme.DynamicCoverPalette
 import com.example.util.ArtworkUrlHelper
 import com.example.util.LocalPerformanceProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.pow
 import kotlin.math.sin
 
-internal val DefaultSapphireDeep = Color(0xFF040F2B)
+internal val DefaultSapphireDeep = Color(0xFF040E28)
 internal val DefaultCobaltMid = Color(0xFF0A328B)
 internal val DefaultElectricBlue = Color(0xFF288CFF)
 internal val DefaultFrostCyan = Color(0xFF4BE8FF)
@@ -78,9 +77,9 @@ data class MusicAdaptiveWavePalette(
 
 /**
  * Computes a high-contrast, music-adaptive frosted-glass palette:
- * - Smoked deep cover-tinted glass base creates dramatic dark depth
- * - High-luminance, hyper-saturated cover-derived wave hues + luminous crystal crest
- *   guarantee bold contrast against the blurred background on every album cover.
+ * - Smoked deep cover-tinted glass base creates dramatic depth
+ * - Luminous high-saturation cover-derived wave hues + Fresnel crest highlight
+ *   ensure bold contrast and optical realism on every song's album art.
  */
 @Composable
 fun rememberMusicAdaptiveWavePalette(
@@ -95,8 +94,6 @@ fun rememberMusicAdaptiveWavePalette(
             val secondaryHsl = FloatArray(3)
             ColorUtils.colorToHSL(coverPalette.secondary.toArgb(), secondaryHsl)
 
-            // Elevate wave colors to luminous contrast range (high saturation + crisp brightness)
-            // so waves pop vividly over the darker smoked frosted glass backdrop!
             val vividPrimary = Color(
                 ColorUtils.HSLToColor(
                     floatArrayOf(
@@ -115,7 +112,6 @@ fun rememberMusicAdaptiveWavePalette(
                     )
                 )
             )
-            // Harmonic prism companion (+72 deg shift) at bright neon-crystal luminance
             val derivedPrism = Color(
                 ColorUtils.HSLToColor(
                     floatArrayOf(
@@ -125,16 +121,15 @@ fun rememberMusicAdaptiveWavePalette(
                     )
                 )
             )
-            val brightCrest = lerp(Color.White, vividPrimary, 0.22f)
+            val brightCrest = lerp(Color.White, vividPrimary, 0.20f)
 
-            // Keep glass substrate deeper & smokier so bright waves contrast dramatically
             val baseTarget = if (isDarkTheme) {
-                lerp(darkenColor(coverPalette.deepBackdrop, targetLightness = 0.08f), DefaultSapphireDeep, 0.16f)
+                lerp(darkenColor(coverPalette.deepBackdrop, targetLightness = 0.08f), DefaultSapphireDeep, 0.14f)
             } else {
-                lerp(darkenColor(coverPalette.deepBackdrop, targetLightness = 0.10f), DefaultSapphireDeep, 0.20f)
+                lerp(darkenColor(coverPalette.deepBackdrop, targetLightness = 0.10f), DefaultSapphireDeep, 0.18f)
             }
             val midTarget = lerp(darkenColor(coverPalette.midGlow, targetLightness = 0.18f), vividPrimary, 0.26f)
-            val rimTarget = lerp(Color.White, vividPrimary, 0.30f)
+            val rimTarget = lerp(Color.White, vividPrimary, 0.28f)
             val shadowTarget = lerp(vividPrimary, vividSecondary, 0.34f)
 
             listOf(
@@ -192,14 +187,15 @@ private fun darkenColor(color: Color, targetLightness: Float): Color {
 }
 
 /**
- * Multi-layered heavy-blurred frosted glass & high-contrast slow-motion 3D liquid wave backdrop.
+ * Seamless Photorealistic Liquid Frosted Glass & Gerstner Trochoidal Fluid Simulation.
  *
- * Layer architecture:
- * 1. Smoked dark glass substrate so glowing waves pop with unmistakable contrast
- * 2. Genuine StackBlurred album cover art + GPU RenderEffect heavy blur on Android 12+
- * 3. Darkened frosted quartz diffusion wash that preserves album color pockets while suppressing muddiness
- * 4. Heavy-blurred luminous volumetric liquid glow & drifting caustic spheres
- * 5. Twin intertwined translucent Cubic Bézier liquid ribbons with glowing bright-white/theme specular crests
+ * Key optical realism upgrades:
+ * - Zero-seam monotonic clock (`withFrameNanos`) so waves never jump or snap on loop boundaries
+ * - Multi-octave Trochoidal / Gerstner liquid physics (incommensurate golden-ratio frequencies
+ *   so liquid crests naturally sharpen, collide, swell, and settle like real fluid)
+ * - Heavy-blurred smoked album-cover glass substrate (StackBlur + GPU RenderEffect on S+)
+ * - Subsurface light scattering + 3 parallax liquid depth planes + slope-lit Fresnel highlights
+ * - Drifting translucent micro-caustic light pearls inside the blurred liquid volume
  */
 @Composable
 fun LiquidFrostedGlassBackdrop(
@@ -234,14 +230,14 @@ fun LiquidFrostedGlassBackdrop(
                     .build()
                 val res = context.imageLoader.execute(req)
                 val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                if (bmp != null) fastStackBlur(bmp, radius = 15)?.asImageBitmap() else null
+                if (bmp != null) fastStackBlur(bmp, radius = 16)?.asImageBitmap() else null
             }.getOrNull()
         }
     }
 
     val waveEnergy by animateFloatAsState(
         targetValue = if (isActivelyPlaying) 1f else 0.16f,
-        animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing),
         label = "liquid_wave_energy"
     )
 
@@ -249,8 +245,8 @@ fun LiquidFrostedGlassBackdrop(
         val h = trackId.hashCode()
         floatArrayOf(
             ((abs(h) % 360) / 180f) * PI.toFloat(),
-            0.84f + ((abs(h / 11) % 100) / 100f) * 0.30f,
-            0.85f + ((abs(h / 23) % 100) / 100f) * 0.32f
+            0.88f + ((abs(h / 11) % 100) / 100f) * 0.24f,
+            0.86f + ((abs(h / 23) % 100) / 100f) * 0.28f
         )
     }
 
@@ -265,45 +261,29 @@ fun LiquidFrostedGlassBackdrop(
         } else 1f
     }
 
-    // Serene slow-motion fluid cadence
-    val speedFactor = playbackSpeed.coerceIn(0.80f, 1.40f)
-    val baseDurationMs = (8200f / speedFactor).toInt().coerceIn(5600, 10800)
-    val surgeDurationMs = (6000f / speedFactor).toInt().coerceIn(4000, 8000)
-
-    val phase = if (showLiquidWave && isActivelyPlaying) {
-        val inf = rememberInfiniteTransition(label = "liquid_wave_slow_flow")
-        val p by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = baseDurationMs, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "phase"
-        )
-        p
-    } else {
-        trackSeed[0]
+    // Continuous monotonic fluid clock (zero loop seams, zero backward snaps, smooth freeze on pause)
+    val speedFactor = playbackSpeed.coerceIn(0.80f, 1.35f)
+    var simTimeSec by remember(trackId) { mutableFloatStateOf(trackSeed[0]) }
+    LaunchedEffect(showLiquidWave, isActivelyPlaying, speedFactor) {
+        if (!showLiquidWave) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive && (isActivelyPlaying || waveEnergy > 0.18f)) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.045f)
+                    val activeRate = if (isActivelyPlaying) 0.92f * speedFactor else 0.20f
+                    simTimeSec += dtSec * activeRate
+                }
+                lastFrameNanos = frameNanos
+            }
+            if (!isActivelyPlaying && waveEnergy <= 0.18f) break
+        }
     }
 
-    val verticalSurge = if (showLiquidWave && isActivelyPlaying) {
-        val inf = rememberInfiniteTransition(label = "liquid_wave_slow_surge")
-        val s by inf.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = surgeDurationMs, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "surge"
-        )
-        s
-    } else {
-        0.65f
-    }
+    val splineNodes = if (perf.isLowRamDevice) 22 else 34
 
     Box(modifier = modifier) {
-        // Layer 1: Deep Smoked Glass Substrate (creates high-contrast dark stage behind bright waves)
+        // Layer 1: Deep Smoked Glass Substrate
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -311,14 +291,14 @@ fun LiquidFrostedGlassBackdrop(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             wavePalette.glassBase,
-                            lerp(wavePalette.glassBase, wavePalette.glassMidGlow, 0.38f),
-                            lerp(wavePalette.glassBase, Color.Black, 0.32f)
+                            lerp(wavePalette.glassBase, wavePalette.glassMidGlow, 0.36f),
+                            lerp(wavePalette.glassBase, Color.Black, 0.36f)
                         )
                     )
                 )
         )
 
-        // Layer 2: Genuine Heavy-Blurred Album Cover Refraction (dimmed smoothly to frame luminous waves)
+        // Layer 2: Genuine Heavy-Blurred Album Cover Refraction (StackBlur + GPU RenderEffect)
         val artBmp = blurredArtBitmap
         if (artBmp != null) {
             Image(
@@ -327,7 +307,7 @@ fun LiquidFrostedGlassBackdrop(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.90f)
+                    .scale(1.92f)
                     .then(
                         if (canUseRenderEffectBlur) {
                             Modifier.blur(radius = blurArtRadius, edgeTreatment = BlurredEdgeTreatment.Rectangle)
@@ -339,7 +319,7 @@ fun LiquidFrostedGlassBackdrop(
             )
         }
 
-        // Layer 3: Smoked Frosted Contrast Scrim (separates background depth from the bright foreground wave!)
+        // Layer 3: Smoked Frosted Contrast Scrim (maintains dramatic dark depth behind luminous waves)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -347,15 +327,15 @@ fun LiquidFrostedGlassBackdrop(
                     brush = Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to Color.White.copy(alpha = 0.08f),
-                            0.20f to wavePalette.glassBase.copy(alpha = 0.52f),
-                            0.62f to wavePalette.glassBase.copy(alpha = 0.68f),
-                            1.0f to Color.Black.copy(alpha = 0.72f)
+                            0.20f to wavePalette.glassBase.copy(alpha = 0.54f),
+                            0.64f to wavePalette.glassBase.copy(alpha = 0.70f),
+                            1.0f to Color.Black.copy(alpha = 0.76f)
                         )
                     )
                 )
         )
 
-        // Layer 4: Heavy-Blurred High-Contrast Volumetric Wave Aura & Caustic Orbs
+        // Layer 4: Heavy-Blurred Subsurface Liquid Volume, Caustic Glow & Micro-Pearls
         if (showLiquidWave) {
             val volumetricModifier = if (canUseRenderEffectBlur && !perf.isLowRamDevice) {
                 Modifier
@@ -373,83 +353,107 @@ fun LiquidFrostedGlassBackdrop(
                 val w = size.width
                 val h = size.height
                 val amp = waveEnergy * eqBassWeight
+                val t = simTimeSec
 
-                // Glowing caustic aura orbs traveling smoothly beneath the wave crests
-                val orb1X = w * (0.30f + 0.16f * cos(phase * 0.78f + trackSeed[0]))
-                val orb1Y = h * (0.64f - 0.18f * sin(verticalSurge + trackSeed[1]) * amp)
+                // Incommensurate Lissajous drifting caustic light pockets beneath the frosted lens
+                val orb1X = w * (0.28f + 0.18f * cos(t * 0.43f + trackSeed[0]))
+                val orb1Y = h * (0.62f - 0.20f * sin(t * 0.61f + trackSeed[1]) * amp)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            wavePalette.wavePrimary.copy(alpha = 0.74f * (0.45f + 0.55f * waveEnergy)),
+                            wavePalette.wavePrimary.copy(alpha = 0.78f * (0.42f + 0.58f * waveEnergy)),
                             wavePalette.wavePrimary.copy(alpha = 0.24f),
                             Color.Transparent
                         ),
                         center = Offset(orb1X, orb1Y),
-                        radius = h * 1.45f
+                        radius = h * 1.48f
                     ),
                     center = Offset(orb1X, orb1Y),
-                    radius = h * 1.45f
+                    radius = h * 1.48f
                 )
 
-                val orb2X = w * (0.72f - 0.15f * sin(phase * 0.88f + trackSeed[1]))
-                val orb2Y = h * (0.58f + 0.16f * cos(verticalSurge * 0.95f) * amp)
+                val orb2X = w * (0.68f + 0.16f * sin(t * 0.37f + 1.4f))
+                val orb2Y = h * (0.58f + 0.18f * cos(t * 0.53f + trackSeed[2]) * amp)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            wavePalette.waveSecondary.copy(alpha = 0.68f * (0.42f + 0.58f * waveEnergy)),
-                            wavePalette.wavePrism.copy(alpha = 0.22f),
+                            wavePalette.waveSecondary.copy(alpha = 0.72f * (0.40f + 0.60f * waveEnergy)),
+                            wavePalette.wavePrism.copy(alpha = 0.24f),
                             Color.Transparent
                         ),
                         center = Offset(orb2X, orb2Y),
-                        radius = h * 1.38f
+                        radius = h * 1.42f
                     ),
                     center = Offset(orb2X, orb2Y),
-                    radius = h * 1.38f
+                    radius = h * 1.42f
                 )
 
-                // Soft glowing under-wave volume (high contrast gradient against dark smoked glass)
-                val deepFluidPath = buildSmoothLiquidWavePath(
+                // Deep Volumetric Blurred Gerstner Tide
+                val deepVolumePath = buildGerstnerLiquidPath(
                     width = w,
                     height = h,
-                    baselineFraction = 0.58f,
-                    amplitudePx = h * 0.27f * amp * trackSeed[2],
-                    phase = phase + trackSeed[0],
-                    surgePhase = verticalSurge,
-                    primaryCycles = 1.25f * trackSeed[1],
-                    secondaryCycles = 2.15f * eqTrebleWeight,
+                    baselineFraction = 0.57f,
+                    amplitudePx = h * 0.26f * amp * trackSeed[2],
+                    timeSec = t,
+                    seedOffset = trackSeed[0],
+                    speedScale = 0.85f * trackSeed[1],
+                    trochoidSteepness = 0.42f,
+                    nodeCount = splineNodes,
                     closeToBottom = true
                 )
                 drawPath(
-                    path = deepFluidPath,
+                    path = deepVolumePath,
                     brush = Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0.0f to wavePalette.wavePrimary.copy(alpha = 0.64f),
-                            0.35f to wavePalette.wavePrism.copy(alpha = 0.68f),
-                            0.70f to wavePalette.waveSecondary.copy(alpha = 0.64f),
+                            0.0f to wavePalette.wavePrimary.copy(alpha = 0.66f),
+                            0.35f to wavePalette.wavePrism.copy(alpha = 0.70f),
+                            0.70f to wavePalette.waveSecondary.copy(alpha = 0.66f),
                             1.0f to wavePalette.wavePrimary.copy(alpha = 0.60f)
                         )
                     )
                 )
 
+                // Soft underwater refractive light pearls suspended inside the blurred fluid
+                if (!perf.isLowRamDevice) {
+                    for (p in 0 until 4) {
+                        val px = w * (0.18f + 0.21f * p + 0.06f * sin(t * (0.31f + p * 0.09f) + p * 1.7f))
+                        val py = h * (0.56f + 0.16f * cos(t * (0.47f + p * 0.11f) + p * 2.1f) * amp)
+                        val pr = h * (0.12f + 0.04f * sin(t * 0.5f + p))
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    wavePalette.waveBrightCrest.copy(alpha = 0.36f * waveEnergy),
+                                    Color.Transparent
+                                ),
+                                center = Offset(px, py),
+                                radius = pr
+                            ),
+                            center = Offset(px, py),
+                            radius = pr
+                        )
+                    }
+                }
+
                 if (!canUseRenderEffectBlur) {
-                    val featherRibbon = buildSmoothLiquidWavePath(
+                    val fallbackGlow = buildGerstnerLiquidPath(
                         width = w,
                         height = h,
                         baselineFraction = 0.62f,
                         amplitudePx = h * 0.22f * waveEnergy,
-                        phase = -phase * 0.85f + trackSeed[0] * 0.6f,
-                        surgePhase = verticalSurge * 0.9f,
-                        primaryCycles = 1.50f,
-                        secondaryCycles = 2.4f,
+                        timeSec = t + 1.3f,
+                        seedOffset = trackSeed[0] + 0.9f,
+                        speedScale = -0.78f,
+                        trochoidSteepness = 0.38f,
+                        nodeCount = splineNodes,
                         closeToBottom = false
                     )
                     drawPath(
-                        path = featherRibbon,
+                        path = fallbackGlow,
                         brush = Brush.horizontalGradient(
                             listOf(
-                                wavePalette.wavePrimary.copy(alpha = 0.34f),
-                                wavePalette.wavePrism.copy(alpha = 0.38f),
-                                wavePalette.waveSecondary.copy(alpha = 0.34f)
+                                wavePalette.wavePrimary.copy(alpha = 0.38f),
+                                wavePalette.wavePrism.copy(alpha = 0.42f),
+                                wavePalette.waveSecondary.copy(alpha = 0.38f)
                             )
                         ),
                         style = Stroke(width = 16.dp.toPx(), cap = StrokeCap.Round)
@@ -457,124 +461,119 @@ fun LiquidFrostedGlassBackdrop(
                 }
             }
 
-            // Layer 5: Crisp Intertwined Translucent 3D Liquid Waves with Incandescent Contrast Crests
+            // Layer 5: Parallax Translucent Fluid Depth Planes + Subsurface Scattering & Fresnel Crests
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                val t = simTimeSec
 
-                // Frosted glass upper specular catchlight lip
+                // Top-surface frosted glass curved bevel reflection
                 drawRect(
                     brush = Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to Color.White.copy(alpha = 0.22f),
-                            0.14f to Color.White.copy(alpha = 0.06f),
-                            0.42f to Color.Transparent
+                            0.14f to Color.White.copy(alpha = 0.05f),
+                            0.40f to Color.Transparent
                         )
                     )
                 )
 
-                // Back Intertwined Ribbon (vivid translucent theme tint glowing softly behind primary crest)
-                val backWaveFill = buildSmoothLiquidWavePath(
+                // Parallax Plane 1: Far Slow Swell (gives foreground/background liquid separation)
+                val farFluidFill = buildGerstnerLiquidPath(
                     width = w,
                     height = h,
-                    baselineFraction = 0.60f,
-                    amplitudePx = h * 0.23f * waveEnergy * eqBassWeight,
-                    phase = phase * 0.92f + trackSeed[0] + 1.0f,
-                    surgePhase = verticalSurge * 0.86f,
-                    primaryCycles = 1.25f * trackSeed[1],
-                    secondaryCycles = 2.1f,
+                    baselineFraction = 0.54f,
+                    amplitudePx = h * 0.22f * waveEnergy * eqBassWeight,
+                    timeSec = t,
+                    seedOffset = trackSeed[0] + 2.1f,
+                    speedScale = 0.62f * trackSeed[1],
+                    trochoidSteepness = 0.35f,
+                    nodeCount = splineNodes,
                     closeToBottom = true
                 )
-                val backWaveStroke = buildSmoothLiquidWavePath(
+                val farFluidStroke = buildGerstnerLiquidPath(
                     width = w,
                     height = h,
-                    baselineFraction = 0.60f,
-                    amplitudePx = h * 0.23f * waveEnergy * eqBassWeight,
-                    phase = phase * 0.92f + trackSeed[0] + 1.0f,
-                    surgePhase = verticalSurge * 0.86f,
-                    primaryCycles = 1.25f * trackSeed[1],
-                    secondaryCycles = 2.1f,
+                    baselineFraction = 0.54f,
+                    amplitudePx = h * 0.22f * waveEnergy * eqBassWeight,
+                    timeSec = t,
+                    seedOffset = trackSeed[0] + 2.1f,
+                    speedScale = 0.62f * trackSeed[1],
+                    trochoidSteepness = 0.35f,
+                    nodeCount = splineNodes,
                     closeToBottom = false
                 )
                 drawPath(
-                    path = backWaveFill,
+                    path = farFluidFill,
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            wavePalette.wavePrism.copy(alpha = 0.28f * (0.45f + 0.55f * waveEnergy)),
-                            wavePalette.wavePrimary.copy(alpha = 0.14f),
+                            wavePalette.wavePrism.copy(alpha = 0.26f * (0.45f + 0.55f * waveEnergy)),
+                            wavePalette.wavePrimary.copy(alpha = 0.12f),
                             Color.Transparent
                         )
                     )
                 )
                 drawPath(
-                    path = backWaveStroke,
+                    path = farFluidStroke,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            wavePalette.wavePrimary.copy(alpha = 0.58f),
-                            wavePalette.wavePrism.copy(alpha = 0.68f),
-                            wavePalette.waveSecondary.copy(alpha = 0.62f),
-                            wavePalette.wavePrimary.copy(alpha = 0.56f)
+                            wavePalette.wavePrimary.copy(alpha = 0.44f),
+                            wavePalette.wavePrism.copy(alpha = 0.58f),
+                            wavePalette.waveSecondary.copy(alpha = 0.48f)
                         )
                     ),
-                    style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
                 )
 
-                // Front Hero Liquid Wave (deep translucent fill + outer neon halo + bright crisp meniscus crest!)
-                val heroWaveStroke = buildSmoothLiquidWavePath(
+                // Parallax Plane 2: Hero Subsurface-Scattered Viscous Liquid Body + Fresnel Meniscus
+                val heroPoints = computeGerstnerPoints(
                     width = w,
                     height = h,
-                    baselineFraction = 0.67f,
-                    amplitudePx = h * 0.20f * waveEnergy * eqTrebleWeight,
-                    phase = -phase * 0.82f + trackSeed[0] * 0.7f,
-                    surgePhase = verticalSurge * 0.94f,
-                    primaryCycles = 1.55f * trackSeed[1],
-                    secondaryCycles = 2.55f,
-                    closeToBottom = false
+                    baselineFraction = 0.65f,
+                    amplitudePx = h * 0.21f * waveEnergy * eqTrebleWeight,
+                    timeSec = t,
+                    seedOffset = trackSeed[0] + 0.45f,
+                    speedScale = -0.78f * trackSeed[1],
+                    trochoidSteepness = 0.46f,
+                    nodeCount = splineNodes
                 )
-                val heroWaveFill = buildSmoothLiquidWavePath(
-                    width = w,
-                    height = h,
-                    baselineFraction = 0.67f,
-                    amplitudePx = h * 0.20f * waveEnergy * eqTrebleWeight,
-                    phase = -phase * 0.82f + trackSeed[0] * 0.7f,
-                    surgePhase = verticalSurge * 0.94f,
-                    primaryCycles = 1.55f * trackSeed[1],
-                    secondaryCycles = 2.55f,
-                    closeToBottom = true
-                )
+                val heroStroke = splineFromPoints(heroPoints, height = h, closeToBottom = false)
+                val heroFill = splineFromPoints(heroPoints, height = h, closeToBottom = true)
 
+                // Subsurface light-scattering body fill (bright beneath the crest, fading into smoked glass)
                 drawPath(
-                    path = heroWaveFill,
+                    path = heroFill,
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            wavePalette.waveSecondary.copy(alpha = 0.34f * (0.45f + 0.55f * waveEnergy)),
-                            wavePalette.wavePrimary.copy(alpha = 0.20f),
-                            Color.Transparent
+                        colorStops = arrayOf(
+                            0.0f to wavePalette.waveBrightCrest.copy(alpha = 0.36f * (0.45f + 0.55f * waveEnergy)),
+                            0.35f to wavePalette.waveSecondary.copy(alpha = 0.32f * (0.45f + 0.55f * waveEnergy)),
+                            0.72f to wavePalette.wavePrimary.copy(alpha = 0.18f),
+                            1.0f to Color.Transparent
                         )
                     )
                 )
 
-                // Wide luminous halo embracing the crest so it contrasts vividly against the smoked glass
+                // Outer diffused luminous refraction halo
                 drawPath(
-                    path = heroWaveStroke,
+                    path = heroStroke,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            wavePalette.wavePrimary.copy(alpha = 0.40f),
-                            wavePalette.crystalRim.copy(alpha = 0.46f),
-                            wavePalette.waveSecondary.copy(alpha = 0.44f),
-                            wavePalette.wavePrism.copy(alpha = 0.40f)
+                            wavePalette.wavePrimary.copy(alpha = 0.38f),
+                            wavePalette.crystalRim.copy(alpha = 0.48f),
+                            wavePalette.waveSecondary.copy(alpha = 0.46f),
+                            wavePalette.wavePrism.copy(alpha = 0.42f)
                         )
                     ),
-                    style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round)
+                    style = Stroke(width = 7.5.dp.toPx(), cap = StrokeCap.Round)
                 )
 
-                // Razor-smooth incandescent crest catching light across the dark frosted background
+                // High-contrast incandescent Fresnel crest catching overhead glass light
                 drawPath(
-                    path = heroWaveStroke,
+                    path = heroStroke,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            wavePalette.wavePrimary.copy(alpha = 0.85f),
-                            wavePalette.waveBrightCrest.copy(alpha = 0.94f),
+                            wavePalette.wavePrimary.copy(alpha = 0.84f),
+                            wavePalette.waveBrightCrest.copy(alpha = 0.96f),
                             wavePalette.waveSecondary.copy(alpha = 0.92f),
                             wavePalette.wavePrism.copy(alpha = 0.88f),
                             wavePalette.waveBrightCrest.copy(alpha = 0.86f)
@@ -583,12 +582,63 @@ fun LiquidFrostedGlassBackdrop(
                     style = Stroke(width = 2.0.dp.toPx(), cap = StrokeCap.Round)
                 )
 
-                // Left-side subtle readability cushion so track title & artist always stay crystal clear
+                // Specular crest glint droplets riding gently on the local wave peaks
+                val peakThreshold = h * 0.58f
+                for (i in 2 until heroPoints.lastIndex - 1 step 5) {
+                    val pt = heroPoints[i]
+                    if (pt.y < peakThreshold) {
+                        val peakBoost = ((peakThreshold - pt.y) / (h * 0.25f)).coerceIn(0f, 1f) * waveEnergy
+                        if (peakBoost > 0.12f) {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.42f * peakBoost),
+                                        wavePalette.waveSecondary.copy(alpha = 0.18f * peakBoost),
+                                        Color.Transparent
+                                    ),
+                                    center = pt,
+                                    radius = 12.dp.toPx()
+                                ),
+                                center = pt,
+                                radius = 12.dp.toPx()
+                            )
+                        }
+                    }
+                }
+
+                // Parallax Plane 3: Subtle Foreground Micro-Ripple Veil
+                val foreStroke = buildGerstnerLiquidPath(
+                    width = w,
+                    height = h,
+                    baselineFraction = 0.74f,
+                    amplitudePx = h * 0.13f * waveEnergy * eqTrebleWeight,
+                    timeSec = t,
+                    seedOffset = trackSeed[0] + 3.6f,
+                    speedScale = 0.54f,
+                    trochoidSteepness = 0.30f,
+                    nodeCount = splineNodes,
+                    closeToBottom = false
+                )
+                drawPath(
+                    path = foreStroke,
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            wavePalette.crystalRim.copy(alpha = 0.46f),
+                            Color.White.copy(alpha = 0.54f),
+                            wavePalette.waveSecondary.copy(alpha = 0.48f),
+                            Color.Transparent
+                        )
+                    ),
+                    style = Stroke(width = 1.05.dp.toPx(), cap = StrokeCap.Round)
+                )
+
+                // Left-side subtle readability cushion so song title & artist always stay crystal sharp
                 drawRect(
                     brush = Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0.0f to wavePalette.glassBase.copy(alpha = 0.34f),
-                            0.55f to wavePalette.glassBase.copy(alpha = 0.14f),
+                            0.0f to wavePalette.glassBase.copy(alpha = 0.38f),
+                            0.55f to wavePalette.glassBase.copy(alpha = 0.15f),
                             1.0f to Color.Transparent
                         )
                     )
@@ -609,6 +659,118 @@ fun LiquidFrostedGlassBackdrop(
             }
         }
     }
+}
+
+/**
+ * Computes trochoidal Gerstner wave vertices using 4 incommensurate interfering frequencies
+ * (golden-ratio & square-root ratios) so crests sharpen naturally, troughs widen organically,
+ * and the liquid motion never repeats mechanically.
+ */
+private fun computeGerstnerPoints(
+    width: Float,
+    height: Float,
+    baselineFraction: Float,
+    amplitudePx: Float,
+    timeSec: Float,
+    seedOffset: Float,
+    speedScale: Float,
+    trochoidSteepness: Float,
+    nodeCount: Int
+): List<Offset> {
+    val points = ArrayList<Offset>(nodeCount + 1)
+    val baseY = height * baselineFraction
+    val twoPi = (2.0 * PI).toFloat()
+    val t = timeSec * speedScale
+
+    for (i in 0..nodeCount) {
+        val u = i.toFloat() / nodeCount.toFloat()
+        // 4 non-harmonic interfering fluid modes
+        val p1 = u * twoPi * 1.18f + t * 1.05f + seedOffset
+        val p2 = u * twoPi * 1.91f - t * 0.73f + seedOffset * 1.41f
+        val p3 = u * twoPi * 3.09f + t * 1.37f + seedOffset * 0.62f
+        val slosh = u * 2.718f - t * 0.51f + seedOffset * 0.85f
+
+        // Trochoidal horizontal bunching sharpens wave peaks & rounds troughs realistically
+        val horizShift = (cos(p1) * 0.52f + cos(p2) * 0.30f) * amplitudePx * trochoidSteepness
+        val x = (width * u + horizShift).coerceIn(0f, width)
+
+        // Asymmetric wave shaping: slightly sharper upward crests, broad relaxed valleys
+        val rawHeight = sin(p1) * 0.46f + sin(p2) * 0.27f + sin(p3) * 0.12f + sin(slosh) * 0.15f
+        val shaped = if (rawHeight >= 0f) {
+            rawHeight.pow(0.88f)
+        } else {
+            -((-rawHeight).pow(1.12f))
+        }
+        val y = (baseY - shaped * amplitudePx).coerceIn(height * 0.08f, height * 0.94f)
+        points.add(Offset(x, y))
+    }
+    // Pin first and last points strictly to container edges so filled paths close seamlessly
+    if (points.isNotEmpty()) {
+        points[0] = Offset(0f, points[0].y)
+        val last = points.lastIndex
+        points[last] = Offset(width, points[last].y)
+    }
+    return points
+}
+
+private fun splineFromPoints(
+    points: List<Offset>,
+    height: Float,
+    closeToBottom: Boolean
+): Path {
+    return Path().apply {
+        if (points.isEmpty()) return@apply
+        if (closeToBottom) {
+            moveTo(0f, height)
+            lineTo(points.first().x, points.first().y)
+        } else {
+            moveTo(points.first().x, points.first().y)
+        }
+
+        for (i in 0 until points.lastIndex) {
+            val p0 = points[(i - 1).coerceAtLeast(0)]
+            val p1 = points[i]
+            val p2 = points[i + 1]
+            val p3 = points[(i + 2).coerceAtMost(points.lastIndex)]
+
+            val c1x = p1.x + (p2.x - p0.x) / 6f
+            val c1y = p1.y + (p2.y - p0.y) / 6f
+            val c2x = p2.x - (p3.x - p1.x) / 6f
+            val c2y = p2.y - (p3.y - p1.y) / 6f
+            cubicTo(c1x, c1y, c2x, c2y, p2.x, p2.y)
+        }
+
+        if (closeToBottom) {
+            lineTo(points.last().x, height)
+            close()
+        }
+    }
+}
+
+private fun DrawScope.buildGerstnerLiquidPath(
+    width: Float,
+    height: Float,
+    baselineFraction: Float,
+    amplitudePx: Float,
+    timeSec: Float,
+    seedOffset: Float,
+    speedScale: Float,
+    trochoidSteepness: Float,
+    nodeCount: Int,
+    closeToBottom: Boolean
+): Path {
+    val pts = computeGerstnerPoints(
+        width = width,
+        height = height,
+        baselineFraction = baselineFraction,
+        amplitudePx = amplitudePx,
+        timeSec = timeSec,
+        seedOffset = seedOffset,
+        speedScale = speedScale,
+        trochoidSteepness = trochoidSteepness,
+        nodeCount = nodeCount
+    )
+    return splineFromPoints(pts, height = height, closeToBottom = closeToBottom)
 }
 
 /**
@@ -788,62 +950,4 @@ private fun fastStackBlur(source: Bitmap, radius: Int): Bitmap? {
     }
 
     return Bitmap.createBitmap(pix, w, h, Bitmap.Config.ARGB_8888)
-}
-
-/**
- * Generates an organic C1-continuous Catmull-Rom -> Cubic Bézier (`cubicTo`) fluid wave path.
- */
-private fun DrawScope.buildSmoothLiquidWavePath(
-    width: Float,
-    height: Float,
-    baselineFraction: Float,
-    amplitudePx: Float,
-    phase: Float,
-    surgePhase: Float,
-    primaryCycles: Float,
-    secondaryCycles: Float,
-    closeToBottom: Boolean
-): Path {
-    val pointCount = 18
-    val points = ArrayList<Offset>(pointCount + 1)
-    val baseCenterY = height * baselineFraction
-    val twoPi = (2.0 * PI).toFloat()
-
-    for (i in 0..pointCount) {
-        val normX = i.toFloat() / pointCount.toFloat()
-        val x = width * normX
-        val mainSwell = sin(normX * twoPi * primaryCycles + phase)
-        val crossRipple = cos(normX * twoPi * secondaryCycles - phase * 1.12f)
-        val verticalEnvelope = sin(surgePhase + normX * 1.85f)
-        val offsetY = (mainSwell * 0.56f + verticalEnvelope * 0.30f + crossRipple * 0.14f) * amplitudePx
-        val y = (baseCenterY - offsetY).coerceIn(height * 0.08f, height * 0.94f)
-        points.add(Offset(x, y))
-    }
-
-    return Path().apply {
-        if (closeToBottom) {
-            moveTo(0f, height)
-            lineTo(points.first().x, points.first().y)
-        } else {
-            moveTo(points.first().x, points.first().y)
-        }
-
-        for (i in 0 until points.lastIndex) {
-            val p0 = points[(i - 1).coerceAtLeast(0)]
-            val p1 = points[i]
-            val p2 = points[i + 1]
-            val p3 = points[(i + 2).coerceAtMost(points.lastIndex)]
-
-            val c1x = p1.x + (p2.x - p0.x) / 6f
-            val c1y = p1.y + (p2.y - p0.y) / 6f
-            val c2x = p2.x - (p3.x - p1.x) / 6f
-            val c2y = p2.y - (p3.y - p1.y) / 6f
-            cubicTo(c1x, c1y, c2x, c2y, p2.x, p2.y)
-        }
-
-        if (closeToBottom) {
-            lineTo(width, height)
-            close()
-        }
-    }
 }
