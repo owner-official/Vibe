@@ -21,20 +21,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,11 +50,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
 import com.example.model.Track
@@ -525,13 +534,22 @@ internal fun LyricsAndChaptersBottomSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun QuickQualityBottomSheet(
     currentQuality: AudioQualityPreference,
+    currentFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
+    radioAutoplayEnabled: Boolean = true,
+    activeCodecBadge: String = "",
     onDismiss: () -> Unit,
-    onSelectQuality: (AudioQualityPreference) -> Unit
+    onSelectQuality: (AudioQualityPreference) -> Unit,
+    onSelectFormat: (AudioFormatPreference) -> Unit = {},
+    onToggleRadioAutoplay: (Boolean) -> Unit = {},
+    onRefreshStream: () -> Unit = {}
 ) {
+    val snap = remember(currentQuality) {
+        com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -544,16 +562,60 @@ internal fun QuickQualityBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "Audio Stream Quality",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = "Applies on next track or tap Play to switch bitrate",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Smart Audio Studio",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = buildString {
+                            append("${snap.transportLabel} · ${snap.tier.badgeLabel} (${snap.tier.recommendedAudio.targetKbps}K)")
+                            if (activeCodecBadge.isNotBlank()) append(" · $activeCodecBadge")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Surface(
+                    onClick = {
+                        onRefreshStream()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    border = BorderStroke(0.9.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("player_refresh_stream_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Switch fastest stream",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "Boost",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
             AudioQualityPreference.entries.forEach { quality ->
                 val selected = currentQuality == quality
                 val shape = RoundedCornerShape(14.dp)
@@ -603,8 +665,7 @@ internal fun QuickQualityBottomSheet(
                                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                             val subtitleText = if (quality == AudioQualityPreference.AUTO) {
-                                val snap = com.example.util.NetworkQualityMonitor.getCurrentSnapshot()
-                                "Now: ${snap.transportLabel} (${snap.tier.recommendedAudio.targetKbps} kbps) · ${quality.dataUsageLabel}"
+                                "Adaptive: ${snap.transportLabel} (${snap.tier.recommendedAudio.targetKbps} kbps) · ${quality.dataUsageLabel}"
                             } else {
                                 "${quality.subtitle} · ${quality.dataUsageLabel}"
                             }
@@ -625,6 +686,63 @@ internal fun QuickQualityBottomSheet(
                             )
                         }
                     }
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text(
+                text = "Preferred Audio Format",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AudioFormatPreference.entries.forEach { fmt ->
+                    FilterChip(
+                        selected = currentFormat == fmt,
+                        onClick = { onSelectFormat(fmt) },
+                        label = { Text(fmt.label) }
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Radio,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Smart Endless Radio",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "Auto-queue matching songs when queue ends",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = radioAutoplayEnabled,
+                        onCheckedChange = onToggleRadioAutoplay
+                    )
                 }
             }
         }

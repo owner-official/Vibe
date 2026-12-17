@@ -1265,8 +1265,8 @@ object YouTubeMusicInnerTubeClient {
                     val iosSpec = playerClients.firstOrNull { it.clientName == "IOS" }
                     launch(Dispatchers.IO) {
                         try {
-                            // Give progressive M4A/Opus a 950ms head start before falling back to iOS HLS
-                            kotlinx.coroutines.delay(950L)
+                            // Give progressive M4A/Opus a 600ms head start before bringing in segmented iOS HLS
+                            kotlinx.coroutines.delay(600L)
                             if (iosSpec != null) {
                                 val hlsResolved = resolveAudioViaSingleClient(
                                     spec = iosSpec,

@@ -137,14 +137,15 @@ fun HomeScreen(
                 onClick = onOpenSearch,
                 interactionSource = searchInteraction,
                 shape = pillShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.68f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(
-                    width = 0.85.dp,
+                    width = 0.95.dp,
                     brush = Brush.horizontalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            Color(0xFF38E2FF).copy(alpha = 0.42f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                            Color.White.copy(alpha = 0.22f)
                         )
                     )
                 ),
@@ -172,7 +173,7 @@ fun HomeScreen(
                     )
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        text = "Search songs, YouTube videos, artists…",
+                        text = "Search songs, artists, albums, moods…",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
@@ -235,11 +236,13 @@ fun HomeScreen(
                     )
                     .clip(heroShape)
                     .border(
-                        width = 0.85.dp,
+                        width = 1.0.dp,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                Color.White.copy(alpha = 0.05f)
+                                Color.White.copy(alpha = 0.34f),
+                                Color(0xFF38E2FF).copy(alpha = 0.24f),
+                                primaryColor.copy(alpha = 0.18f),
+                                Color.White.copy(alpha = 0.06f)
                             )
                         ),
                         shape = heroShape

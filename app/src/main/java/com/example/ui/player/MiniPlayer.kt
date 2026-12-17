@@ -1,9 +1,14 @@
 package com.example.ui.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -22,11 +27,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Pause
@@ -46,15 +53,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -64,18 +71,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.PlaybackState
-import com.example.ui.components.AnimatedSoundBars
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
 
 /**
- * Flagship Floating MiniPlayer Bar (Apple Music / Dynamix inspired):
- * - Clean frosted dark surface subtly infused with the active album cover palette
- * - Razor-thin top-lit specular glass hairline border (no garish neon borders)
- * - Unobstructed, crisp rounded album artwork with realistic ambient shadow
- * - Spacious high-contrast white transport controls + swipe gestures (up to expand,
- *   left/right to skip tracks, down to dismiss)
- * - Ultra-sleek edge-integrated bottom progress hairline
+ * Heavy-Blurred Liquid Frosted MiniPlayer:
+ * - Real blurred album-art refraction glass (`56.dp` art blur + `24.dp` volumetric wave blur)
+ * - Adapts seamlessly to the playing song's cover art theme (sapphire frost when unextracted)
+ * - Organic C1-continuous Cubic Bézier liquid waves & specular meniscus synchronized with playback
+ * - Supports swipe-up to expand, swipe-left/right to skip, swipe-down to dismiss
  */
 @Composable
 fun MiniPlayerBar(
@@ -89,6 +93,10 @@ fun MiniPlayerBar(
 ) {
     val track = playbackState.currentTrack ?: return
     val coverPalette = LocalCoverPalette.current
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
+
+    val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
 
     val rawProgress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -120,10 +128,7 @@ fun MiniPlayerBar(
         label = "mini_drag_y"
     )
 
-    val cardShape = RoundedCornerShape(20.dp)
-    val baseGlassColor = lerp(Color(0xFF171921), coverPalette.deepBackdrop, 0.56f).copy(alpha = 0.95f)
-    val accentWash = coverPalette.accent
-    val progressFill = lerp(Color.White, coverPalette.accent, 0.25f)
+    val cardShape = RoundedCornerShape(26.dp)
 
     Surface(
         modifier = modifier
@@ -134,19 +139,20 @@ fun MiniPlayerBar(
                 translationY = animatedOffsetY * 0.28f
             }
             .shadow(
-                elevation = 18.dp,
+                elevation = 24.dp,
                 shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = 0.52f),
-                spotColor = Color.Black.copy(alpha = 0.68f)
+                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.56f),
+                spotColor = wavePalette.wavePrimary.copy(alpha = 0.62f)
             )
             .clip(cardShape)
             .border(
-                width = 0.85.dp,
+                width = 1.15.dp,
                 brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.24f),
-                        accentWash.copy(alpha = 0.22f),
-                        Color.White.copy(alpha = 0.05f)
+                    colorStops = arrayOf(
+                        0.0f to Color.White.copy(alpha = 0.62f),
+                        0.28f to wavePalette.crystalRim.copy(alpha = 0.54f),
+                        0.68f to wavePalette.wavePrimary.copy(alpha = 0.44f),
+                        1.0f to Color.White.copy(alpha = 0.14f)
                     )
                 ),
                 shape = cardShape
@@ -186,27 +192,25 @@ fun MiniPlayerBar(
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar"),
         shape = cardShape,
-        color = baseGlassColor,
+        color = Color.Transparent,
         contentColor = Color.White,
         tonalElevation = 0.dp
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    // Soft organic cover-art ambient light bleeding behind the album cover
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                accentWash.copy(alpha = 0.24f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.height * 0.65f, size.height * 0.5f),
-                            radius = size.width * 0.55f
-                        )
-                    )
-                }
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            // Heavy-blurred album cover refraction + volumetric fluid RGB/theme liquid waves
+            LiquidFrostedGlassBackdrop(
+                artworkUrl = track.artworkUrl,
+                wavePalette = wavePalette,
+                trackId = track.id,
+                isActivelyPlaying = isActivelyPlaying,
+                playbackSpeed = playbackState.playbackSpeed,
+                eqBands = playbackState.eqBands,
+                showLiquidWave = true,
+                blurArtRadius = 64.dp,
+                blurWaveRadius = 28.dp,
+                modifier = Modifier.matchParentSize()
+            )
+
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -214,26 +218,41 @@ fun MiniPlayerBar(
                         .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Crisp, Unobstructed Rounded-Square Album Art
-                    val artShape = RoundedCornerShape(11.dp)
-                    ArtworkImage(
-                        url = track.artworkUrl,
-                        contentDescription = track.title,
+                    // Crystalline Rounded-Square Album Art with Music-Adapted Glass Bevel
+                    val artShape = RoundedCornerShape(15.dp)
+                    Box(
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .shadow(
-                                elevation = 8.dp,
+                                elevation = 12.dp,
                                 shape = artShape,
-                                ambientColor = Color.Black.copy(alpha = 0.5f),
-                                spotColor = Color.Black.copy(alpha = 0.6f)
+                                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.72f),
+                                spotColor = Color.Black.copy(alpha = 0.70f)
                             )
-                            .border(0.5.dp, Color.White.copy(alpha = 0.14f), artShape),
-                        shape = artShape
-                    )
+                            .border(
+                                width = 1.dp,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.58f),
+                                        wavePalette.crystalRim.copy(alpha = 0.52f),
+                                        wavePalette.waveSecondary.copy(alpha = 0.45f)
+                                    )
+                                ),
+                                shape = artShape
+                            )
+                    ) {
+                        ArtworkImage(
+                            url = track.artworkUrl,
+                            contentDescription = track.title,
+                            modifier = Modifier.fillMaxSize(),
+                            shape = artShape,
+                            maxDecodePx = 192
+                        )
+                    }
 
                     Spacer(Modifier.width(12.dp))
 
-                    // Editorial Two-Line Metadata (Never displays streaming API/source!)
+                    // Two-Line Track Metadata + Subtle Theme-Synced Breathing Audio Orb
                     AnimatedContent(
                         targetState = track,
                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -245,8 +264,13 @@ fun MiniPlayerBar(
                                 text = active.title,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = (-0.15).sp
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = (-0.15).sp,
+                                    shadow = Shadow(
+                                        color = Color.Black.copy(alpha = 0.45f),
+                                        offset = Offset(0f, 1.5f),
+                                        blurRadius = 5f
+                                    )
                                 ),
                                 color = Color.White,
                                 maxLines = 1,
@@ -257,30 +281,34 @@ fun MiniPlayerBar(
                                     repeatDelayMillis = 2200
                                 )
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Spacer(Modifier.height(2.5.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null) {
-                                    AnimatedSoundBars(
-                                        barColor = progressFill,
-                                        barWidth = 2.2.dp,
-                                        maxBarHeight = 10.dp
+                                if (isActivelyPlaying) {
+                                    LiquidBreathingOrb(
+                                        primaryColor = wavePalette.waveSecondary,
+                                        haloColor = wavePalette.wavePrimary
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(7.dp))
                                 }
                                 Text(
                                     text = when {
-                                        playbackState.errorMessage != null -> "Tap to retry playback"
-                                        playbackState.isBuffering -> "Loading audio…"
+                                        playbackState.errorMessage != null -> "Tap to retry audio"
+                                        playbackState.isBuffering -> "Buffering stream…"
                                         else -> active.artistName
                                     },
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Normal
+                                        fontWeight = FontWeight.Medium,
+                                        shadow = Shadow(
+                                            color = Color.Black.copy(alpha = 0.42f),
+                                            offset = Offset(0f, 1.2f),
+                                            blurRadius = 4f
+                                        )
                                     ),
-                                    color = if (playbackState.errorMessage != null) {
-                                        Color(0xFFFF8A9B)
-                                    } else {
-                                        Color.White.copy(alpha = 0.68f)
+                                    color = when {
+                                        playbackState.errorMessage != null -> Color(0xFFFF9DB0)
+                                        playbackState.isBuffering -> wavePalette.crystalRim
+                                        else -> Color.White.copy(alpha = 0.88f)
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -291,39 +319,64 @@ fun MiniPlayerBar(
 
                     Spacer(Modifier.width(4.dp))
 
-                    // Crisp Borderless Play / Pause Button (48dp touch target)
+                    // Tactile Crystal Play / Pause Button (48.dp touch target)
                     IconButton(
                         onClick = onTogglePlayPause,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("mini_play_pause_button")
                     ) {
-                        if (playbackState.isBuffering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.2.dp,
-                                color = Color.White
-                            )
-                        } else {
-                            AnimatedContent(
-                                targetState = playbackState.isPlaying,
-                                transitionSpec = {
-                                    (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f)) togetherWith
-                                        (fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
-                                },
-                                label = "mini_play_morph"
-                            ) { playing ->
-                                Icon(
-                                    imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = stringResource(R.string.cd_play_pause),
-                                    tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.30f),
+                                            wavePalette.wavePrimary.copy(alpha = 0.48f)
+                                        )
+                                    )
                                 )
+                                .border(
+                                    width = 1.0.dp,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.White.copy(alpha = 0.62f),
+                                            wavePalette.crystalRim.copy(alpha = 0.36f)
+                                        )
+                                    ),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (playbackState.isBuffering) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(19.dp),
+                                    strokeWidth = 2.2.dp,
+                                    color = wavePalette.crystalRim
+                                )
+                            } else {
+                                AnimatedContent(
+                                    targetState = playbackState.isPlaying,
+                                    transitionSpec = {
+                                        (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f)) togetherWith
+                                            (fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+                                    },
+                                    label = "mini_play_morph"
+                                ) { playing ->
+                                    Icon(
+                                        imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = stringResource(R.string.cd_play_pause),
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             }
                         }
                     }
 
-                    // Crisp Borderless Skip Next Button (48dp touch target)
+                    // Skip Next Button (48.dp touch target)
                     IconButton(
                         onClick = onSkipNext,
                         modifier = Modifier
@@ -333,28 +386,28 @@ fun MiniPlayerBar(
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = stringResource(R.string.cd_next_track),
-                            tint = Color.White.copy(alpha = 0.90f),
+                            tint = Color.White.copy(alpha = 0.94f),
                             modifier = Modifier.size(26.dp)
                         )
                     }
                 }
 
-                // Hairline Edge-Integrated Progress Line with Buffered Cushion
+                // Liquid Music-Theme Prism Progress Filament
                 Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(2.4.dp)
+                        .height(3.dp)
                 ) {
                     val h = size.height
                     drawRect(
-                        color = Color.White.copy(alpha = 0.12f),
+                        color = Color.White.copy(alpha = 0.14f),
                         topLeft = Offset.Zero,
                         size = size
                     )
                     val bufferedW = (size.width * animatedBuffered).coerceIn(0f, size.width)
                     if (bufferedW > 0f) {
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.28f),
+                            color = wavePalette.crystalRim.copy(alpha = 0.34f),
                             topLeft = Offset.Zero,
                             size = Size(bufferedW, h),
                             cornerRadius = CornerRadius(h / 2f, h / 2f)
@@ -363,7 +416,14 @@ fun MiniPlayerBar(
                     val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
                     if (fillW > 0f) {
                         drawRoundRect(
-                            color = progressFill,
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    wavePalette.wavePrimary,
+                                    wavePalette.wavePrism,
+                                    wavePalette.waveSecondary,
+                                    wavePalette.waveBrightCrest
+                                )
+                            ),
                             topLeft = Offset.Zero,
                             size = Size(fillW, h),
                             cornerRadius = CornerRadius(h / 2f, h / 2f)
@@ -372,5 +432,45 @@ fun MiniPlayerBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * Soft glowing radial orb next to the artist name while playing (replaces boxy mini bars).
+ */
+@Composable
+private fun LiquidBreathingOrb(
+    primaryColor: Color,
+    haloColor: Color
+) {
+    val inf = rememberInfiniteTransition(label = "liquid_live_orb")
+    val pulse by inf.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "orb_pulse"
+    )
+    Canvas(modifier = Modifier.size(10.dp)) {
+        val c = Offset(size.width / 2f, size.height / 2f)
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    haloColor.copy(alpha = 0.55f * pulse),
+                    Color.Transparent
+                ),
+                center = c,
+                radius = size.minDimension * 0.58f
+            ),
+            center = c,
+            radius = size.minDimension * 0.58f
+        )
+        drawCircle(
+            color = primaryColor,
+            center = c,
+            radius = 2.6.dp.toPx() * (0.85f + 0.15f * pulse)
+        )
     }
 }

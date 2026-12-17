@@ -836,10 +836,28 @@ object BotBypassAudioResolver {
             val validator: (ResolvedAudioStream) -> Boolean = { candidate ->
                 isStreamPlayableAndFullLength(candidate, track.durationSeconds)
             }
+            val allowSaavnFallback = allowCrossCatalog && audioFormat != AudioFormatPreference.OPUS
             val stage1Hit = withTimeoutOrNull(8_500L) {
                 coroutineScope {
                     val winnerChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
-                    val remaining = AtomicInteger(2)
+                    val remaining = AtomicInteger(if (allowSaavnFallback) 3 else 2)
+
+                    if (allowSaavnFallback) {
+                        launch(Dispatchers.IO) {
+                            try {
+                                val saavnHit = withTimeoutOrNull(4_200L) {
+                                    resolveFastJioSaavnMatch(
+                                        track = track,
+                                        audioQuality = audioQuality,
+                                        minScore = STRICT_CROSS_CATALOG_MIN_SCORE
+                                    )
+                                }
+                                if (saavnHit != null) winnerChannel.trySend(saavnHit)
+                            } finally {
+                                if (remaining.decrementAndGet() == 0) winnerChannel.close()
+                            }
+                        }
+                    }
 
                     launch(Dispatchers.IO) {
                         try {
@@ -866,6 +884,7 @@ object BotBypassAudioResolver {
                                     videoIdOrUrl = videoId,
                                     quality = audioQuality,
                                     format = audioFormat,
+                                    preferHls = true,
                                     streamValidator = validator,
                                     onUnvalidatedCandidate = ::collectUnprobedFallback
                                 )
@@ -916,6 +935,7 @@ object BotBypassAudioResolver {
                                         videoIdOrUrl = videoId,
                                         quality = audioQuality,
                                         format = audioFormat,
+                                        preferHls = true,
                                         streamValidator = validator,
                                         onUnvalidatedCandidate = ::collectUnprobedFallback
                                     )
@@ -1027,7 +1047,7 @@ object BotBypassAudioResolver {
 
         // NEVER fall back to an unrelated song! Report clearly if this exact track could not be streamed directly.
         if (videoId.isNotBlank()) {
-            throw IllegalStateException("Direct audio is restricted for this track right now. Switch to Video mode or tap Play to retry.")
+            throw IllegalStateException("Audio stream temporarily unavailable. Tap Play to retry or skip.")
         }
         throw IllegalStateException("Unable to load this exact track right now. Tap Play to retry or skip.")
     }

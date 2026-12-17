@@ -46,6 +46,8 @@ class YouTubeChunkedDataSource(
     private var singleShotEndByte = -1L
     private var throughputWindowStartMs = 0L
     private var throughputWindowBytes = 0L
+    private var activeChunkStartedMs = 0L
+    private var activeChunkThroughputBytes = 0L
 
     private enum class Mode {
         PASSTHROUGH,
@@ -221,7 +223,7 @@ class YouTubeChunkedDataSource(
                     throw e
                 }
             }
-            if (openedLen == C.RESULT_END_OF_INPUT.toLong()) return 0L
+            if (openedLen == NO_MORE_CHUNKS) return 0L
 
             return if (remainingBytes != C.LENGTH_UNSET.toLong()) {
                 remainingBytes
@@ -424,7 +426,7 @@ class YouTubeChunkedDataSource(
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 if (!isInitialChunk && e.responseCode == 416) {
                     remainingBytes = 0L
-                    return C.RESULT_END_OF_INPUT.toLong()
+                    return NO_MORE_CHUNKS
                 }
                 // Don't retry permanent client errors (403/404/410) — let SonoraPlaybackEngine recover immediately
                 if (e.responseCode in 400..499 && e.responseCode != 408 && e.responseCode != 429) {
@@ -446,11 +448,11 @@ class YouTubeChunkedDataSource(
 
     @Throws(IOException::class)
     private fun openNextChunkOnce(isInitialChunk: Boolean): Long {
-        val base = rootSpec ?: return C.RESULT_END_OF_INPUT.toLong()
-        if (remainingBytes == 0L) return C.RESULT_END_OF_INPUT.toLong()
+        val base = rootSpec ?: return NO_MORE_CHUNKS
+        if (remainingBytes == 0L) return NO_MORE_CHUNKS
         if (totalKnownEnd != C.LENGTH_UNSET.toLong() && nextOffset >= totalKnownEnd) {
             remainingBytes = 0L
-            return C.RESULT_END_OF_INPUT.toLong()
+            return NO_MORE_CHUNKS
         }
 
         val targetChunkSize = when {
@@ -464,7 +466,7 @@ class YouTubeChunkedDataSource(
         } else {
             targetChunkSize
         }
-        if (chunkLen <= 0L) return C.RESULT_END_OF_INPUT.toLong()
+        if (chunkLen <= 0L) return NO_MORE_CHUNKS
 
         val endByte = nextOffset + chunkLen - 1L
         val chunkSpec = if (useQueryRange) {
@@ -482,6 +484,8 @@ class YouTubeChunkedDataSource(
 
         currentChunkPlanned = chunkLen
         currentChunkRead = 0L
+        activeChunkStartedMs = System.currentTimeMillis()
+        activeChunkThroughputBytes = 0L
 
         val len = upstream.open(chunkSpec)
         if (!useQueryRange && nextOffset > 0L) {
@@ -744,10 +748,21 @@ class YouTubeChunkedDataSource(
                 upstream.read(buffer, offset, length)
             } catch (e: IOException) {
                 lastError = e
-                Log.w(TAG, "Mid-chunk read error at offset $nextOffset (attempt ${readAttempt + 1}/$MAX_MID_READ_RECONNECTS): ${e.message}")
+                val isTimeout = e is java.net.SocketTimeoutException ||
+                    e.cause is java.net.SocketTimeoutException ||
+                    e.message?.contains("timeout", ignoreCase = true) == true
+                Log.w(TAG, "Mid-chunk read error at offset $nextOffset (attempt ${readAttempt + 1}/$MAX_MID_READ_RECONNECTS, timeout=$isTimeout): ${e.message}")
                 closeUpstreamQuietly()
+                if (isTimeout) {
+                    if (useQueryRange) {
+                        // Stalled ?range= CDN edge: drop query-range immediately and try standard HTTP Range once before failing over
+                        useQueryRange = false
+                    } else {
+                        throw e
+                    }
+                }
                 val reopened = openNextChunkWithFallback()
-                if (reopened == C.RESULT_END_OF_INPUT.toLong()) {
+                if (reopened == NO_MORE_CHUNKS) {
                     return C.RESULT_END_OF_INPUT
                 }
                 if (mode == Mode.RESILIENT_PROGRESSIVE) {
@@ -777,7 +792,7 @@ class YouTubeChunkedDataSource(
                     zeroByteChunks = 0
                 }
                 val nextOpened = openNextChunkWithFallback()
-                if (nextOpened == C.RESULT_END_OF_INPUT.toLong()) {
+                if (nextOpened == NO_MORE_CHUNKS) {
                     return C.RESULT_END_OF_INPUT
                 }
                 if (mode == Mode.RESILIENT_PROGRESSIVE) {
@@ -792,6 +807,22 @@ class YouTubeChunkedDataSource(
                 currentChunkRead += readCount
                 if (remainingBytes != C.LENGTH_UNSET.toLong()) {
                     remainingBytes = (remainingBytes - readCount).coerceAtLeast(0L)
+                }
+                // Detect extreme YouTube progressive M4A trickle throttling (< 12 KB/s over > 4.5s)
+                // so playback fails over cleanly to HLS/AAC instead of hanging indefinitely in buffer!
+                if (activeChunkStartedMs > 0L) {
+                    activeChunkThroughputBytes += readCount
+                    val elapsedMs = System.currentTimeMillis() - activeChunkStartedMs
+                    if (elapsedMs >= THROTTLE_DETECT_WINDOW_MS) {
+                        val bytesPerSec = (activeChunkThroughputBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
+                        if (bytesPerSec < MIN_M4A_HEALTHY_BYTES_PER_SEC && !isVideoStream) {
+                            Log.w(TAG, "M4A trickle-throttled ($bytesPerSec B/s over ${elapsedMs}ms); failing over cleanly")
+                            closeUpstreamQuietly()
+                            throw IOException("M4A stream throttled ($bytesPerSec B/s)")
+                        }
+                        activeChunkStartedMs = System.currentTimeMillis()
+                        activeChunkThroughputBytes = 0L
+                    }
                 }
             }
             return readCount
@@ -877,6 +908,8 @@ class YouTubeChunkedDataSource(
         }
         throughputWindowStartMs = 0L
         throughputWindowBytes = 0L
+        activeChunkStartedMs = 0L
+        activeChunkThroughputBytes = 0L
         mode = Mode.PASSTHROUGH
         useQueryRange = false
         progressiveChunked = false
@@ -941,8 +974,11 @@ class YouTubeChunkedDataSource(
         private const val AUDIO_SINGLE_SHOT_MAX_BYTES = 2L * 1024L * 1024L
         private const val PROGRESSIVE_WINDOW_BYTES = 768L * 1024L
         private const val SMALL_DIRECT_READ_BYTES = 256L * 1024L
-        private const val MAX_CHUNK_RETRIES = 4
-        private const val MAX_MID_READ_RECONNECTS = 5
+        private const val MAX_CHUNK_RETRIES = 2
+        private const val MAX_MID_READ_RECONNECTS = 3
+        private const val THROTTLE_DETECT_WINDOW_MS = 4_500L
+        private const val MIN_M4A_HEALTHY_BYTES_PER_SEC = 12L * 1024L
+        private const val NO_MORE_CHUNKS = -2L
 
         private val videoItagRegex = Regex("""[?&]itag=(18|22|133|134|135|136|137|160|242|243|244|247|248|271|278|298|299|302|303|394|395|396|397|398|399|400|401)\b""")
 

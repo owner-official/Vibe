@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -129,7 +130,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.model.Track
-import com.example.model.isYouTubeVideoTrack
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.AppOpeningSplashScreen
 import com.example.ui.components.OwnerBrandTitle
@@ -137,7 +137,6 @@ import com.example.ui.components.TextInputDialog
 import com.example.ui.components.TrackOptionsBottomSheet
 import com.example.ui.player.FullPlayerOverlay
 import com.example.ui.player.MiniPlayerBar
-import com.example.ui.player.YouTubeVideoPlayerOverlay
 import com.example.ui.screens.ArtistDetailScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
@@ -244,7 +243,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val homeState by viewModel.homeState.collectAsStateWithLifecycle()
     val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
-    val activeVideo by viewModel.activeVideo.collectAsStateWithLifecycle()
     val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
     val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
     val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
@@ -787,37 +785,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         viewModel.openRemotePlaylist(pl)
                                         pushScreen(AppScreen.PlaylistDetail)
                                     },
-                                    onPlayVideoList = { videos, idx, sourceLabel, startInVideo ->
-                                        viewModel.playYouTubeVideoList(
-                                            videos = videos,
-                                            startIndex = idx,
-                                            sourceLabel = sourceLabel,
-                                            startInVideoMode = startInVideo
-                                        )
-                                        isFullPlayerExpanded = true
-                                    },
-                                    onOpenVideo = { video ->
-                                        val list = searchState.videos.ifEmpty { listOf(video) }
-                                        val idx = list.indexOfFirst { it.videoId == video.videoId }.coerceAtLeast(0)
-                                        viewModel.playYouTubeVideoList(
-                                            videos = list,
-                                            startIndex = idx,
-                                            sourceLabel = "Videos · ${searchState.query}",
-                                            startInVideoMode = true
-                                        )
-                                        isFullPlayerExpanded = true
-                                    },
-                                    onPlayVideoAudioOnly = { video ->
-                                        val list = searchState.videos.ifEmpty { listOf(video) }
-                                        val idx = list.indexOfFirst { it.videoId == video.videoId }.coerceAtLeast(0)
-                                        viewModel.playYouTubeVideoList(
-                                            videos = list,
-                                            startIndex = idx,
-                                            sourceLabel = "YouTube Audio · ${searchState.query}",
-                                            startInVideoMode = false
-                                        )
-                                        isFullPlayerExpanded = true
-                                    },
                                     bottomContentPadding = listBottomPadding
                                 )
 
@@ -832,7 +799,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     onAmoledChange = viewModel::setAmoledBlack,
                                     onDynamicColorChange = viewModel::setDynamicColor,
                                     onAudioQualityChange = viewModel::setAudioQuality,
-                                    onVideoQualityChange = viewModel::setVideoQuality,
                                     onAudioFormatChange = viewModel::setAudioFormat,
                                     onSponsorBlockChange = viewModel::setSponsorBlockEnabled,
                                     onRadioAutoplayChange = viewModel::setRadioAutoplayEnabled,
@@ -971,6 +937,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         FloatingNavigationIsland(
                             activeTab = activeTab,
                             isDarkTheme = isDarkTheme,
+                            activeArtworkUrl = activeArtworkUrl,
+                            activeTrackId = activeTrackId.orEmpty(),
                             onSelectTab = { tab -> activeTab = tab }
                         )
                     }
@@ -999,6 +967,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 playbackEngine = viewModel.playbackEngine,
                 playbackState = fullPlaybackState,
                 currentQuality = prefs.audioQuality,
+                currentFormat = prefs.audioFormat,
+                radioAutoplayEnabled = prefs.radioAutoplayEnabled,
                 isLiked = fullActiveTrackId != null && likedTrackIds.contains(fullActiveTrackId),
                 isDownloaded = fullActiveTrackId != null && downloadedTrackIds.contains(fullActiveTrackId),
                 downloadProgress = fullActiveTrackId?.let { downloadProgress[it] },
@@ -1029,48 +999,13 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 onApplyEqPreset = viewModel::setEqPreset,
                 onEqBandChange = { band, gain -> viewModel.playbackEngine.setEqualizerBand(band, gain) },
                 onAudioQualityChange = viewModel::setAudioQuality,
+                onAudioFormatChange = viewModel::setAudioFormat,
+                onRadioAutoplayChange = viewModel::setRadioAutoplayEnabled,
+                onRefreshStream = viewModel::refreshCurrentAudioStream,
                 onStartSleepTimer = { viewModel.playbackEngine.startSleepTimer(it) },
                 onSleepEndOfTrack = { viewModel.playbackEngine.setSleepTimerEndOfTrack() },
-                onCancelSleepTimer = { viewModel.playbackEngine.cancelSleepTimer() },
-                onToggleVideoMode = viewModel::setVideoMode,
-                onSelectVideoQuality = viewModel::selectVideoQuality
+                onCancelSleepTimer = { viewModel.playbackEngine.cancelSleepTimer() }
             )
-        }
-
-        // Full-Screen In-App YouTube Video & Audio-Only Player Overlay (retained for deep links)
-        AnimatedVisibility(
-            visible = activeVideo != null,
-            enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                initialOffsetY = { it / 2 }
-            ) + fadeIn(tween(240, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(
-                animationSpec = tween(220, easing = FastOutSlowInEasing),
-                targetOffsetY = { it / 2 }
-            ) + fadeOut(tween(180))
-        ) {
-            activeVideo?.let { session ->
-                YouTubeVideoPlayerOverlay(
-                    video = session.video,
-                    initialAudioOnly = session.startAudioOnly,
-                    relatedVideos = searchState.videos,
-                    resolveStream = viewModel::resolveYouTubeVideoStream,
-                    onSelectVideo = { nextVideo, audioOnly ->
-                        viewModel.openYouTubeVideo(nextVideo, startAudioOnly = audioOnly)
-                    },
-                    onPlayInBackgroundAudio = { currentVideo, posMs ->
-                        viewModel.playYouTubeVideoInBackgroundAudio(
-                            video = currentVideo,
-                            relatedVideos = searchState.videos,
-                            resumePositionMs = posMs
-                        )
-                    },
-                    onClose = { viewModel.closeYouTubeVideo() }
-                )
-            }
         }
 
         // Cinematic Royal Sapphire Opening Splash Screen with new main app logo
@@ -1089,8 +1024,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     // Track Options Sheet
     optionsTrack?.let { track ->
         val isTrackDownloaded = downloadedTrackIds.contains(track.id)
-        val isYouTubeTrack = track.isYouTubeVideoTrack()
-        val isPlayingThisTrack = activeTrackId == track.id
         TrackOptionsBottomSheet(
             track = track,
             isLiked = likedTrackIds.contains(track.id),
@@ -1108,34 +1041,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                     viewModel.downloadTrack(track)
                 }
             },
-            onPlayAsSongOnly = if (isYouTubeTrack) {
-                {
-                    if (isPlayingThisTrack && viewModel.playbackState.value.isVideoMode) {
-                        viewModel.setVideoMode(false)
-                    } else {
-                        viewModel.playTrackList(
-                            tracks = listOf(track),
-                            index = 0,
-                            sourceLabel = "YouTube Audio"
-                        )
-                    }
-                    isFullPlayerExpanded = true
-                }
-            } else null,
-            onWatchVideo = if (isYouTubeTrack) {
-                {
-                    if (isPlayingThisTrack && !viewModel.playbackState.value.isVideoMode) {
-                        viewModel.setVideoMode(true)
-                    } else {
-                        viewModel.playbackEngine.playVideoQueue(
-                            tracks = listOf(track),
-                            startIndex = 0,
-                            sourceLabel = "Videos"
-                        )
-                    }
-                    isFullPlayerExpanded = true
-                }
-            } else null,
             onAddToPlaylist = { addToPlaylistTrack = track },
             onOpenArtist = {
                 isFullPlayerExpanded = false
@@ -1175,37 +1080,32 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
 /**
  * Sleek centered floating Capsule navigation bar (`CircleShape`) pairing effortlessly
- * below the floating MiniPlayerBar with cover-adaptive frosted glass styling.
+ * below the floating MiniPlayerBar with matching heavy-blurred music-theme frosted glass.
  */
 @Composable
 private fun FloatingNavigationIsland(
     activeTab: MainTab,
     isDarkTheme: Boolean,
+    activeArtworkUrl: String?,
+    activeTrackId: String,
     onSelectTab: (MainTab) -> Unit
 ) {
     val coverPalette = LocalCoverPalette.current
-    val capsuleShape = CircleShape
-    val capsuleBg = if (isDarkTheme) {
-        lerp(Color(0xFF13151C), coverPalette.deepBackdrop, 0.30f).copy(alpha = 0.95f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
-    }
-    val borderBrush = Brush.verticalGradient(
-        colors = if (isDarkTheme) {
-            listOf(
-                Color.White.copy(alpha = 0.24f),
-                coverPalette.accent.copy(alpha = 0.18f),
-                Color.White.copy(alpha = 0.05f)
-            )
-        } else {
-            listOf(
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f),
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-            )
-        }
+    val wavePalette = com.example.ui.player.rememberMusicAdaptiveWavePalette(
+        coverPalette = coverPalette,
+        isDarkTheme = isDarkTheme
     )
-    val selectedColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.primary
-    val unselectedColor = if (isDarkTheme) Color.White.copy(alpha = 0.52f) else MaterialTheme.colorScheme.onSurfaceVariant
+    val capsuleShape = CircleShape
+    val borderBrush = Brush.verticalGradient(
+        colors = listOf(
+            Color.White.copy(alpha = 0.52f),
+            wavePalette.crystalRim.copy(alpha = 0.42f),
+            wavePalette.wavePrimary.copy(alpha = 0.34f),
+            Color.White.copy(alpha = 0.10f)
+        )
+    )
+    val selectedColor = Color.White
+    val unselectedColor = Color.White.copy(alpha = 0.62f)
 
     Box(
         modifier = Modifier
@@ -1219,102 +1119,105 @@ private fun FloatingNavigationIsland(
                 .shadow(
                     elevation = 22.dp,
                     shape = capsuleShape,
-                    ambientColor = coverPalette.accent.copy(alpha = 0.28f),
+                    ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.46f),
                     spotColor = Color.Black.copy(alpha = 0.72f)
                 )
                 .clip(capsuleShape)
-                .border(0.85.dp, borderBrush, capsuleShape),
-            color = capsuleBg,
-            contentColor = if (isDarkTheme) Color.White else MaterialTheme.colorScheme.onSurface,
+                .border(1.0.dp, borderBrush, capsuleShape),
+            color = Color.Transparent,
+            contentColor = Color.White,
             shape = capsuleShape
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .drawBehind {
-                        if (isDarkTheme) {
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        coverPalette.accent.copy(alpha = 0.10f),
-                                        coverPalette.secondary.copy(alpha = 0.08f),
-                                        coverPalette.accent.copy(alpha = 0.10f)
-                                    )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                com.example.ui.player.LiquidFrostedGlassBackdrop(
+                    artworkUrl = activeArtworkUrl,
+                    wavePalette = wavePalette,
+                    trackId = activeTrackId,
+                    isActivelyPlaying = false,
+                    showLiquidWave = false,
+                    blurArtRadius = 42.dp,
+                    modifier = Modifier.matchParentSize()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val selected = activeTab == tab
+                        val label = stringResource(tab.labelRes)
+                        val targetPillBg = if (selected) {
+                            wavePalette.wavePrimary.copy(alpha = 0.42f)
+                        } else {
+                            Color.Transparent
+                        }
+                        val pillBg by animateColorAsState(
+                            targetValue = targetPillBg,
+                            animationSpec = tween(220),
+                            label = "nav_pill_bg"
+                        )
+                        val iconTint by animateColorAsState(
+                            targetValue = if (selected) selectedColor else unselectedColor,
+                            animationSpec = tween(200),
+                            label = "nav_icon_tint"
+                        )
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (selected) 1.10f else 0.95f,
+                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                            label = "nav_icon_scale"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .background(pillBg)
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(
+                                            width = 0.85.dp,
+                                            brush = Brush.verticalGradient(
+                                                listOf(
+                                                    Color.White.copy(alpha = 0.48f),
+                                                    wavePalette.crystalRim.copy(alpha = 0.40f)
+                                                )
+                                            ),
+                                            shape = CircleShape
+                                        )
+                                    } else Modifier
                                 )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = { onSelectTab(tab) }
+                                )
+                                .padding(vertical = 7.dp, horizontal = 4.dp)
+                                .testTag("nav_bar_${tab.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                contentDescription = label,
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .scale(iconScale)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = iconTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                    }
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MainTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    val label = stringResource(tab.labelRes)
-                    val targetPillBg = if (selected) {
-                        if (isDarkTheme) lerp(Color.White.copy(alpha = 0.14f), coverPalette.accent.copy(alpha = 0.34f), 0.52f)
-                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    } else {
-                        Color.Transparent
-                    }
-                    val pillBg by animateColorAsState(
-                        targetValue = targetPillBg,
-                        animationSpec = tween(220),
-                        label = "nav_pill_bg"
-                    )
-                    val iconTint by animateColorAsState(
-                        targetValue = if (selected) selectedColor else unselectedColor,
-                        animationSpec = tween(200),
-                        label = "nav_icon_tint"
-                    )
-                    val iconScale by animateFloatAsState(
-                        targetValue = if (selected) 1.10f else 0.95f,
-                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                        label = "nav_icon_scale"
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(pillBg)
-                            .then(
-                                if (selected && isDarkTheme) {
-                                    Modifier.border(
-                                        width = 0.7.dp,
-                                        color = Color.White.copy(alpha = 0.18f),
-                                        shape = CircleShape
-                                    )
-                                } else Modifier
-                            )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelectTab(tab) }
-                            )
-                            .padding(vertical = 7.dp, horizontal = 4.dp)
-                            .testTag("nav_bar_${tab.name.lowercase()}"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                            contentDescription = label,
-                            tint = iconTint,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .scale(iconScale)
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            color = iconTint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                 }
             }

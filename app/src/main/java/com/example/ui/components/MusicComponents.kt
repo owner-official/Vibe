@@ -53,7 +53,6 @@ import androidx.compose.material.icons.filled.Radio
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -1126,8 +1125,6 @@ fun TrackOptionsBottomSheet(
     onStartRadio: () -> Unit,
     onToggleLike: () -> Unit,
     onDownloadClick: (() -> Unit)? = null,
-    onPlayAsSongOnly: (() -> Unit)? = null,
-    onWatchVideo: (() -> Unit)? = null,
     onAddToPlaylist: () -> Unit,
     onOpenArtist: () -> Unit,
     onShare: () -> Unit
@@ -1172,24 +1169,6 @@ fun TrackOptionsBottomSheet(
                 }
             }
             HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-            if (onPlayAsSongOnly != null) {
-                SheetActionItem(
-                    icon = Icons.Filled.MusicNote,
-                    label = stringResource(R.string.action_play_as_song),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.testTag("sheet_play_as_song"),
-                    onClick = { onPlayAsSongOnly(); onDismiss() }
-                )
-            }
-            if (onWatchVideo != null) {
-                SheetActionItem(
-                    icon = Icons.Filled.Videocam,
-                    label = stringResource(R.string.action_watch_video),
-                    modifier = Modifier.testTag("sheet_watch_video"),
-                    onClick = { onWatchVideo(); onDismiss() }
-                )
-            }
 
             SheetActionItem(
                 icon = Icons.Filled.PlayArrow,

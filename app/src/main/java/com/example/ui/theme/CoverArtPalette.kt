@@ -221,13 +221,13 @@ private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean): DynamicCo
     )
     val backdropHsl = floatArrayOf(
         primaryHsl[0],
-        primaryHsl[1].coerceIn(0.22f, 0.52f),
-        if (isDark) 0.11f else 0.93f
+        primaryHsl[1].coerceIn(0.30f, 0.66f),
+        if (isDark) 0.13f else 0.93f
     )
     val midGlowHsl = floatArrayOf(
         primaryHsl[0],
-        primaryHsl[1].coerceIn(0.32f, 0.68f),
-        if (isDark) 0.22f else 0.86f
+        primaryHsl[1].coerceIn(0.38f, 0.76f),
+        if (isDark) 0.26f else 0.85f
     )
 
     val accentColor = Color(ColorUtils.HSLToColor(accentHsl))

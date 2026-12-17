@@ -23,6 +23,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -81,6 +82,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,6 +93,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
@@ -120,6 +123,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
 import com.example.model.PlaybackState
@@ -127,7 +131,6 @@ import com.example.model.RepeatMode
 import com.example.model.Track
 import com.example.model.TrackLyrics
 import com.example.model.formatMillis
-import com.example.model.isYouTubeVideoTrack
 import com.example.player.SonoraPlaybackEngine
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
@@ -150,6 +153,8 @@ fun FullPlayerOverlay(
     playbackEngine: SonoraPlaybackEngine,
     playbackState: PlaybackState,
     currentQuality: AudioQualityPreference,
+    currentFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
+    radioAutoplayEnabled: Boolean = true,
     isLiked: Boolean,
     isDownloaded: Boolean = false,
     downloadProgress: Float? = null,
@@ -174,11 +179,12 @@ fun FullPlayerOverlay(
     onApplyEqPreset: (EqualizerPreset) -> Unit,
     onEqBandChange: (Int, Float) -> Unit,
     onAudioQualityChange: (AudioQualityPreference) -> Unit,
+    onAudioFormatChange: (AudioFormatPreference) -> Unit = {},
+    onRadioAutoplayChange: (Boolean) -> Unit = {},
+    onRefreshStream: () -> Unit = {},
     onStartSleepTimer: (Int) -> Unit,
     onSleepEndOfTrack: () -> Unit,
-    onCancelSleepTimer: () -> Unit,
-    onToggleVideoMode: (Boolean) -> Unit = {},
-    onSelectVideoQuality: (Int) -> Unit = {}
+    onCancelSleepTimer: () -> Unit
 ) {
     val track = playbackState.currentTrack ?: return
     val coverPalette = LocalCoverPalette.current
@@ -190,25 +196,15 @@ fun FullPlayerOverlay(
     var showLyricsChaptersSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showInlineLyrics by remember { mutableStateOf(false) }
-    var isVideoFullscreen by remember { mutableStateOf(false) }
-
-    LaunchedEffect(playbackState.isVideoMode) {
-        if (!playbackState.isVideoMode) {
-            isVideoFullscreen = false
-        }
-    }
 
     BackHandler {
-        if (isVideoFullscreen) {
-            isVideoFullscreen = false
-        } else {
-            onCollapse()
-        }
+        onCollapse()
     }
 
-    val deepBackdrop = lerp(Color(0xFF0B0C12), coverPalette.deepBackdrop, 0.72f)
+    val deepBackdrop = lerp(Color(0xFF070C1A), coverPalette.deepBackdrop, 0.78f)
     val accentGlow = coverPalette.accent
     val secondaryGlow = coverPalette.secondary
+    val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = true)
 
     val perf = com.example.util.LocalPerformanceProfile.current
     // Subtle organic ambient breathing ONLY while actively playing on capable hardware
@@ -287,19 +283,54 @@ fun FullPlayerOverlay(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.45f)
+                    .scale(1.55f)
                     .then(
                         if (perf.supportsCheapBlur) {
-                            Modifier.blur(96.dp)
+                            Modifier.blur(104.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
                         } else {
                             Modifier
                         }
                     )
-                    .alpha(if (perf.supportsCheapBlur) 0.72f else 0.24f)
+                    .alpha(if (perf.supportsCheapBlur) 0.78f else 0.28f)
             )
         }
 
-        // Layer 2: Cinematic Velvet Readability Scrim + Subtle Cover Color Depth
+        // Layer 1B: Heavy-Blurred Living Chromatic Aurora synced to the Music's Cover Theme
+        if (perf.supportsCheapBlur) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(54.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+            ) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            wavePalette.wavePrimary.copy(alpha = 0.34f * effectivePulse),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.20f, size.height * 0.26f),
+                        radius = size.width * 0.72f
+                    ),
+                    center = Offset(size.width * 0.20f, size.height * 0.26f),
+                    radius = size.width * 0.72f
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            wavePalette.waveSecondary.copy(alpha = 0.28f * effectivePulse),
+                            wavePalette.wavePrism.copy(alpha = 0.14f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.82f, size.height * 0.62f),
+                        radius = size.width * 0.68f
+                    ),
+                    center = Offset(size.width * 0.82f, size.height * 0.62f),
+                    radius = size.width * 0.68f
+                )
+            }
+        }
+
+        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -307,7 +338,7 @@ fun FullPlayerOverlay(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentGlow.copy(alpha = 0.28f * effectivePulse),
+                                wavePalette.wavePrimary.copy(alpha = 0.26f * effectivePulse),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.24f, size.height * 0.22f),
@@ -317,7 +348,7 @@ fun FullPlayerOverlay(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                secondaryGlow.copy(alpha = 0.20f * effectivePulse),
+                                wavePalette.waveSecondary.copy(alpha = 0.20f * effectivePulse),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.84f, size.height * 0.56f),
@@ -327,9 +358,9 @@ fun FullPlayerOverlay(
                     drawRect(
                         brush = Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.28f),
-                                0.45f to Color.Black.copy(alpha = 0.44f),
-                                0.82f to Color.Black.copy(alpha = 0.74f),
+                                0.0f to Color.Black.copy(alpha = 0.22f),
+                                0.45f to Color.Black.copy(alpha = 0.40f),
+                                0.82f to Color.Black.copy(alpha = 0.72f),
                                 1.0f to Color.Black.copy(alpha = 0.88f)
                             )
                         )
@@ -410,63 +441,44 @@ fun FullPlayerOverlay(
                         )
                     }
 
-                    // Sleek Song | Video Toggle Pill (strictly for YouTube videos only!) or clean header for songs/local files
-                    if (track.isYouTubeVideoTrack()) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            SongVideoModeTogglePill(
-                                isVideoMode = playbackState.isVideoMode,
-                                isVideoLoading = playbackState.isVideoLoading,
-                                accentColor = accentGlow,
-                                onSelectVideoMode = { wantVideo ->
-                                    if (wantVideo) showInlineLyrics = false
-                                    onToggleVideoMode(wantVideo)
-                                }
-                            )
+                    // Clean Editorial Audio Header
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                    ) {
+                        val headerOverline = when {
+                            showInlineLyrics -> "LYRICS"
+                            playbackState.repeatMode == RepeatMode.ALL -> "REPEATING PLAYLIST"
+                            playbackState.repeatMode == RepeatMode.ONE -> "REPEATING TRACK"
+                            else -> "NOW PLAYING"
                         }
-                    } else {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp)
-                        ) {
-                            val headerOverline = when {
-                                showInlineLyrics -> "LYRICS"
-                                playbackState.repeatMode == RepeatMode.ALL -> "REPEATING PLAYLIST"
-                                playbackState.repeatMode == RepeatMode.ONE -> "REPEATING TRACK"
-                                else -> "NOW PLAYING"
-                            }
-                            Text(
-                                text = headerOverline,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 1.4.sp
-                                ),
-                                color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
-                                    accentGlow.copy(alpha = 0.92f)
-                                } else {
-                                    onPlayerTertiary
-                                },
-                                maxLines = 1
-                            )
-                            Spacer(Modifier.height(1.dp))
-                            Text(
-                                text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = onPlayerPrimary.copy(alpha = 0.88f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = headerOverline,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 1.4.sp
+                            ),
+                            color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
+                                accentGlow.copy(alpha = 0.92f)
+                            } else {
+                                onPlayerTertiary
+                            },
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            ),
+                            color = onPlayerPrimary.copy(alpha = 0.88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     IconButton(
@@ -484,26 +496,9 @@ fun FullPlayerOverlay(
 
                 if (isCompactHeight) Spacer(Modifier.height(14.dp)) else Spacer(Modifier.weight(0.55f))
 
-                // Hero Stage: Album Cover <-> Live Video (dynamic aspect ratio!) <-> Synced Lyrics
-                val targetStageAspectRatio = when {
-                    showInlineLyrics -> 1f
-                    playbackState.isVideoMode -> playbackState.videoAspectRatio.coerceIn(0.58f, 2.25f)
-                    else -> 1f
-                }
-                val animatedStageRatio by animateFloatAsState(
-                    targetValue = targetStageAspectRatio,
-                    animationSpec = spring(
-                        dampingRatio = 0.82f,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
-                    label = "hero_stage_aspect_ratio"
-                )
+                // Hero Stage: Album Cover <-> Synced Lyrics
                 val maxStageHeight = if (isCompactHeight) 250.dp else 360.dp
-                val stageModeKey = when {
-                    showInlineLyrics -> "lyrics"
-                    playbackState.isVideoMode -> "video"
-                    else -> "cover_${track.id}"
-                }
+                val stageModeKey = if (showInlineLyrics) "lyrics" else "cover_${track.id}"
 
                 Box(
                     modifier = Modifier
@@ -532,59 +527,6 @@ fun FullPlayerOverlay(
                                         .widthIn(max = 360.dp)
                                         .aspectRatio(1f)
                                 )
-                            }
-                            stageKey == "video" && !isVideoFullscreen -> {
-                                val videoShape = RoundedCornerShape(20.dp)
-                                val isPortraitVideo = animatedStageRatio < 1f
-                                Box(
-                                    modifier = Modifier
-                                        .then(
-                                            if (isPortraitVideo) {
-                                                Modifier
-                                                    .heightIn(max = maxStageHeight)
-                                                    .aspectRatio(animatedStageRatio, matchHeightConstraintsFirst = true)
-                                            } else {
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .widthIn(max = 440.dp)
-                                                    .aspectRatio(animatedStageRatio, matchHeightConstraintsFirst = false)
-                                            }
-                                        )
-                                        .drawBehind {
-                                            val haloRadius = size.maxDimension * (0.60f + 0.05f * (effectivePulse - 0.92f) / 0.16f)
-                                            drawCircle(
-                                                brush = Brush.radialGradient(
-                                                    colorStops = arrayOf(
-                                                        0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.36f else 0.16f),
-                                                        0.62f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.16f else 0.06f),
-                                                        1.0f to Color.Transparent
-                                                    ),
-                                                    center = center,
-                                                    radius = haloRadius
-                                                ),
-                                                radius = haloRadius,
-                                                center = center
-                                            )
-                                        }
-                                        .shadow(
-                                            elevation = 28.dp,
-                                            shape = videoShape,
-                                            ambientColor = accentGlow.copy(alpha = 0.44f),
-                                            spotColor = Color.Black.copy(alpha = 0.88f),
-                                            clip = false
-                                        )
-                                ) {
-                                    InPlayerVideoStage(
-                                        playbackEngine = playbackEngine,
-                                        playbackState = playbackState,
-                                        artworkUrl = track.artworkUrl,
-                                        shape = videoShape,
-                                        onSeekRelative = onSeekRelative,
-                                        onSelectQuality = onSelectVideoQuality,
-                                        onEnterFullscreen = { isVideoFullscreen = true },
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
                             }
                             else -> {
                                 val coverShape = RoundedCornerShape(22.dp)
@@ -654,7 +596,20 @@ fun FullPlayerOverlay(
                                     ArtworkImage(
                                         url = track.artworkUrl,
                                         contentDescription = track.title,
-                                        modifier = Modifier.fillMaxSize(),
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .border(
+                                                width = 1.dp,
+                                                brush = Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        Color.White.copy(alpha = 0.40f),
+                                                        wavePalette.crystalRim.copy(alpha = 0.30f),
+                                                        wavePalette.wavePrimary.copy(alpha = 0.26f),
+                                                        Color.White.copy(alpha = 0.08f)
+                                                    )
+                                                ),
+                                                shape = coverShape
+                                            ),
                                         shape = coverShape
                                     )
                                 }
@@ -816,13 +771,14 @@ fun FullPlayerOverlay(
                     }
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(20.dp))
 
                 // Precision Expanding Audio Scrubber with live buffered-ahead rail
                 SonoraAudioScrubber(
                     fraction = activeFraction,
                     bufferedFraction = bufferedFraction,
                     isScrubbing = isScrubbing,
+                    wavePalette = wavePalette,
                     onScrubStartOrMove = { f ->
                         isScrubbing = true
                         scrubFraction = f
@@ -873,11 +829,21 @@ fun FullPlayerOverlay(
                     }
                     Surface(
                         onClick = { showQualitySheet = true },
-                        color = Color.White.copy(alpha = 0.11f),
+                        color = wavePalette.glassMidGlow.copy(alpha = 0.46f),
                         contentColor = onPlayerPrimary,
-                        border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.15f)),
+                        border = BorderStroke(
+                            0.9.dp,
+                            Brush.horizontalGradient(
+                                listOf(
+                                    wavePalette.crystalRim.copy(alpha = 0.56f),
+                                    wavePalette.wavePrimary.copy(alpha = 0.48f)
+                                )
+                            )
+                        ),
                         shape = CircleShape,
-                        modifier = Modifier.testTag("player_quality_badge")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("player_quality_badge")
                     ) {
                         Text(
                             text = qualityText,
@@ -886,10 +852,10 @@ fun FullPlayerOverlay(
                                 fontWeight = FontWeight.SemiBold,
                                 letterSpacing = 0.6.sp
                             ),
-                            color = Color.White.copy(alpha = 0.90f),
+                            color = Color.White.copy(alpha = 0.94f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.5.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.5.dp)
                         )
                     }
 
@@ -1112,20 +1078,6 @@ fun FullPlayerOverlay(
                 }
             }
         }
-
-        if (isVideoFullscreen && playbackState.isVideoMode && track.isYouTubeVideoTrack()) {
-            InPlayerFullscreenVideoOverlay(
-                playbackEngine = playbackEngine,
-                playbackState = playbackState,
-                onTogglePlayPause = onTogglePlayPause,
-                onSkipNext = onSkipNext,
-                onSkipPrevious = onSkipPrevious,
-                onSeekTo = onSeekTo,
-                onSeekRelative = onSeekRelative,
-                onSelectQuality = onSelectVideoQuality,
-                onExitFullscreen = { isVideoFullscreen = false }
-            )
-        }
     }
 
     if (showQueueSheet) {
@@ -1163,11 +1115,17 @@ fun FullPlayerOverlay(
     if (showQualitySheet) {
         QuickQualityBottomSheet(
             currentQuality = currentQuality,
+            currentFormat = currentFormat,
+            radioAutoplayEnabled = radioAutoplayEnabled,
+            activeCodecBadge = playbackState.audioCodecBadge,
             onDismiss = { showQualitySheet = false },
             onSelectQuality = { q ->
                 onAudioQualityChange(q)
                 showQualitySheet = false
-            }
+            },
+            onSelectFormat = onAudioFormatChange,
+            onToggleRadioAutoplay = onRadioAutoplayChange,
+            onRefreshStream = onRefreshStream
         )
     }
 
@@ -1194,9 +1152,9 @@ fun FullPlayerOverlay(
 }
 
 /**
- * Apple Music / Tidal inspired tactile progress scrubber:
+ * Apple Music / Tidal inspired tactile progress scrubber synced to the song's adaptive liquid wave palette:
  * - Clean frosted translucent track (`4.dp` resting -> `7.5.dp` while scrubbing)
- * - Pure luminous white elapsed progress bar
+ * - Music-adapted prism progress filament + buffered cushion rail
  * - Minimal crisp thumb that smoothly blooms on drag
  */
 @Composable
@@ -1204,6 +1162,7 @@ private fun SonoraAudioScrubber(
     fraction: Float,
     bufferedFraction: Float = 0f,
     isScrubbing: Boolean,
+    wavePalette: MusicAdaptiveWavePalette,
     onScrubStartOrMove: (Float) -> Unit,
     onScrubFinish: (Float) -> Unit,
     modifier: Modifier = Modifier
@@ -1214,7 +1173,7 @@ private fun SonoraAudioScrubber(
         label = "scrubber_height"
     )
     val thumbRadius by animateDpAsState(
-        targetValue = if (isScrubbing) 8.dp else 5.dp,
+        targetValue = if (isScrubbing) 8.5.dp else 5.5.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "scrubber_thumb"
     )
@@ -1225,7 +1184,7 @@ private fun SonoraAudioScrubber(
 
     Box(
         modifier = modifier
-            .height(32.dp)
+            .height(48.dp)
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
@@ -1256,7 +1215,7 @@ private fun SonoraAudioScrubber(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(22.dp)
+                .height(24.dp)
         ) {
             val h = trackHeight.toPx()
             val cy = size.height / 2f
@@ -1274,7 +1233,7 @@ private fun SonoraAudioScrubber(
             val bufferedW = (size.width * bufferedFraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
             if (bufferedW > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.36f),
+                    color = wavePalette.crystalRim.copy(alpha = 0.34f),
                     topLeft = Offset(0f, cy - h / 2f),
                     size = Size(bufferedW, h),
                     cornerRadius = corner
@@ -1284,7 +1243,14 @@ private fun SonoraAudioScrubber(
             val activeW = (size.width * fraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
             if (activeW > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.96f),
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            wavePalette.wavePrimary,
+                            wavePalette.wavePrism,
+                            wavePalette.waveSecondary,
+                            Color.White
+                        )
+                    ),
                     topLeft = Offset(0f, cy - h / 2f),
                     size = Size(activeW, h),
                     cornerRadius = corner
@@ -1295,8 +1261,8 @@ private fun SonoraAudioScrubber(
             val thumbX = activeW.coerceIn(r, (size.width - r).coerceAtLeast(r))
             if (isScrubbing) {
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.24f),
-                    radius = r * 1.75f,
+                    color = wavePalette.wavePrimary.copy(alpha = 0.34f),
+                    radius = r * 1.85f,
                     center = Offset(thumbX, cy)
                 )
             }
@@ -1352,6 +1318,7 @@ private fun MinimalToolAction(
     val tint = if (active) Color.White else Color.White.copy(alpha = 0.66f)
     Column(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)

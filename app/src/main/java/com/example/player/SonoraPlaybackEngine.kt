@@ -144,9 +144,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private val baseDataSourceFactory: DefaultDataSource.Factory by lazy {
         val mediaHttpClient = NetworkModule.rawHttpClient.newBuilder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val original = chain.request()
                 val reqUrl = original.url.toString()
@@ -234,7 +234,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         lastStallCheckPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                         lastStallCheckBufferedMs = exoPlayer.bufferedPosition.coerceAtLeast(0L)
                     }
-                    if (_state.value.isVideoMode && totalVideoBufferingStartedAtMs == 0L) {
+                    if (totalVideoBufferingStartedAtMs == 0L) {
                         totalVideoBufferingStartedAtMs = now
                     }
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
@@ -508,8 +508,22 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 val httpErrCode = generateSequence<Throwable>(error) { it.cause }
                     .filterIsInstance<androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()?.responseCode
+                val errMsgLower = generateSequence<Throwable>(error) { it.cause }
+                    .mapNotNull { it.message?.lowercase() }
+                    .joinToString(" ")
                 val isNonRetryableHttp = httpErrCode in listOf(400, 401, 403, 404, 410)
-                if (!isNonRetryableHttp && savedPosMs > 3_000L && sameStreamRetryCount < 1 && activeStream != null) {
+                val isProgressiveM4aStall = activeStream != null &&
+                    !com.example.data.remote.BotBypassAudioResolver.isHlsStream(activeStream) &&
+                    (activeStream.audioCodecLabel.contains("M4A", ignoreCase = true) ||
+                        errMsgLower.contains("throttl") ||
+                        errMsgLower.contains("timeout") ||
+                        errMsgLower.contains("empty chunk"))
+                if (!isNonRetryableHttp &&
+                    !isProgressiveM4aStall &&
+                    savedPosMs > 3_000L &&
+                    sameStreamRetryCount < 1 &&
+                    activeStream != null
+                ) {
                     sameStreamRetryCount += 1
                     Log.i("SonoraPlayer", "Retrying same stream for '${current.title}' at ${savedPosMs}ms before switching sources")
                     playJob?.cancel()
@@ -767,7 +781,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             delay(260L)
                             continue
                         }
-                        if (curState.isVideoMode && totalVideoBufferingStartedAtMs == 0L) {
+                        if (totalVideoBufferingStartedAtMs == 0L) {
                             totalVideoBufferingStartedAtMs = now
                         }
                         val stallThresholdMs = if (curState.isVideoMode) {
@@ -775,13 +789,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         } else {
                             if (pos <= 1_500L) INITIAL_STARTUP_STALL_TIMEOUT_MS else BUFFERING_STALL_TIMEOUT_MS
                         }
-                        val minBufferAdvanceMs = if (curState.isVideoMode) 2_000L else 500L
+                        val minBufferAdvanceMs = 1_800L
                         val isActivelyDownloading = lastStallCheckBufferedMs >= 0L &&
                             bufferedPos > lastStallCheckBufferedMs + minBufferAdvanceMs
                         val bufferedLeadMs = (bufferedPos - pos).coerceAtLeast(0L)
-                        val continuousCapHit = curState.isVideoMode &&
-                            totalVideoBufferingStartedAtMs > 0L &&
-                            (now - totalVideoBufferingStartedAtMs) >= VIDEO_CONTINUOUS_BUFFERING_CAP_MS &&
+                        val continuousCapMs = if (curState.isVideoMode) {
+                            VIDEO_CONTINUOUS_BUFFERING_CAP_MS
+                        } else {
+                            AUDIO_CONTINUOUS_BUFFERING_CAP_MS
+                        }
+                        val continuousCapHit = totalVideoBufferingStartedAtMs > 0L &&
+                            (now - totalVideoBufferingStartedAtMs) >= continuousCapMs &&
                             bufferedLeadMs < 4_500L &&
                             !isActivelyDownloading
 
@@ -807,6 +825,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                                 )
                             } else if (currentAttemptStage < MAX_RECOVERY_STAGE) {
                                 val recoveryPos = resolveRecoveryPositionMs(rawPos, curState.positionMs)
+                                val stallType = if (continuousCapHit) "trickle throttle" else "stall"
                                 currentResolvedStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
                                 BotBypassAudioResolver.evictCachedTrackStream(
                                     trackId = track.id,
@@ -815,7 +834,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                                 com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(track.id)
                                 val nextStage = currentAttemptStage + 1
                                 currentAttemptStage = nextStage
-                                Log.w("SonoraPlayer", "True stall (>${stallThresholdMs}ms with 0 buffer progress) at ${recoveryPos / 1000}s for '${track.title}'; recovering via stage $nextStage")
+                                Log.w("SonoraPlayer", "Audio $stallType at ${recoveryPos / 1000}s for '${track.title}'; upgrading via stage $nextStage")
                                 loadAndPlayIndex(
                                     index = curState.currentIndex,
                                     attemptStage = nextStage,
@@ -939,15 +958,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             tracks
         }
         val activeIndex = if (shuffle) 0 else safeStart
-        val startTrackCanVideo = queueToUse[activeIndex].isYouTubeVideoTrack()
         _state.update {
             it.copy(
                 queue = queueToUse,
                 currentIndex = activeIndex,
                 shuffleEnabled = shuffle,
                 playbackSourceLabel = sourceLabel,
-                isVideoMode = startInVideoMode && startTrackCanVideo,
-                isVideoLoading = startInVideoMode && startTrackCanVideo,
+                isVideoMode = false,
+                isVideoLoading = false,
+                isEmbeddedVideoActive = false,
+                embeddedVideoId = null,
                 videoQualityOptions = emptyList(),
                 selectedVideoQualityIndex = 0,
                 videoErrorMessage = null,
@@ -1678,6 +1698,18 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
+    fun refreshCurrentStream() {
+        val cur = _state.value
+        if (cur.currentTrack == null) return
+        val resumePos = resolveRecoveryPositionMs(exoPlayer.currentPosition, cur.positionMs)
+        val nextStage = (currentAttemptStage + 1).coerceIn(1, 2)
+        loadAndPlayIndex(
+            index = cur.currentIndex,
+            attemptStage = nextStage,
+            resumePositionMs = resumePos
+        )
+    }
+
     private fun loadAndPlayIndex(
         index: Int,
         attemptStage: Int = 0,
@@ -1686,7 +1718,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (isClosedByUser) return
         val track = _state.value.queue.getOrNull(index) ?: return
         val isRecovery = attemptStage > 0
-        val wantsVideoMode = _state.value.isVideoMode && track.isYouTubeVideoTrack() && !isRecovery
+        val wantsVideoMode = false
         playJob?.cancel()
         videoSwitchJob?.cancel()
         if (!isRecovery) {
@@ -2030,10 +2062,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
-        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 10_000L
+        private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 7_500L
         private const val VIDEO_BUFFERING_STALL_TIMEOUT_MS = 12_000L
-        private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 22_000L
-        private const val BUFFERING_STALL_TIMEOUT_MS = 18_000L
+        private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 20_000L
+        private const val AUDIO_CONTINUOUS_BUFFERING_CAP_MS = 15_000L
+        private const val BUFFERING_STALL_TIMEOUT_MS = 10_000L
 
         @Volatile
         private var INSTANCE: SonoraPlaybackEngine? = null

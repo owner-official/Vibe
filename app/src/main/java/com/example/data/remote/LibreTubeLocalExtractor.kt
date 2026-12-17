@@ -483,6 +483,7 @@ object LibreTubeLocalExtractor {
         videoIdOrUrl: String,
         quality: AudioQualityPreference,
         format: AudioFormatPreference,
+        preferHls: Boolean = false,
         streamValidator: ((ResolvedAudioStream) -> Boolean)? = null,
         onUnvalidatedCandidate: ((ResolvedAudioStream) -> Unit)? = null
     ): ResolvedAudioStream {
@@ -533,6 +534,23 @@ object LibreTubeLocalExtractor {
             }
         }
 
+        val hlsUrl = streamInfo.hlsUrl?.takeIf { it.startsWith("http") }
+        val hlsCandidate = if (!hlsUrl.isNullOrBlank()) {
+            ResolvedAudioStream(
+                url = hlsUrl,
+                resolvedVia = "NewPipe HLS",
+                audioCodecLabel = "HLS",
+                relatedTracks = relatedTracks,
+                chapters = chapters,
+                requestHeaders = inferClientHeadersForUrl(hlsUrl),
+                durationMs = streamDurationMs
+            )
+        } else null
+
+        if (preferHls && hlsCandidate != null) {
+            addCandidate(hlsCandidate)
+        }
+
         for (audio in rankedAudio) {
             val codecLabel = when (audio.format) {
                 MediaFormat.M4A -> "M4A"
@@ -557,19 +575,8 @@ object LibreTubeLocalExtractor {
             )
         }
 
-        val hlsUrl = streamInfo.hlsUrl?.takeIf { it.startsWith("http") }
-        if (!hlsUrl.isNullOrBlank()) {
-            addCandidate(
-                ResolvedAudioStream(
-                    url = hlsUrl,
-                    resolvedVia = "NewPipe HLS",
-                    audioCodecLabel = "HLS",
-                    relatedTracks = relatedTracks,
-                    chapters = chapters,
-                    requestHeaders = inferClientHeadersForUrl(hlsUrl),
-                    durationMs = streamDurationMs
-                )
-            )
+        if (!preferHls && hlsCandidate != null) {
+            addCandidate(hlsCandidate)
         }
 
         // Last resort: muxed video+audio streams (smallest resolution first so audio loads rapidly)

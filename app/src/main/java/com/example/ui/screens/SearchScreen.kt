@@ -65,9 +65,7 @@ import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.SmartDisplay
 import androidx.compose.material.icons.rounded.Verified
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -78,6 +76,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -112,7 +111,6 @@ import com.example.data.SuggestionKind
 import com.example.model.Artist
 import com.example.model.RemotePlaylist
 import com.example.model.Track
-import com.example.model.YouTubeVideoItem
 import com.example.model.formatCompactCount
 import com.example.model.formatDuration
 import com.example.ui.components.ArtistAvatarItem
@@ -155,9 +153,6 @@ fun SearchScreen(
     onOpenArtist: (Artist) -> Unit,
     onToggleSubscribe: (Artist) -> Unit,
     onOpenPlaylist: (RemotePlaylist) -> Unit,
-    onPlayVideoList: (List<YouTubeVideoItem>, Int, String, Boolean) -> Unit = { _, _, _, _ -> },
-    onOpenVideo: (YouTubeVideoItem) -> Unit = {},
-    onPlayVideoAudioOnly: (YouTubeVideoItem) -> Unit = {},
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     BackHandler(onBack = onBack)
@@ -165,8 +160,6 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     var isInputFocused by remember { mutableStateOf(false) }
-
-    val isVideoMode = state.activeFilter == SearchFilter.VIDEOS
 
     val regionMoodTiles = remember {
         listOf(
@@ -178,17 +171,6 @@ fun SearchScreen(
             Triple("Desi Hip-Hop", "Desi rap hits", Color(0xFFEF4444)),
             Triple("Pop Hits", "Top pop hits", Color(0xFFEC4899)),
             Triple("Chill & Indie", "Indie acoustic chill", Color(0xFF14B8A6))
-        )
-    }
-
-    val videoMoodTiles = remember {
-        listOf(
-            Triple("Trending Now", "trending today", Color(0xFFFF2E63)),
-            Triple("Tech & AI", "latest tech gadgets review", Color(0xFF38BDF8)),
-            Triple("Gaming 4K", "gameplay walkthrough 4k", Color(0xFF10B981)),
-            Triple("Podcasts & Talks", "best podcast episode", Color(0xFFA855F7)),
-            Triple("Comedy & Vlogs", "funny vlog standup", Color(0xFFF59E0B)),
-            Triple("Music Videos", "official music video 4k", Color(0xFFEC4899))
         )
     }
 
@@ -266,9 +248,9 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (isVideoMode) Icons.Rounded.SmartDisplay else Icons.Rounded.Search,
+                        imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = if (isVideoMode) Color(0xFFFF2E63) else barIconColor,
+                        tint = barIconColor,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
@@ -278,11 +260,7 @@ fun SearchScreen(
                     ) {
                         if (state.query.isEmpty()) {
                             Text(
-                                text = if (isVideoMode) {
-                                    "Search anything on YouTube…"
-                                } else {
-                                    stringResource(R.string.search_hint)
-                                },
+                                text = stringResource(R.string.search_hint),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                                 maxLines = 1,
@@ -374,7 +352,6 @@ fun SearchScreen(
                         selected = state.activeFilter == filter,
                         onClick = { onSelectFilter(filter) },
                         minWidth = 60.dp,
-                        leadingIcon = if (filter == SearchFilter.VIDEOS) Icons.Rounded.SmartDisplay else null,
                         modifier = Modifier.testTag("search_filter_${filter.name.lowercase()}")
                     )
                 }
@@ -387,17 +364,13 @@ fun SearchScreen(
         }
 
         val viewMode = when {
-            !state.hasSearched && state.suggestions.isNotEmpty() && !state.isLoading && !state.isLoadingVideos && state.query.isNotBlank() ->
+            !state.hasSearched && state.suggestions.isNotEmpty() && !state.isLoading && state.query.isNotBlank() ->
                 SearchViewMode.SUGGESTIONS
             !state.hasSearched || state.query.isBlank() ->
                 SearchViewMode.IDLE
-            isVideoMode && state.isLoadingVideos ->
+            state.isLoading ->
                 SearchViewMode.LOADING
-            !isVideoMode && state.isLoading ->
-                SearchViewMode.LOADING
-            isVideoMode && state.videoErrorMessage != null && state.videos.isEmpty() ->
-                SearchViewMode.ERROR
-            !isVideoMode && state.errorMessage != null ->
+            state.errorMessage != null ->
                 SearchViewMode.ERROR
             else ->
                 SearchViewMode.RESULTS
@@ -649,26 +622,16 @@ fun SearchScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (isVideoMode) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.SmartDisplay,
-                                                contentDescription = null,
-                                                tint = Color(0xFFFF2E63),
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                        }
                                         Text(
-                                            text = if (isVideoMode) "Explore YouTube videos" else "Explore genres & moods",
+                                            text = "Explore genres & moods",
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onBackground
                                         )
                                     }
                                 }
                                 Spacer(Modifier.height(12.dp))
-                                val activeTiles = if (isVideoMode) videoMoodTiles else regionMoodTiles
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    activeTiles.chunked(2).forEach { rowTiles ->
+                                    regionMoodTiles.chunked(2).forEach { rowTiles ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -828,14 +791,13 @@ fun SearchScreen(
 
                 SearchViewMode.LOADING -> {
                     SearchSkeletonLoading(
-                        isVideoMode = isVideoMode,
                         bottomContentPadding = bottomContentPadding
                     )
                 }
 
                 SearchViewMode.ERROR -> {
                     ErrorBannerCard(
-                        message = (if (isVideoMode) state.videoErrorMessage else state.errorMessage).orEmpty(),
+                        message = state.errorMessage.orEmpty(),
                         onRetry = { onSearch(state.query) }
                     )
                 }
@@ -994,103 +956,6 @@ fun SearchScreen(
                                                     onClick = onLoadMoreTracks
                                                 )
                                             }
-                                        }
-                                    }
-                                }
-
-                                SearchFilter.VIDEOS -> {
-                                    if (state.isLoadingVideos) {
-                                        item(key = "yt_videos_loading") {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(vertical = 48.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    CircularProgressIndicator(
-                                                        color = Color(0xFFFF2E63),
-                                                        strokeWidth = 2.6.dp,
-                                                        modifier = Modifier.size(32.dp)
-                                                    )
-                                                    Spacer(Modifier.height(10.dp))
-                                                    Text(
-                                                        text = "Searching YouTube videos...",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } else if (state.videos.isEmpty()) {
-                                        item(key = "yt_videos_empty") {
-                                            SonoraEmptyState(
-                                                title = "No YouTube videos found",
-                                                subtitle = "Try another video title, creator, or keyword."
-                                            )
-                                        }
-                                    } else {
-                                        item(key = "yt_videos_header") {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.SmartDisplay,
-                                                    contentDescription = null,
-                                                    tint = Color(0xFFFF2E63),
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(Modifier.width(7.dp))
-                                                Text(
-                                                    text = "YouTube Videos",
-                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onBackground
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Surface(
-                                                    color = Color(0xFFFF2E63).copy(alpha = 0.14f),
-                                                    shape = CircleShape
-                                                ) {
-                                                    Text(
-                                                        text = "${state.videos.size}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = Color(0xFFFF4D6D),
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        itemsIndexed(state.videos, key = { _, v -> "yt_vid_${v.videoId}" }) { index, video ->
-                                            YouTubeVideoListRow(
-                                                video = video,
-                                                isCurrentVideo = video.videoId == currentTrackId,
-                                                isLiked = likedTrackIds.contains(video.videoId),
-                                                isDownloaded = downloadedTrackIds.contains(video.videoId),
-                                                onClick = {
-                                                    focusManager.clearFocus()
-                                                    keyboard?.hide()
-                                                    onPlayVideoList(
-                                                        state.videos,
-                                                        index,
-                                                        "Videos · ${state.query}",
-                                                        true
-                                                    )
-                                                },
-                                                onPlayAudioOnly = {
-                                                    focusManager.clearFocus()
-                                                    keyboard?.hide()
-                                                    onPlayVideoAudioOnly(video)
-                                                },
-                                                onMoreClick = {
-                                                    onTrackMoreClick(video.toAudioTrack())
-                                                },
-                                                modifier = Modifier
-                                                    .animateItem()
-                                                    .padding(horizontal = 6.dp)
-                                            )
                                         }
                                     }
                                 }
@@ -1324,7 +1189,6 @@ internal fun LoadMoreSongsButton(
 
 @Composable
 private fun SearchSkeletonLoading(
-    isVideoMode: Boolean = false,
     bottomContentPadding: PaddingValues
 ) {
     val pulse = rememberInfiniteTransition(label = "search_skeleton")
@@ -1343,278 +1207,48 @@ private fun SearchSkeletonLoading(
         modifier = Modifier.fillMaxSize(),
         contentPadding = bottomContentPadding
     ) {
-        if (isVideoMode) {
-            items(4, key = { "sk_vid_$it" }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(96.dp)
-                            .height(54.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(shimmerColor)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.78f)
-                                .height(14.dp)
-                                .clip(CircleShape)
-                                .background(shimmerColor)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.50f)
-                                .height(11.dp)
-                                .clip(CircleShape)
-                                .background(shimmerColor)
-                        )
-                    }
-                }
-            }
-        } else {
-            item(key = "sk_top") {
+        item(key = "sk_top") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .height(102.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(shimmerColor)
+            )
+        }
+        items(7, key = { "sk_row_$it" }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .height(102.dp)
-                        .clip(RoundedCornerShape(22.dp))
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(shimmerColor)
                 )
-            }
-            items(7, key = { "sk_row_$it" }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Box(
                         modifier = Modifier
-                            .size(54.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .fillMaxWidth(0.68f)
+                            .height(14.dp)
+                            .clip(CircleShape)
                             .background(shimmerColor)
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.68f)
-                                .height(14.dp)
-                                .clip(CircleShape)
-                                .background(shimmerColor)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.42f)
-                                .height(11.dp)
-                                .clip(CircleShape)
-                                .background(shimmerColor)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Clean song-style row for YouTube videos in Search, matching TrackListRow and other sections.
- * Tapping launches the unified player directly in Video mode where users can toggle Song | Video seamlessly.
- */
-@Composable
-private fun YouTubeVideoListRow(
-    video: YouTubeVideoItem,
-    isCurrentVideo: Boolean,
-    isLiked: Boolean = false,
-    isDownloaded: Boolean = false,
-    onClick: () -> Unit,
-    onPlayAudioOnly: () -> Unit,
-    onMoreClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val rowBg by animateColorAsState(
-        targetValue = if (isCurrentVideo) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-        } else {
-            Color.Transparent
-        },
-        animationSpec = tween(220),
-        label = "video_row_bg"
-    )
-    val thumbShape = RoundedCornerShape(11.dp)
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(rowBg)
-            .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
-            .testTag("yt_video_row_${video.videoId}"),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Compact 16:9 video thumbnail with duration pill
-        Box(
-            modifier = Modifier
-                .width(96.dp)
-                .height(54.dp)
-                .clip(thumbShape)
-                .background(Color(0xFF0A0D16))
-        ) {
-            ArtworkImage(
-                url = video.thumbnailUrl,
-                contentDescription = video.title,
-                modifier = Modifier.fillMaxSize(),
-                shape = thumbShape
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.60f to Color.Transparent,
-                                1.0f to Color.Black.copy(alpha = 0.58f)
-                            )
-                        )
-                    )
-            )
-            if (isCurrentVideo) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.34f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
+                    Spacer(Modifier.height(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(11.dp)
+                            .clip(CircleShape)
+                            .background(shimmerColor)
                     )
                 }
             }
-            if (video.durationSeconds > 0) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.78f),
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                ) {
-                    Text(
-                        text = formatDuration(video.durationSeconds),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.width(12.dp))
-
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = video.title,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    fontWeight = if (isCurrentVideo) FontWeight.Bold else FontWeight.SemiBold,
-                    lineHeight = 19.sp
-                ),
-                color = if (isCurrentVideo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(3.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Videocam,
-                    contentDescription = null,
-                    tint = if (isCurrentVideo) MaterialTheme.colorScheme.primary else Color(0xFFFF4D6D),
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                val metaLine = buildString {
-                    append(video.channelName.ifBlank { "YouTube" })
-                    if (video.viewCountText.isNotBlank()) append(" · ${video.viewCountText}")
-                    if (video.publishedText.isNotBlank()) append(" · ${video.publishedText}")
-                }
-                Text(
-                    text = metaLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                if (isDownloaded) {
-                    Spacer(Modifier.width(5.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.DownloadDone,
-                        contentDescription = "Downloaded offline",
-                        tint = Color(0xFF2ED573),
-                        modifier = Modifier.size(13.dp)
-                    )
-                }
-                if (isLiked) {
-                    Spacer(Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.Favorite,
-                        contentDescription = "Liked",
-                        tint = Color(0xFFFF4D6D),
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
-            }
-        }
-
-        IconButton(
-            onClick = onPlayAudioOnly,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("yt_video_audio_${video.videoId}")
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.MusicNote,
-                    contentDescription = stringResource(R.string.cd_play_video_as_song),
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        IconButton(
-            onClick = onMoreClick,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("yt_video_more_${video.videoId}")
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = stringResource(R.string.cd_more_options),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
         }
     }
 }
@@ -1749,6 +1383,7 @@ private fun TopResultCard(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .size(44.dp)
                     .shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
                     .clip(CircleShape)

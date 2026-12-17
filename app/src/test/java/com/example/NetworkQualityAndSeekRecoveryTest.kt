@@ -16,10 +16,12 @@ import com.example.model.VideoQualityPreference
 import com.example.player.LibreTubeDashHelper
 import com.example.player.YouTubeChunkedDataSource
 import com.example.util.NetworkQualityMonitor
+import com.example.viewmodel.SearchFilter
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.net.SocketTimeoutException
 
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -352,5 +355,52 @@ class NetworkQualityAndSeekRecoveryTest {
             autoFallbackTargetHeight = 720
         )
         assertTrue(options[fastIdx].isDash)
+    }
+
+    @Test
+    fun pureAudioSearchFiltersAndPlaybackDefaultsHaveNoVideoMode() {
+        assertFalse(SearchFilter.entries.any { it.name == "VIDEOS" })
+        val state = PlaybackState()
+        assertFalse(state.isVideoMode)
+    }
+
+    @Test
+    fun chunkedDataSourceBailsOutQuicklyOnRepeatedM4aSocketTimeout() {
+        val totalSize = 512 * 1024
+        val url = "https://rr2---sn.googlevideo.com/videoplayback?itag=140&mime=audio%2Fmp4&clen=$totalSize"
+        var readCalls = 0
+        val hangingUpstream = object : BaseDataSource(true) {
+            private var currentUri: Uri? = null
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                return C.LENGTH_UNSET.toLong()
+            }
+
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                readCalls++
+                throw SocketTimeoutException("M4A CDN edge stalled")
+            }
+
+            override fun getUri(): Uri? = currentUri
+            override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+            override fun close() {
+                currentUri = null
+            }
+        }
+
+        val ds = YouTubeChunkedDataSource(hangingUpstream)
+        var caughtTimeout = false
+        try {
+            ds.open(DataSpec(Uri.parse(url)))
+            val buf = ByteArray(4096)
+            ds.read(buf, 0, buf.size)
+        } catch (_: SocketTimeoutException) {
+            caughtTimeout = true
+        } finally {
+            ds.close()
+        }
+
+        assertTrue(caughtTimeout)
+        assertTrue("Expected fast bailout without endless retry loops (readCalls=$readCalls)", readCalls <= 3)
     }
 }
