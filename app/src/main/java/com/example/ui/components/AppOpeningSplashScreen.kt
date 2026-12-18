@@ -110,6 +110,10 @@ fun AppOpeningSplashScreen(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val splashHoldMs = if (perf.isLowRamDevice) 950L else 1750L
+    val progressAnimMs = if (perf.isLowRamDevice) 850 else 1600
+
     val logoScale = remember { Animatable(0.86f) }
     val logoAlpha = remember { Animatable(1f) }
     val titleAlpha = remember { Animatable(0f) }
@@ -128,28 +132,30 @@ fun AppOpeningSplashScreen(
             )
         }
         launch {
-            delay(260L)
-            launch { titleAlpha.animateTo(1f, tween(480, easing = FastOutSlowInEasing)) }
+            delay(if (perf.isLowRamDevice) 120L else 240L)
+            launch { titleAlpha.animateTo(1f, tween(if (perf.isLowRamDevice) 320 else 480, easing = FastOutSlowInEasing)) }
             launch {
                 titleOffsetY.animateTo(
                     targetValue = 0f,
-                    animationSpec = tween(520, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+                    animationSpec = tween(if (perf.isLowRamDevice) 340 else 520, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
                 )
             }
         }
         launch {
-            delay(480L)
-            footerAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+            delay(if (perf.isLowRamDevice) 240L else 440L)
+            footerAlpha.animateTo(1f, tween(if (perf.isLowRamDevice) 280 else 420, easing = FastOutSlowInEasing))
         }
         launch {
-            progressFrac.animateTo(1f, tween(1850, easing = FastOutSlowInEasing))
+            progressFrac.animateTo(1f, tween(progressAnimMs, easing = FastOutSlowInEasing))
         }
-        delay(2000L)
+        delay(splashHoldMs)
         onFinished()
     }
 
-    val infinite = rememberInfiniteTransition(label = "opening_splash_anim")
-    val haloRotation by infinite.animateFloat(
+    val infinite = if (perf.enableAmbientAnimations) {
+        rememberInfiniteTransition(label = "opening_splash_anim")
+    } else null
+    val haloRotationState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
@@ -158,7 +164,7 @@ fun AppOpeningSplashScreen(
         ),
         label = "splash_halo_spin"
     )
-    val wavePhase by infinite.animateFloat(
+    val wavePhaseState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -167,7 +173,7 @@ fun AppOpeningSplashScreen(
         ),
         label = "splash_wave_phase"
     )
-    val twinklePhase by infinite.animateFloat(
+    val twinklePhaseState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -176,7 +182,7 @@ fun AppOpeningSplashScreen(
         ),
         label = "splash_twinkle"
     )
-    val barPhase by infinite.animateFloat(
+    val barPhaseState = infinite?.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -246,6 +252,7 @@ fun AppOpeningSplashScreen(
                 center = Offset(size.width * 0.18f, size.height * 0.64f)
             )
 
+            val twinklePhase = twinklePhaseState?.value ?: 0.7f
             SplashStarSpecs.forEachIndexed { idx, (fx, fy, radiusDp) ->
                 val pulse = 0.35f + 0.65f * ((sin(twinklePhase + idx * 1.15f) + 1f) / 2f)
                 val px = size.width * fx
@@ -304,7 +311,9 @@ fun AppOpeningSplashScreen(
                         )
 
                         // Three staggered soft sonic pulse rings radiating out from beneath the logo rim
-                        for (i in 0 until 3) {
+                        val haloRotation = haloRotationState?.value ?: 24f
+                        val wavePhase = wavePhaseState?.value ?: 0.25f
+                        for (i in 0 until (if (perf.isLowRamDevice) 2 else 3)) {
                             val t = (wavePhase + i / 3f) % 1f
                             val waveR = baseR * 0.98f + baseR * 0.68f * t
                             val fadeIn = (t / 0.14f).coerceIn(0f, 1f)
@@ -337,6 +346,7 @@ fun AppOpeningSplashScreen(
                         drawContent()
                         val ringStroke = 3.2.dp.toPx()
                         val ringRadius = (size.minDimension - ringStroke) / 2f
+                        val haloRotation = haloRotationState?.value ?: 24f
                         rotate(degrees = haloRotation, pivot = center) {
                             drawCircle(
                                 brush = Brush.sweepGradient(
@@ -365,14 +375,18 @@ fun AppOpeningSplashScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(3.dp)
-                        .shadow(
-                            elevation = 28.dp,
-                            shape = CircleShape,
-                            ambientColor = Color(0xFF38BDF8),
-                            spotColor = Color.Black
+                        .then(
+                            if (!perf.isLowRamDevice) {
+                                Modifier.shadow(
+                                    elevation = 28.dp,
+                                    shape = CircleShape,
+                                    ambientColor = Color(0xFF38BDF8),
+                                    spotColor = Color.Black
+                                )
+                            } else Modifier
                         )
-                    .clip(CircleShape)
-                    .background(Color(0xFF04060D)),
+                        .clip(CircleShape)
+                        .background(Color(0xFF04060D)),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -480,6 +494,7 @@ fun AppOpeningSplashScreen(
                         Color(0xFF818CF8),
                         Color(0xFFA855F7)
                     )
+                    val barPhase = barPhaseState?.value ?: 1.1f
                     for (i in 0 until barCount) {
                         val hFrac = 0.28f + 0.72f * ((sin(barPhase + i * 0.9f) + 1f) / 2f)
                         val barH = (size.height * hFrac).coerceAtLeast(4.dp.toPx())

@@ -124,6 +124,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -356,9 +357,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
         val listBottomPadding = PaddingValues(
             bottom = navBarBottomInset + when {
-                showFloatingNavDock && hasMiniPlayer -> 182.dp
+                showFloatingNavDock && hasMiniPlayer -> 186.dp
                 showFloatingNavDock -> 104.dp
-                hasMiniPlayer -> 112.dp
+                hasMiniPlayer -> 116.dp
                 else -> 28.dp
             }
         )
@@ -987,14 +988,15 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(bottom = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     AnimatedVisibility(
                         visible = hasMiniPlayer && !isFullPlayerExpanded,
                         enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(220)),
-                        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180))
+                        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180)),
+                        modifier = Modifier.zIndex(1f)
                     ) {
-                        val miniPlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
+                        val miniPlaybackState by viewModel.miniPlayerMetaState.collectAsStateWithLifecycle()
                         MiniPlayerBar(
                             playbackState = miniPlaybackState,
                             onExpand = { isFullPlayerExpanded = true },
@@ -1004,7 +1006,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                             onClose = { viewModel.playbackEngine.stopAndClear() },
                             audioSessionId = miniPlaybackState.audioSessionId,
                             auraModeEnabled = prefs.auraModeEnabled,
-                            coverAdaptiveTheme = prefs.coverAdaptiveTheme
+                            coverAdaptiveTheme = prefs.coverAdaptiveTheme,
+                            progressFlow = viewModel.playbackProgressFlow
                         )
                     }
 

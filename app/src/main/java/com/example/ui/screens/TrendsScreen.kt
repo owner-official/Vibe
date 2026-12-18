@@ -76,6 +76,7 @@ fun TrendsScreen(
         "month" to "This Month",
         "allTime" to "All Time"
     )
+    val perf = com.example.util.LocalPerformanceProfile.current
 
     LazyColumn(
         modifier = Modifier
@@ -90,11 +91,15 @@ fun TrendsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .shadow(
-                        elevation = 12.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.42f),
-                        spotColor = Color.Black.copy(alpha = 0.52f)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(
+                                elevation = 12.dp,
+                                shape = shape,
+                                ambientColor = Color.Black.copy(alpha = 0.42f),
+                                spotColor = Color.Black.copy(alpha = 0.52f)
+                            )
+                        } else Modifier
                     )
                     .clip(shape)
                     .background(
@@ -192,7 +197,11 @@ fun TrendsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(MusicGenres.all, key = { "tr_$it" }) { genre ->
+                items(
+                    items = MusicGenres.all,
+                    key = { "tr_$it" },
+                    contentType = { "genre_chip" }
+                ) { genre ->
                     SonoraPillChip(
                         label = genre,
                         selected = state.selectedGenre == genre,
@@ -274,7 +283,11 @@ fun TrendsScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        itemsIndexed(podiumTracks, key = { _, t -> "podium_${t.id}" }) { idx, track ->
+                        itemsIndexed(
+                            items = podiumTracks,
+                            key = { _, t -> "podium_${t.id}" },
+                            contentType = { _, _ -> "podium_card" }
+                        ) { idx, track ->
                             val rank = idx + 1
                             val medalColor = when (rank) {
                                 1 -> Color(0xFFF6C453)
@@ -295,7 +308,7 @@ fun TrendsScreen(
                                 ),
                                 modifier = Modifier
                                     .width(154.dp)
-                                    .shadow(8.dp, cardShape)
+                                    .then(if (!perf.isLowRamDevice) Modifier.shadow(8.dp, cardShape) else Modifier)
                             ) {
                                 Column(modifier = Modifier.padding(9.dp)) {
                                     val artShape = RoundedCornerShape(14.dp)

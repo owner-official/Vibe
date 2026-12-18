@@ -48,11 +48,11 @@ data class DevicePerformanceProfile(
             supportsCheapBlur = false,
             enableAmbientAnimations = false,
             coilMemoryCachePercent = 0.12,
-            coilDiskCacheBytes = 48L * 1024L * 1024L,
+            coilDiskCacheBytes = 40L * 1024L * 1024L,
             coilCrossfadeMs = 0,
             allowRgb565 = true,
-            artworkThumbnailMaxPx = 320,
-            backdropBlurSourcePx = 160,
+            artworkThumbnailMaxPx = 300,
+            backdropBlurSourcePx = 128,
             httpCacheBytes = 20L * 1024L * 1024L,
             exoMinBufferMs = 30_000,
             exoMaxBufferMs = 95_000,
@@ -77,9 +77,11 @@ data class DevicePerformanceProfile(
             sdkInt: Int = Build.VERSION.SDK_INT
         ): DevicePerformanceProfile {
             val totalRamMb = if (totalRamBytes > 0L) totalRamBytes / (1024L * 1024L) else 0L
+            // Include 4GB RAM / budget-SoC phones (e.g. Samsung Galaxy F13/A13/M13) where heavy
+            // RenderEffect blurs, ARGB_8888 artwork bitmaps, and 60fps shader shadows cause hangs.
             val constrained = isSystemLowRam ||
-                (totalRamMb in 1L..3_300L) ||
-                (memoryClassMb in 1..192) ||
+                (totalRamMb in 1L..4_450L) ||
+                (memoryClassMb in 1..224) ||
                 (cpuCores in 1..4)
             return if (constrained) {
                 LOW_RAM

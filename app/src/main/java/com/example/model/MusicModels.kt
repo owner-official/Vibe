@@ -1,5 +1,7 @@
 package com.example.model
 
+import androidx.compose.runtime.Immutable
+
 enum class TrackSource {
     CATALOG_HD,
     YOUTUBE_MUSIC,
@@ -163,6 +165,7 @@ enum class VideoQualityPreference(
     )
 }
 
+@Immutable
 data class SponsorSegment(
     val uuid: String,
     val startMs: Long,
@@ -181,23 +184,27 @@ data class SponsorSegment(
         }
 }
 
+@Immutable
 data class TrackChapter(
     val title: String,
     val startMs: Long,
     val thumbnailUrl: String? = null
 )
 
+@Immutable
 data class LyricLine(
     val timeMs: Long?,
     val text: String
 )
 
+@Immutable
 data class TrackLyrics(
     val syncedLines: List<LyricLine> = emptyList(),
     val plainLyrics: String = "",
     val isSynced: Boolean = false
 )
 
+@Immutable
 data class ResolvedAudioStream(
     val url: String,
     val resolvedVia: String,
@@ -211,6 +218,7 @@ data class ResolvedAudioStream(
     val localArtworkUri: String? = null
 )
 
+@Immutable
 data class YouTubeVideoItem(
     val videoId: String,
     val title: String,
@@ -235,6 +243,7 @@ data class YouTubeVideoItem(
     )
 }
 
+@Immutable
 data class VideoQualityOption(
     val label: String,
     val height: Int,
@@ -245,6 +254,7 @@ data class VideoQualityOption(
     val dashManifestXml: String? = null
 )
 
+@Immutable
 data class ResolvedVideoStream(
     val videoId: String,
     val options: List<VideoQualityOption>,
@@ -258,6 +268,7 @@ data class ResolvedVideoStream(
     val isEmbeddedFallback: Boolean = false
 )
 
+@Immutable
 data class PipedInstanceInfo(
     val name: String,
     val apiUrl: String,
@@ -291,6 +302,7 @@ enum class EqualizerPreset(
     LATE_NIGHT("Late Night", listOf(3f, 1f, -2f, -1f, 1.5f))
 }
 
+@Immutable
 data class Track(
     val id: String,
     val title: String,
@@ -319,6 +331,7 @@ fun Track.isYouTubeVideoTrack(): Boolean =
         source != TrackSource.LOCAL &&
         genre.equals("YouTube", ignoreCase = true)
 
+@Immutable
 data class Artist(
     val id: String,
     val name: String,
@@ -332,6 +345,7 @@ data class Artist(
     val source: TrackSource = TrackSource.AUDIUS
 )
 
+@Immutable
 data class RemotePlaylist(
     val id: String,
     val name: String,
@@ -344,6 +358,7 @@ data class RemotePlaylist(
     val source: TrackSource = TrackSource.AUDIUS
 )
 
+@Immutable
 data class UserPreferences(
     val themeMode: AppThemeMode = AppThemeMode.DARK,
     val amoledBlack: Boolean = false,
@@ -368,6 +383,7 @@ data class UserPreferences(
     val auraModeEnabled: Boolean = false
 )
 
+@Immutable
 data class PlaybackState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),

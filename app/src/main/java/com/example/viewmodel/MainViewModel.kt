@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.MusicRepository
@@ -49,6 +50,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@Immutable
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
+    val durationMs: Long = 0L
+)
+
+@Immutable
 data class HomeUiState(
     val selectedGenre: String = "All",
     val isLoading: Boolean = true,
@@ -61,6 +70,7 @@ data class HomeUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class TrendsUiState(
     val selectedGenre: String = "All",
     val selectedTime: String = "week",
@@ -77,6 +87,7 @@ enum class SearchFilter(val label: String) {
     PLAYLISTS("Playlists")
 }
 
+@Immutable
 data class SearchUiState(
     val query: String = "",
     val activeFilter: SearchFilter = SearchFilter.ALL,
@@ -97,6 +108,7 @@ data class SearchUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class ArtistDetailUiState(
     val isLoading: Boolean = false,
     val artist: Artist? = null,
@@ -104,6 +116,7 @@ data class ArtistDetailUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class PlaylistDetailUiState(
     val isLoading: Boolean = false,
     val title: String = "",
@@ -117,6 +130,7 @@ data class PlaylistDetailUiState(
     val errorMessage: String? = null
 )
 
+@Immutable
 data class SubscriptionsFeedUiState(
     val selectedGroup: String = "All",
     val isLoadingFeed: Boolean = false,
@@ -140,6 +154,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
 
     val playbackState: StateFlow<PlaybackState> = playbackEngine.state
+
+    // Split 260ms position ticks from miniplayer metadata so MiniPlayerBar & GeminiWavePill
+    // do not recompose 4x/sec while audio is playing (eliminates GC churn on Samsung F13).
+    val miniPlayerMetaState: StateFlow<PlaybackState> = playbackState
+        .map { it.copy(positionMs = 0L, bufferedPositionMs = 0L) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlaybackState())
+
+    val playbackProgressFlow: StateFlow<PlaybackProgress> = playbackState
+        .map { PlaybackProgress(it.positionMs, it.bufferedPositionMs, it.durationMs) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlaybackProgress())
 
     val likedTracks: StateFlow<List<Track>> = repository.likedTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

@@ -200,6 +200,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var lastGoodPlayingPositionMs: Long = 0L
     @Volatile
     private var seekSnapRetried: Boolean = false
+    @Volatile
+    private var isExoPlayerInitialized: Boolean = false
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
@@ -294,6 +296,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             }
         }
 
+        isExoPlayerInitialized = true
+        val cur = _state.value
         ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
@@ -302,6 +306,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
+                if (cur.playbackSpeed != 1.0f || cur.playbackPitch != 1.0f) {
+                    playbackParameters = PlaybackParameters(cur.playbackSpeed, cur.playbackPitch)
+                }
                 addListener(playerListener)
             }
     }
@@ -862,12 +869,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     val bufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(pos)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
-                    _state.update {
-                        it.copy(
-                            positionMs = pos,
-                            bufferedPositionMs = bufferedPos,
-                            durationMs = dur
-                        )
+                    if (curState.positionMs != pos || curState.bufferedPositionMs != bufferedPos || curState.durationMs != dur) {
+                        _state.update {
+                            it.copy(
+                                positionMs = pos,
+                                bufferedPositionMs = bufferedPos,
+                                durationMs = dur
+                            )
+                        }
                     }
 
                     // Smart Buffer-Aware Stall & Trickle-Throttle Watchdog:
@@ -1708,8 +1717,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     fun setPlaybackParameters(speed: Float, pitch: Float) {
         val s = speed.coerceIn(0.5f, 2.0f)
         val p = pitch.coerceIn(0.5f, 2.0f)
-        exoPlayer.playbackParameters = PlaybackParameters(s, p)
-        _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
+        if (isExoPlayerInitialized) {
+            exoPlayer.playbackParameters = PlaybackParameters(s, p)
+        }
+        val cur = _state.value
+        if (cur.playbackSpeed != s || cur.playbackPitch != p) {
+            _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
+        }
     }
 
     fun applyEqualizerPreset(preset: EqualizerPreset) {

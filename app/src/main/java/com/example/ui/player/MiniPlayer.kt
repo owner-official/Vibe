@@ -77,6 +77,9 @@ import com.example.model.PlaybackState
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalAuraModeEnabled
 import com.example.ui.theme.LocalCoverPalette
+import com.example.viewmodel.PlaybackProgress
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Dual-Mode MiniPlayer Pill:
@@ -96,6 +99,7 @@ fun MiniPlayerBar(
     audioSessionId: Int = 0,
     auraModeEnabled: Boolean = LocalAuraModeEnabled.current,
     coverAdaptiveTheme: Boolean = true,
+    progressFlow: StateFlow<PlaybackProgress>? = null,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
@@ -105,23 +109,6 @@ fun MiniPlayerBar(
 
     val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
     val perf = com.example.util.LocalPerformanceProfile.current
-
-    val rawProgress = if (!auraModeEnabled && playbackState.durationMs > 0L) {
-        (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val rawBuffered = if (!auraModeEnabled && playbackState.durationMs > 0L) {
-        (playbackState.bufferedPositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(rawProgress, 1f)
-    } else 0f
-    val animatedProgress by animateFloatAsState(
-        targetValue = if (auraModeEnabled) 0f else rawProgress,
-        animationSpec = tween(durationMillis = 260, easing = LinearEasing),
-        label = "mini_progress"
-    )
-    val animatedBuffered by animateFloatAsState(
-        targetValue = if (auraModeEnabled) 0f else rawBuffered,
-        animationSpec = tween(durationMillis = 320, easing = LinearEasing),
-        label = "mini_buffered"
-    )
 
     var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
     var swipeOffsetY by remember(track.id) { mutableFloatStateOf(0f) }
@@ -257,20 +244,24 @@ fun MiniPlayerBar(
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = (-0.15).sp,
-                                    shadow = Shadow(
-                                        color = Color.Black.copy(alpha = 0.45f),
-                                        offset = Offset(0f, 1.5f),
-                                        blurRadius = 5f
-                                    )
+                                    shadow = if (!perf.isLowRamDevice) {
+                                        Shadow(
+                                            color = Color.Black.copy(alpha = 0.45f),
+                                            offset = Offset(0f, 1.5f),
+                                            blurRadius = 5f
+                                        )
+                                    } else null
                                 ),
                                 color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee(
-                                    iterations = Int.MAX_VALUE,
-                                    initialDelayMillis = 1600,
-                                    repeatDelayMillis = 2200
-                                )
+                                modifier = if (!perf.isLowRamDevice) {
+                                    Modifier.basicMarquee(
+                                        iterations = Int.MAX_VALUE,
+                                        initialDelayMillis = 1600,
+                                        repeatDelayMillis = 2200
+                                    )
+                                } else Modifier
                             )
                             Spacer(Modifier.height(2.5.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -290,11 +281,13 @@ fun MiniPlayerBar(
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        shadow = Shadow(
-                                            color = Color.Black.copy(alpha = 0.42f),
-                                            offset = Offset(0f, 1.2f),
-                                            blurRadius = 4f
-                                        )
+                                        shadow = if (!perf.isLowRamDevice) {
+                                            Shadow(
+                                                color = Color.Black.copy(alpha = 0.42f),
+                                                offset = Offset(0f, 1.2f),
+                                                blurRadius = 4f
+                                            )
+                                        } else null
                                     ),
                                     color = when {
                                         playbackState.errorMessage != null -> Color(0xFFFF9DB0)
@@ -385,44 +378,14 @@ fun MiniPlayerBar(
 
                 // Song progress filament shown ONLY in Normal Mode; Aura Mode keeps the bottom wave & corners 100% pure
                 if (!auraModeEnabled) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 26.dp, end = 26.dp, bottom = 3.dp)
-                            .height(2.dp)
-                    ) {
-                        val h = size.height
-                        val radius = CornerRadius(h / 2f, h / 2f)
-                        drawRoundRect(
-                            color = Color.White.copy(alpha = 0.10f),
-                            topLeft = Offset.Zero,
-                            size = size,
-                            cornerRadius = radius
-                        )
-                        val bufferedW = (size.width * animatedBuffered).coerceIn(0f, size.width)
-                        if (bufferedW > 0f) {
-                            drawRoundRect(
-                                color = controlRim.copy(alpha = 0.30f),
-                                topLeft = Offset.Zero,
-                                size = Size(bufferedW, h),
-                                cornerRadius = radius
-                            )
-                        }
-                        val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
-                        if (fillW > 0f) {
-                            drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.85f),
-                                        controlAccent
-                                    )
-                                ),
-                                topLeft = Offset.Zero,
-                                size = Size(fillW, h),
-                                cornerRadius = radius
-                            )
-                        }
-                    }
+                    MiniPlayerProgressFilament(
+                        progressFlow = progressFlow,
+                        fallbackPositionMs = playbackState.positionMs,
+                        fallbackBufferedMs = playbackState.bufferedPositionMs,
+                        fallbackDurationMs = playbackState.durationMs,
+                        controlAccent = controlAccent,
+                        controlRim = controlRim
+                    )
                 }
             }
         }
@@ -575,5 +538,86 @@ private fun LiquidBreathingOrb(
             center = c,
             radius = 2.6.dp.toPx() * (0.85f + 0.15f * pulse)
         )
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressFilament(
+    progressFlow: StateFlow<PlaybackProgress>?,
+    fallbackPositionMs: Long,
+    fallbackBufferedMs: Long,
+    fallbackDurationMs: Long,
+    controlAccent: Color,
+    controlRim: Color
+) {
+    val liveProgress = if (progressFlow != null) {
+        progressFlow.collectAsStateWithLifecycle().value
+    } else {
+        PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
+    }
+    val rawProgress = if (liveProgress.durationMs > 0L) {
+        (liveProgress.positionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val rawBuffered = if (liveProgress.durationMs > 0L) {
+        (liveProgress.bufferedPositionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(rawProgress, 1f)
+    } else 0f
+
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val progressFrac = if (perf.isLowRamDevice) {
+        rawProgress
+    } else {
+        animateFloatAsState(
+            targetValue = rawProgress,
+            animationSpec = tween(durationMillis = 260, easing = LinearEasing),
+            label = "mini_progress"
+        ).value
+    }
+    val bufferedFrac = if (perf.isLowRamDevice) {
+        rawBuffered
+    } else {
+        animateFloatAsState(
+            targetValue = rawBuffered,
+            animationSpec = tween(durationMillis = 320, easing = LinearEasing),
+            label = "mini_buffered"
+        ).value
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 26.dp, end = 26.dp, bottom = 3.dp)
+            .height(2.dp)
+    ) {
+        val h = size.height
+        val radius = CornerRadius(h / 2f, h / 2f)
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.10f),
+            topLeft = Offset.Zero,
+            size = size,
+            cornerRadius = radius
+        )
+        val bufferedW = (size.width * bufferedFrac).coerceIn(0f, size.width)
+        if (bufferedW > 0f) {
+            drawRoundRect(
+                color = controlRim.copy(alpha = 0.30f),
+                topLeft = Offset.Zero,
+                size = Size(bufferedW, h),
+                cornerRadius = radius
+            )
+        }
+        val fillW = (size.width * progressFrac).coerceIn(0f, size.width)
+        if (fillW > 0f) {
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.85f),
+                        controlAccent
+                    )
+                ),
+                topLeft = Offset.Zero,
+                size = Size(fillW, h),
+                cornerRadius = radius
+            )
+        }
     }
 }

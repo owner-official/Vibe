@@ -35,6 +35,18 @@ class AppOptimizationTest {
         assertFalse(lowRam2Gb.enableAmbientAnimations)
         assertTrue(lowRam2Gb.exoMaxBufferMs >= 90_000) // still buffers continuously past 1 minute
 
+        val galaxyF13_4Gb = DevicePerformanceProfile.classify(
+            isSystemLowRam = false,
+            totalRamBytes = 4L * 1024L * 1024L * 1024L,
+            memoryClassMb = 256,
+            cpuCores = 8,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        )
+        assertTrue(galaxyF13_4Gb.isLowRamDevice)
+        assertTrue(galaxyF13_4Gb.allowRgb565)
+        assertFalse(galaxyF13_4Gb.supportsCheapBlur)
+        assertFalse(galaxyF13_4Gb.enableAmbientAnimations)
+
         val flagship8Gb = DevicePerformanceProfile.classify(
             isSystemLowRam = false,
             totalRamBytes = 8L * 1024L * 1024L * 1024L,

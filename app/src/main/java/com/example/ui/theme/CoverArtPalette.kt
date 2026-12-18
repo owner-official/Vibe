@@ -69,6 +69,7 @@ fun rememberAnimatedCoverPalette(
         }
     }
 
+    val perf = remember(context) { com.example.util.DevicePerformanceProfile.detect(context) }
     var targetPalette by remember(defaultPalette) { mutableStateOf(defaultPalette) }
 
     LaunchedEffect(artworkUrl, enabled, isDark) {
@@ -81,7 +82,7 @@ fun rememberAnimatedCoverPalette(
                 val coilModel = com.example.util.ArtworkUrlHelper.toCoilModel(artworkUrl) ?: artworkUrl
                 val request = ImageRequest.Builder(context)
                     .data(coilModel)
-                    .size(96, 96)
+                    .size(48, 48)
                     .allowHardware(false)
                     .build()
                 val result = context.imageLoader.execute(request)
@@ -92,7 +93,11 @@ fun rememberAnimatedCoverPalette(
         targetPalette = extracted ?: defaultPalette
     }
 
-    val animSpec = tween<Color>(durationMillis = 650, easing = FastOutSlowInEasing)
+    if (perf.isLowRamDevice || !perf.enableAmbientAnimations) {
+        return targetPalette
+    }
+
+    val animSpec = tween<Color>(durationMillis = 320, easing = FastOutSlowInEasing)
     val accent by animateColorAsState(targetPalette.accent, animSpec, label = "cover_accent")
     val secondary by animateColorAsState(targetPalette.secondary, animSpec, label = "cover_secondary")
     val deepBackdrop by animateColorAsState(targetPalette.deepBackdrop, animSpec, label = "cover_backdrop")

@@ -218,7 +218,11 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(MusicGenres.all, key = { it }) { genre ->
+                items(
+                    items = MusicGenres.all,
+                    key = { it },
+                    contentType = { "genre_chip" }
+                ) { genre ->
                     SonoraPillChip(
                         label = genre,
                         selected = genre == state.selectedGenre,
@@ -687,7 +691,11 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(listenHistory.take(12), key = { idx, t -> "hist_${idx}_${t.id}" }) { index, track ->
+                    itemsIndexed(
+                        items = listenHistory.take(12),
+                        key = { idx, t -> "hist_${idx}_${t.id}" },
+                        contentType = { _, _ -> "compact_card" }
+                    ) { index, track ->
                         CompactTrackCard(
                             track = track,
                             isCurrentTrack = track.id == currentTrackId,
@@ -719,7 +727,11 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.testTag("home_history_recommendations_row")
                 ) {
-                    itemsIndexed(state.recommendedTracks, key = { idx, t -> "rec_${idx}_${t.id}" }) { index, track ->
+                    itemsIndexed(
+                        items = state.recommendedTracks,
+                        key = { idx, t -> "rec_${idx}_${t.id}" },
+                        contentType = { _, _ -> "compact_card" }
+                    ) { index, track ->
                         CompactTrackCard(
                             track = track,
                             isCurrentTrack = track.id == currentTrackId,
@@ -786,7 +798,11 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(state.curatedPlaylists, key = { "pl_${it.id}" }) { playlist ->
+                    items(
+                        items = state.curatedPlaylists,
+                        key = { "pl_${it.id}" },
+                        contentType = { "playlist_card" }
+                    ) { playlist ->
                         RemotePlaylistCard(
                             playlist = playlist,
                             onClick = { onOpenRemotePlaylist(playlist) }
@@ -810,7 +826,11 @@ fun HomeScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    itemsIndexed(state.undergroundTracks, key = { _, t -> "ug_${t.id}" }) { index, track ->
+                    itemsIndexed(
+                        items = state.undergroundTracks,
+                        key = { _, t -> "ug_${t.id}" },
+                        contentType = { _, _ -> "compact_card" }
+                    ) { index, track ->
                         CompactTrackCard(
                             track = track,
                             isCurrentTrack = track.id == currentTrackId,

@@ -270,7 +270,7 @@ fun GeminiWavePill(
                     }
                     lastNanos = nanos
                 }
-                if (perf.isLowRamDevice) delay(16L)
+                if (perf.isLowRamDevice) delay(18L)
             }
         } else {
             var settleFrames = 0
@@ -286,6 +286,7 @@ fun GeminiWavePill(
                     lastNanos = nanos
                 }
                 settleFrames++
+                if (perf.isLowRamDevice) delay(18L)
             }
             smoothedAmp = 0.05f
             smoothedBass = 0.05f
@@ -318,70 +319,114 @@ fun GeminiWavePill(
         label = "gemini_outer_halo_secondary"
     )
 
+    // Pre-allocated native Paint objects with true Gaussian BlurMaskFilter for the outer
+    // shadow & luminous aurora bleed behind the miniplayer bottom (zero per-frame allocations).
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val wideShadowBlurPx = remember(density, perf.isLowRamDevice) {
+        with(density) { (if (perf.isLowRamDevice) 20.dp else 30.dp).toPx() }
+    }
+    val rimShadowBlurPx = remember(density, perf.isLowRamDevice) {
+        with(density) { (if (perf.isLowRamDevice) 11.dp else 16.dp).toPx() }
+    }
+    val wideBlurShadowPaint = remember(wideShadowBlurPx) {
+        Paint().apply {
+            isAntiAlias = true
+            maskFilter = BlurMaskFilter(wideShadowBlurPx, BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    val rimBlurShadowPaint = remember(rimShadowBlurPx) {
+        Paint().apply {
+            isAntiAlias = true
+            maskFilter = BlurMaskFilter(rimShadowBlurPx, BlurMaskFilter.Blur.NORMAL)
+        }
+    }
+    val leftCyanArgColor = remember { Color(0xFF38E8FF) }
+    val rightCoralArgColor = remember { Color(0xFFFF4D6D) }
+    val deepShadowColor = remember { Color(0xFF02040A) }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .drawBehind {
-                // Soft color-matched outer ambient halo swelling smoothly with center beat energy
+                // Soft Gaussian-blurred shadow + luminous aura halo bleeding strictly behind the bottom
+                // and lower corners of the floating miniplayer pill (zero per-frame object allocations).
                 val surge = maxOf(smoothedAmp, smoothedBass)
-                val glowStrength = (0.30f + 0.54f * surge) * (0.36f + 0.64f * smoothActive)
-                val bottomBleed = size.height * (0.40f + 0.14f * surge)
-                val sideBleed = 22.dp.toPx()
+                val glowStrength = (0.34f + 0.56f * surge) * (0.40f + 0.60f * smoothActive)
+                val cornerPx = cornerRadius.toPx()
+                val sideBleed = 14.dp.toPx()
+                val wideDropPx = (14.dp.toPx() + 6.dp.toPx() * surge)
+                val rimDropPx = (7.dp.toPx() + 4.dp.toPx() * surge)
 
                 val leftDrift = size.width * (0.24f + 0.08f * sin(waveTime * 0.54f + 1.8f))
                 val rightDrift = size.width * (0.76f + 0.08f * cos(waveTime * 0.58f + 3.4f))
                 val centerDrift = size.width * (0.50f + 0.04f * sin(waveTime * 0.62f))
 
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            blendedHalo.copy(alpha = 0.52f * glowStrength),
-                            auroraSecondaryGlow.copy(alpha = 0.28f * glowStrength),
-                            Color.Transparent
-                        ),
-                        center = Offset(centerDrift, size.height * 0.86f),
-                        radius = size.width * 0.68f
-                    ),
-                    topLeft = Offset(-sideBleed, size.height * 0.16f),
-                    size = Size(size.width + sideBleed * 2f, size.height * 0.84f + bottomBleed),
-                    cornerRadius = CornerRadius(cornerRadius.toPx() + 18.dp.toPx())
-                )
+                drawIntoCanvas { canvas ->
+                    val native = canvas.nativeCanvas
 
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            GeminiSkyCyan.copy(alpha = 0.36f * glowStrength),
-                            blendedHalo.copy(alpha = 0.14f * glowStrength),
-                            Color.Transparent
-                        ),
-                        center = Offset(leftDrift, size.height * 0.96f),
-                        radius = size.width * 0.34f
-                    ),
-                    center = Offset(leftDrift, size.height * 0.96f),
-                    radius = size.width * 0.34f
-                )
+                    // 1. Wide blurred dark obsidian + cobalt grounding shadow behind bottom edge
+                    wideBlurShadowPaint.color = deepShadowColor.copy(alpha = 0.72f).toArgb()
+                    native.drawRoundRect(
+                        4.dp.toPx(),
+                        size.height * 0.36f,
+                        size.width - 4.dp.toPx(),
+                        size.height + wideDropPx * 0.85f,
+                        cornerPx + 8.dp.toPx(),
+                        cornerPx + 8.dp.toPx(),
+                        wideBlurShadowPaint
+                    )
 
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFFF4D6D).copy(alpha = 0.24f * glowStrength * smoothAurora),
-                            auroraSecondaryGlow.copy(alpha = 0.22f * glowStrength),
-                            Color.Transparent
-                        ),
-                        center = Offset(rightDrift, size.height * 0.96f),
-                        radius = size.width * 0.34f
-                    ),
-                    center = Offset(rightDrift, size.height * 0.96f),
-                    radius = size.width * 0.34f
-                )
+                    // 2. Wide blurred Gemini ambient bloom hugging the bottom pill perimeter
+                    wideBlurShadowPaint.color = blendedHalo.copy(alpha = 0.44f * glowStrength).toArgb()
+                    native.drawRoundRect(
+                        -sideBleed * 0.5f,
+                        size.height * 0.46f,
+                        size.width + sideBleed * 0.5f,
+                        size.height + wideDropPx,
+                        cornerPx + 12.dp.toPx(),
+                        cornerPx + 12.dp.toPx(),
+                        wideBlurShadowPaint
+                    )
+
+                    // 3. Softly blurred left cyan-emerald aurora shadow puddle below bottom-left
+                    wideBlurShadowPaint.color = leftCyanArgColor.copy(alpha = 0.34f * glowStrength).toArgb()
+                    native.drawOval(
+                        leftDrift - size.width * 0.28f,
+                        size.height * 0.56f,
+                        leftDrift + size.width * 0.28f,
+                        size.height + wideDropPx * 1.10f,
+                        wideBlurShadowPaint
+                    )
+
+                    // 4. Softly blurred right violet/coral aurora shadow puddle below bottom-right
+                    val rightMix = lerp(auroraSecondaryGlow, rightCoralArgColor, smoothAurora * 0.45f)
+                    wideBlurShadowPaint.color = rightMix.copy(alpha = 0.32f * glowStrength).toArgb()
+                    native.drawOval(
+                        rightDrift - size.width * 0.28f,
+                        size.height * 0.56f,
+                        rightDrift + size.width * 0.28f,
+                        size.height + wideDropPx * 1.10f,
+                        wideBlurShadowPaint
+                    )
+
+                    // 5. Focused blurred center-surge aura glow tucked directly under the bottom rim
+                    rimBlurShadowPaint.color = GeminiSkyCyan.copy(alpha = 0.42f * glowStrength).toArgb()
+                    native.drawOval(
+                        centerDrift - size.width * 0.32f,
+                        size.height * 0.72f,
+                        centerDrift + size.width * 0.32f,
+                        size.height + rimDropPx,
+                        rimBlurShadowPaint
+                    )
+                }
             }
             .then(
                 if (!perf.isLowRamDevice) {
                     Modifier.shadow(
-                        elevation = 22.dp,
+                        elevation = 16.dp,
                         shape = pillShape,
-                        ambientColor = blendedHalo.copy(alpha = 0.64f),
-                        spotColor = GeminiVividBlue.copy(alpha = 0.68f),
+                        ambientColor = blendedHalo.copy(alpha = 0.48f),
+                        spotColor = Color.Black.copy(alpha = 0.72f),
                         clip = false
                     )
                 } else {
