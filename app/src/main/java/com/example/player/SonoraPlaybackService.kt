@@ -378,8 +378,14 @@ class SonoraPlaybackService : MediaSessionService() {
             return START_NOT_STICKY
         }
         closedByUserInService = false
-        super.onStartCommand(intent, flags, startId)
-        return START_STICKY
+        val result = super.onStartCommand(intent, flags, startId)
+        val hasActiveTrack = engine.state.value.currentTrack != null
+        if (hasActiveTrack && (engine.isTransitioningTrack || engine.exoPlayer.playWhenReady || engine.state.value.isBuffering)) {
+            mediaSession?.let { session ->
+                onUpdateNotification(session, true)
+            }
+        }
+        return if (result == START_NOT_STICKY) START_STICKY else result
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
@@ -389,7 +395,8 @@ class SonoraPlaybackService : MediaSessionService() {
             return
         }
         val hasActiveTrack = engine.state.value.currentTrack != null
-        val keepInForeground = startInForegroundRequired || (hasActiveTrack && (engine.exoPlayer.playWhenReady || engine.state.value.isBuffering))
+        val keepInForeground = startInForegroundRequired ||
+            (hasActiveTrack && (engine.isTransitioningTrack || engine.exoPlayer.playWhenReady || engine.state.value.isBuffering || engine.state.value.isPlaying))
         super.onUpdateNotification(session, keepInForeground)
     }
 

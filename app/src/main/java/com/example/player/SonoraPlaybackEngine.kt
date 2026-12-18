@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -56,6 +59,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -75,8 +79,73 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     var isClosedByUser: Boolean = false
         private set
 
+    @Volatile
+    var isTransitioningTrack: Boolean = false
+        private set
+
     fun clearClosedState() {
         isClosedByUser = false
+    }
+
+    // Application-scoped fallback data layer so background auto-next continues even if
+    // MainActivity / MainViewModel is destroyed or backgrounded past WhileSubscribed(5000).
+    private val engineDatabase by lazy { com.example.data.local.SonoraDatabase.getInstance(appContext) }
+    private val engineRepository by lazy {
+        com.example.data.MusicRepository(
+            context = appContext,
+            dao = engineDatabase.sonoraDao(),
+            audiusApi = NetworkModule.audiusApi,
+            pipedApi = NetworkModule.pipedApi
+        )
+    }
+    private val enginePreferencesRepo by lazy { com.example.data.local.PreferencesRepository(appContext) }
+
+    private val transitionWakeLock: PowerManager.WakeLock? by lazy {
+        runCatching {
+            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "OwnersVibe::TrackTransitionLock")?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
+
+    private val transitionWifiLock: WifiManager.WifiLock? by lazy {
+        runCatching {
+            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val lockType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wm?.createWifiLock(lockType, "OwnersVibe::TrackTransitionWifi")?.apply {
+                setReferenceCounted(false)
+            }
+        }.getOrNull()
+    }
+
+    private fun acquireTransitionLocks() {
+        isTransitioningTrack = true
+        runCatching { transitionWakeLock?.acquire(45_000L) }
+        runCatching {
+            if (transitionWifiLock?.isHeld == false) {
+                transitionWifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun releaseTransitionLocks() {
+        isTransitioningTrack = false
+        runCatching {
+            if (transitionWakeLock?.isHeld == true) {
+                transitionWakeLock?.release()
+            }
+        }
+        runCatching {
+            if (transitionWifiLock?.isHeld == true) {
+                transitionWifiLock?.release()
+            }
+        }
     }
 
     var onTrackStarted: ((Track) -> Unit)? = null
@@ -89,6 +158,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     var relatedTracksResolver: (suspend (Track) -> List<Track>)? = null
 
     private var lastPrefetchedForTrackId: String? = null
+    private var lastEndWarmupForTrackId: String? = null
 
     private var equalizer: Equalizer? = null
     private var sleepTimerJob: Job? = null
@@ -96,6 +166,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var videoSwitchJob: Job? = null
     private var auxJob: Job? = null
     private var radioAppendJob: Job? = null
+    private var radioAdvanceJob: Job? = null
     private var autoplayNext: Boolean = true
     private var sponsorBlockEnabled: Boolean = true
     private var radioAutoplayEnabled: Boolean = true
@@ -240,6 +311,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     _state.update { it.copy(isBuffering = true, errorMessage = null) }
                 }
                 Player.STATE_READY -> {
+                    releaseTransitionLocks()
                     bufferingStartedAtMs = 0L
                     totalVideoBufferingStartedAtMs = 0L
                     lastStallCheckPositionMs = -1L
@@ -364,7 +436,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         val nextTrack = curSnap.queue.getOrNull(curSnap.currentIndex + 1)
                         if (nextTrack != null && !nextTrack.isLocal) {
                             lastPrefetchedForTrackId = curTrack.id
-                            streamPrefetcher?.invoke(nextTrack)
+                            warmTrackStreamInBackground(nextTrack)
                         }
                     }
                     ensureEqualizerAttached()
@@ -425,28 +497,42 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         return
                     }
 
-                    _state.update { it.copy(isBuffering = false, isPlaying = false) }
-                    when {
-                        cur.sleepTimerEndOfTrack -> {
+                    when (decideAutoAdvanceAction(cur, autoplayNext, radioAutoplayEnabled)) {
+                        AutoAdvanceDecision.SLEEP_PAUSE -> {
+                            releaseTransitionLocks()
+                            _state.update { it.copy(isBuffering = false, isPlaying = false) }
                             cancelSleepTimer()
                             exoPlayer.pause()
                         }
-                        cur.repeatMode == RepeatMode.ONE -> {
+                        AutoAdvanceDecision.RESTART_CURRENT -> {
+                            releaseTransitionLocks()
                             exoPlayer.seekTo(0L)
                             exoPlayer.play()
                         }
-                        cur.repeatMode == RepeatMode.ALL -> {
+                        AutoAdvanceDecision.PLAY_NEXT_INDEX -> {
+                            acquireTransitionLocks()
+                            _state.update { it.copy(isBuffering = true, isPlaying = false) }
                             skipNext(fromAutoAdvance = true)
                         }
-                        autoplayNext -> {
-                            skipNext(fromAutoAdvance = true)
+                        AutoAdvanceDecision.FETCH_RADIO_AND_NEXT -> {
+                            acquireTransitionLocks()
+                            _state.update { it.copy(isBuffering = true, isPlaying = false) }
+                            advanceWithOnDemandRadio(activeTrack)
+                        }
+                        AutoAdvanceDecision.STOP_AT_END -> {
+                            releaseTransitionLocks()
+                            _state.update { it.copy(isBuffering = false, isPlaying = false) }
+                            exoPlayer.pause()
                         }
                     }
                 }
                 Player.STATE_IDLE -> {
                     bufferingStartedAtMs = 0L
                     totalVideoBufferingStartedAtMs = 0L
-                    _state.update { it.copy(isBuffering = false) }
+                    if (playJob?.isActive != true && radioAdvanceJob?.isActive != true) {
+                        releaseTransitionLocks()
+                        _state.update { it.copy(isBuffering = false) }
+                    }
                 }
             }
         }
@@ -564,6 +650,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     return
                 }
             }
+            releaseTransitionLocks()
             _state.update {
                 it.copy(
                     isPlaying = false,
@@ -846,6 +933,29 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         bufferingStartedAtMs = 0L
                         totalVideoBufferingStartedAtMs = 0L
                         lastStallCheckBufferedMs = -1L
+                    }
+
+                    // Near-end stream warmup (~22s before track end) so background auto-next starts instantly
+                    // without network latency or expired signed URLs even on 10+ minute tracks.
+                    if (exoPlayer.isPlaying && pos > 2_000L && dur > 0L && (dur - pos) in 1_000L..22_000L) {
+                        val nextTrack = curState.queue.getOrNull(curState.currentIndex + 1)
+                        if (nextTrack != null && !nextTrack.isLocal && lastEndWarmupForTrackId != nextTrack.id) {
+                            lastEndWarmupForTrackId = nextTrack.id
+                            warmTrackStreamInBackground(nextTrack)
+                        } else if (nextTrack == null &&
+                            radioAutoplayEnabled &&
+                            curState.repeatMode == RepeatMode.OFF &&
+                            radioAppendJob?.isActive != true &&
+                            lastEndWarmupForTrackId != "radio_${track.id}"
+                        ) {
+                            lastEndWarmupForTrackId = "radio_${track.id}"
+                            radioAppendJob = scope.launch {
+                                val fetched = runCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
+                                if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
+                                    appendRelatedToQueueIfMissing(fetched)
+                                }
+                            }
+                        }
                     }
 
                     // LibreTube SponsorBlock live auto-skip
@@ -1395,10 +1505,47 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 _state.update { it.copy(currentIndex = 0, errorMessage = null) }
                 loadAndPlayIndex(0)
             }
+            autoplayNext && radioAutoplayEnabled && cur.currentTrack != null -> {
+                advanceWithOnDemandRadio(cur.currentTrack)
+            }
             else -> {
+                releaseTransitionLocks()
                 exoPlayer.pause()
                 exoPlayer.seekTo(0L)
-                _state.update { it.copy(isPlaying = false, positionMs = 0L) }
+                _state.update { it.copy(isPlaying = false, isBuffering = false, positionMs = 0L) }
+            }
+        }
+    }
+
+    private fun advanceWithOnDemandRadio(seedTrack: Track) {
+        if (isClosedByUser) return
+        acquireTransitionLocks()
+        radioAdvanceJob?.cancel()
+        radioAdvanceJob = scope.launch {
+            val existingNext = _state.value.currentIndex + 1
+            if (existingNext in _state.value.queue.indices) {
+                _state.update { it.copy(currentIndex = existingNext, errorMessage = null) }
+                loadAndPlayIndex(existingNext)
+                return@launch
+            }
+            val fetched = runCatching { resolveRelatedRadioTracksSafe(seedTrack) }.getOrNull().orEmpty()
+            if (isClosedByUser) {
+                releaseTransitionLocks()
+                return@launch
+            }
+            if (fetched.isNotEmpty()) {
+                appendRelatedToQueueIfMissing(fetched)
+            }
+            val updated = _state.value
+            val targetIdx = updated.currentIndex + 1
+            if (targetIdx in updated.queue.indices) {
+                _state.update { it.copy(currentIndex = targetIdx, errorMessage = null) }
+                loadAndPlayIndex(targetIdx)
+            } else {
+                releaseTransitionLocks()
+                exoPlayer.pause()
+                exoPlayer.seekTo(0L)
+                _state.update { it.copy(isPlaying = false, isBuffering = false, positionMs = 0L) }
             }
         }
     }
@@ -1597,6 +1744,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         auxJob = null
         radioAppendJob?.cancel()
         radioAppendJob = null
+        radioAdvanceJob?.cancel()
+        radioAdvanceJob = null
+        releaseTransitionLocks()
         cancelSleepTimer()
         bufferingStartedAtMs = 0L
         totalVideoBufferingStartedAtMs = 0L
@@ -1719,6 +1869,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val track = _state.value.queue.getOrNull(index) ?: return
         val isRecovery = attemptStage > 0
         val wantsVideoMode = false
+        acquireTransitionLocks()
         playJob?.cancel()
         videoSwitchJob?.cancel()
         if (!isRecovery) {
@@ -1739,14 +1890,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             pendingAudioSeekMs = 0L
             sameStreamRetryCount = 0
             skippedSegmentUuids.clear()
+            lastEndWarmupForTrackId = null
             com.example.data.remote.YouTubeVideoClient.clearFailedClients(
                 BotBypassAudioResolver.extractVideoId(track) ?: track.id
             )
-            // Immediately silence any previous track before resolving the newly selected track
+            // Keep playWhenReady = true across transitions so MediaSessionService retains foreground
+            // priority and WakeLock continuity when auto-advancing with screen off.
             runCatching {
-                exoPlayer.playWhenReady = false
                 exoPlayer.stop()
                 exoPlayer.clearMediaItems()
+                exoPlayer.playWhenReady = true
             }
         }
         _state.update {
@@ -1776,13 +1929,22 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             )
         }
         if (!isRecovery) {
-            onTrackStarted?.invoke(track)
+            onTrackStarted?.invoke(track) ?: run {
+                scope.launch(Dispatchers.IO) {
+                    val pauseHistory = runCatching { enginePreferencesRepo.preferencesFlow.first().pauseListenHistory }.getOrDefault(false)
+                    runCatching { engineRepository.recordListenHistory(track, pauseHistory) }
+                }
+            }
             // Fetch LibreTube SponsorBlock segments & LRCLIB lyrics concurrently
             auxJob = scope.launch {
                 val segments = if (sponsorBlockEnabled) {
-                    runCatching { sponsorBlockResolver?.invoke(track) }.getOrNull().orEmpty()
+                    runCatching {
+                        sponsorBlockResolver?.invoke(track) ?: engineRepository.fetchSponsorBlockSegments(track)
+                    }.getOrNull().orEmpty()
                 } else emptyList()
-                val lyrics = runCatching { lyricsResolver?.invoke(track) }.getOrNull()
+                val lyrics = runCatching {
+                    lyricsResolver?.invoke(track) ?: engineRepository.fetchTrackLyrics(track)
+                }.getOrNull()
                 _state.update { cur ->
                     if (cur.currentTrack?.id == track.id) {
                         cur.copy(
@@ -1838,10 +2000,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             }
 
             val resolved = runCatching {
-                streamUrlResolver?.invoke(track, attemptStage)
-                    ?: ResolvedAudioStream(url = track.streamUrl, resolvedVia = "Direct")
+                resolveTrackStreamSafe(track, attemptStage)
             }.getOrElse { err ->
-                if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+                if (isClosedByUser || _state.value.currentTrack?.id != track.id) {
+                    releaseTransitionLocks()
+                    return@launch
+                }
+                releaseTransitionLocks()
                 val cleanErr = err.message
                     ?.takeUnless { it.contains("not a bot", ignoreCase = true) || it.contains("Sign in", ignoreCase = true) }
                     ?: "Stream temporarily unavailable. Tap Play to retry."
@@ -1857,7 +2022,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 return@launch
             }
 
-            if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+            if (isClosedByUser || _state.value.currentTrack?.id != track.id) {
+                releaseTransitionLocks()
+                return@launch
+            }
 
             // Stop any previous stream BEFORE swapping HTTP headers so old requests never inherit new headers
             exoPlayer.stop()
@@ -1926,7 +2094,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 } else if (!isRecovery) {
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
-                        val fetched = runCatching { relatedTracksResolver?.invoke(track) }.getOrNull().orEmpty()
+                        val fetched = runCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
                         if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
                             appendRelatedToQueueIfMissing(fetched)
                         }
@@ -2060,6 +2228,55 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
+    private suspend fun resolveTrackStreamSafe(track: Track, attemptStage: Int): ResolvedAudioStream {
+        streamUrlResolver?.let { return it(track, attemptStage) }
+        val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+            .getOrDefault(com.example.model.UserPreferences())
+        return engineRepository.resolvePlayableStreamUrl(
+            track = track,
+            pipedBaseUrl = prefs.pipedInstanceUrl,
+            audioQuality = prefs.audioQuality,
+            audioFormat = prefs.audioFormat,
+            proxyPipedStreams = prefs.proxyPipedStreams,
+            attemptStage = attemptStage
+        )
+    }
+
+    private suspend fun resolveRelatedRadioTracksSafe(track: Track): List<Track> {
+        relatedTracksResolver?.let { return it(track) }
+        val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+            .getOrDefault(com.example.model.UserPreferences())
+        return engineRepository.fetchRelatedRadioTracks(track, prefs.pipedInstanceUrl)
+    }
+
+    private fun warmTrackStreamInBackground(nextTrack: Track) {
+        val externalPrefetch = streamPrefetcher
+        if (externalPrefetch != null) {
+            externalPrefetch(nextTrack)
+            return
+        }
+        scope.launch(Dispatchers.IO) {
+            val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+                .getOrDefault(com.example.model.UserPreferences())
+            engineRepository.prefetchTrackStream(
+                track = nextTrack,
+                pipedBaseUrl = prefs.pipedInstanceUrl,
+                audioQuality = prefs.audioQuality,
+                audioFormat = prefs.audioFormat,
+                proxyPipedStreams = prefs.proxyPipedStreams,
+                isDownloaded = false
+            )
+        }
+    }
+
+    internal enum class AutoAdvanceDecision {
+        SLEEP_PAUSE,
+        RESTART_CURRENT,
+        PLAY_NEXT_INDEX,
+        FETCH_RADIO_AND_NEXT,
+        STOP_AT_END
+    }
+
     companion object {
         private const val MAX_RECOVERY_STAGE = 3
         private const val INITIAL_STARTUP_STALL_TIMEOUT_MS = 7_500L
@@ -2067,6 +2284,22 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         private const val VIDEO_CONTINUOUS_BUFFERING_CAP_MS = 20_000L
         private const val AUDIO_CONTINUOUS_BUFFERING_CAP_MS = 15_000L
         private const val BUFFERING_STALL_TIMEOUT_MS = 10_000L
+
+        internal fun decideAutoAdvanceAction(
+            state: PlaybackState,
+            autoplayNext: Boolean,
+            radioAutoplayEnabled: Boolean
+        ): AutoAdvanceDecision {
+            return when {
+                state.sleepTimerEndOfTrack -> AutoAdvanceDecision.SLEEP_PAUSE
+                state.repeatMode == RepeatMode.ONE -> AutoAdvanceDecision.RESTART_CURRENT
+                state.repeatMode == RepeatMode.ALL -> AutoAdvanceDecision.PLAY_NEXT_INDEX
+                !autoplayNext -> AutoAdvanceDecision.STOP_AT_END
+                (state.currentIndex + 1) in state.queue.indices -> AutoAdvanceDecision.PLAY_NEXT_INDEX
+                radioAutoplayEnabled && state.currentTrack != null -> AutoAdvanceDecision.FETCH_RADIO_AND_NEXT
+                else -> AutoAdvanceDecision.STOP_AT_END
+            }
+        }
 
         @Volatile
         private var INSTANCE: SonoraPlaybackEngine? = null

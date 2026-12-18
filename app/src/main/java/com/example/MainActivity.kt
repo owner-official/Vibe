@@ -1117,27 +1117,42 @@ private fun FloatingNavigationIsland(
             modifier = Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = 22.dp,
+                    elevation = 20.dp,
                     shape = capsuleShape,
-                    ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.46f),
+                    ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.42f),
                     spotColor = Color.Black.copy(alpha = 0.72f)
                 )
                 .clip(capsuleShape)
                 .border(1.0.dp, borderBrush, capsuleShape),
-            color = Color.Transparent,
+            color = Color(0xFF060911).copy(alpha = 0.94f),
             contentColor = Color.White,
             shape = capsuleShape
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                com.example.ui.player.LiquidFrostedGlassBackdrop(
-                    artworkUrl = activeArtworkUrl,
-                    wavePalette = wavePalette,
-                    trackId = activeTrackId,
-                    isActivelyPlaying = false,
-                    showLiquidWave = false,
-                    blurArtRadius = 42.dp,
-                    modifier = Modifier.matchParentSize()
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    wavePalette.wavePrimary.copy(alpha = 0.20f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.5f, size.height * 0.9f),
+                                radius = size.width * 0.75f
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = 0.14f),
+                                    0.28f to Color.White.copy(alpha = 0.03f),
+                                    1.0f to Color.Transparent
+                                )
+                            )
+                        )
+                    }
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

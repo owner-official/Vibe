@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -338,7 +339,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .distinctBy { it.id }
                     .take(6)
                 profile.topFavoriteArtists to quickPicks
-            }.collect { (favArtists, quickPicks) ->
+            }
+                .flowOn(Dispatchers.Default)
+                .collect { (favArtists, quickPicks) ->
                 _searchState.update {
                     it.copy(
                         personalizedArtists = favArtists,
@@ -1074,5 +1077,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             preferencesRepo.setOwnerProfile(name, tagline)
             _snackbarMessages.tryEmit("Owner profile updated")
         }
+    }
+
+    override fun onCleared() {
+        playbackEngine.onTrackStarted = null
+        playbackEngine.streamUrlResolver = null
+        playbackEngine.streamPrefetcher = null
+        playbackEngine.sponsorBlockResolver = null
+        playbackEngine.lyricsResolver = null
+        playbackEngine.relatedTracksResolver = null
+        playbackEngine.onStreamFallbackNotice = null
+        super.onCleared()
     }
 }

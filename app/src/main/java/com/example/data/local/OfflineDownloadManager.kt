@@ -65,73 +65,111 @@ class OfflineDownloadManager(
     suspend fun downloadTrackWithFallback(
         track: Track,
         candidates: List<ResolvedAudioStream>
+    ): Result<DownloadedTrackEntity> = downloadTrackResilient(
+        track = track,
+        resolveCandidates = { candidates }
+    )
+
+    /**
+     * Emits immediate progress state (`0.01f`) before resolving stream URLs so tapping Download
+     * provides instant UI feedback (<16ms) rather than waiting silently during InnerTube/CDN probing.
+     */
+    suspend fun downloadTrackResilient(
+        track: Track,
+        resolveCandidates: suspend () -> List<ResolvedAudioStream>,
+        resolveFallbackCandidates: (suspend () -> List<ResolvedAudioStream>)? = null
     ): Result<DownloadedTrackEntity> = withContext(Dispatchers.IO) {
         if (_downloadProgress.value.containsKey(track.id)) {
             return@withContext Result.failure(IllegalStateException("Already downloading"))
         }
-        val directCandidates = candidates.filter { !BotBypassAudioResolver.isHlsStream(it) && it.url.startsWith("http") }
-        if (directCandidates.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("No downloadable audio stream available right now"))
-        }
 
-        _downloadProgress.update { it + (track.id to 0.02f) }
+        _downloadProgress.update { it + (track.id to 0.01f) }
         val safeName = safeFileName(track.id)
         var lastError: Throwable? = null
 
         try {
-            for ((idx, stream) in directCandidates.withIndex()) {
-                val ext = resolveFileExtension(stream)
-                val partFile = File(audioDir, "$safeName.$ext.part")
-                val finalFile = File(audioDir, "$safeName.$ext")
-                runCatching { if (partFile.exists()) partFile.delete() }
+            val initialCandidates = resolveCandidates()
+                .filter { !BotBypassAudioResolver.isHlsStream(it) && it.url.startsWith("http", ignoreCase = true) }
 
-                val attemptResult = runCatching {
-                    downloadSingleCandidate(track.id, stream, partFile)
-                    verifyDownloadedAudioFile(partFile)
-                }
+            val candidatePool = if (initialCandidates.isNotEmpty()) {
+                initialCandidates
+            } else {
+                resolveFallbackCandidates?.invoke()
+                    ?.filter { !BotBypassAudioResolver.isHlsStream(it) && it.url.startsWith("http", ignoreCase = true) }
+                    .orEmpty()
+            }
 
-                if (attemptResult.isSuccess) {
-                    // Remove any old file with a different extension for the same trackId
-                    listOf("m4a", "mp3", "webm").forEach { oldExt ->
-                        val old = File(audioDir, "$safeName.$oldExt")
-                        if (old.exists() && old.absolutePath != finalFile.absolutePath) {
-                            runCatching { old.delete() }
+            if (candidatePool.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("No downloadable audio stream available right now"))
+            }
+
+            _downloadProgress.update { it + (track.id to 0.03f) }
+            val triedUrls = HashSet<String>()
+
+            suspend fun tryCandidates(list: List<ResolvedAudioStream>): DownloadedTrackEntity? {
+                for ((idx, stream) in list.withIndex()) {
+                    if (!triedUrls.add(stream.url)) continue
+                    val ext = resolveFileExtension(stream)
+                    val partFile = File(audioDir, "$safeName.$ext.part")
+                    val finalFile = File(audioDir, "$safeName.$ext")
+                    runCatching { if (partFile.exists()) partFile.delete() }
+
+                    val attemptResult = runCatching {
+                        downloadSingleCandidate(track.id, stream, partFile)
+                        verifyDownloadedAudioFile(partFile)
+                    }
+
+                    if (attemptResult.isSuccess) {
+                        listOf("m4a", "mp3", "webm").forEach { oldExt ->
+                            val old = File(audioDir, "$safeName.$oldExt")
+                            if (old.exists() && old.absolutePath != finalFile.absolutePath) {
+                                runCatching { old.delete() }
+                            }
                         }
-                    }
-                    if (finalFile.exists()) finalFile.delete()
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.copyTo(finalFile, overwrite = true)
-                        partFile.delete()
-                    }
+                        if (finalFile.exists()) finalFile.delete()
+                        if (!partFile.renameTo(finalFile)) {
+                            partFile.copyTo(finalFile, overwrite = true)
+                            partFile.delete()
+                        }
 
-                    val localArtPath = downloadCoverArtQuietly(track.artworkUrl, safeName)
-                    val entity = DownloadedTrackEntity(
-                        trackId = track.id,
-                        title = track.title,
-                        artistId = track.artistId,
-                        artistName = track.artistName,
-                        artistHandle = track.artistHandle,
-                        artworkUrl = track.artworkUrl,
-                        localArtworkPath = localArtPath,
-                        localAudioPath = finalFile.absolutePath,
-                        fileSizeBytes = finalFile.length(),
-                        durationSeconds = track.durationSeconds,
-                        genre = track.genre,
-                        playCount = track.playCount,
-                        source = track.source.name
-                    )
-                    dao.insertDownloadedTrack(entity)
-                    _downloadProgress.update { it + (track.id to 1.0f) }
-                    return@withContext Result.success(entity)
-                } else {
-                    lastError = attemptResult.exceptionOrNull()
-                    Log.w(
-                        DL_TAG,
-                        "Download candidate ${idx + 1}/${directCandidates.size} failed for '${track.title}': ${lastError?.message}"
-                    )
-                    runCatching { partFile.delete() }
-                    _downloadProgress.update { it + (track.id to 0.04f) }
+                        val localArtPath = downloadCoverArtQuietly(track.artworkUrl, safeName)
+                        val entity = DownloadedTrackEntity(
+                            trackId = track.id,
+                            title = track.title,
+                            artistId = track.artistId,
+                            artistName = track.artistName,
+                            artistHandle = track.artistHandle,
+                            artworkUrl = track.artworkUrl,
+                            localArtworkPath = localArtPath,
+                            localAudioPath = finalFile.absolutePath,
+                            fileSizeBytes = finalFile.length(),
+                            durationSeconds = track.durationSeconds,
+                            genre = track.genre,
+                            playCount = track.playCount,
+                            source = track.source.name
+                        )
+                        dao.insertDownloadedTrack(entity)
+                        _downloadProgress.update { it + (track.id to 1.0f) }
+                        return entity
+                    } else {
+                        lastError = attemptResult.exceptionOrNull()
+                        Log.w(
+                            DL_TAG,
+                            "Download candidate ${idx + 1}/${list.size} failed for '${track.title}': ${lastError?.message}"
+                        )
+                        runCatching { partFile.delete() }
+                        _downloadProgress.update { it + (track.id to 0.04f) }
+                    }
                 }
+                return null
+            }
+
+            tryCandidates(candidatePool)?.let { return@withContext Result.success(it) }
+
+            if (resolveFallbackCandidates != null) {
+                val backup = resolveFallbackCandidates.invoke()
+                    .filter { !BotBypassAudioResolver.isHlsStream(it) && it.url.startsWith("http", ignoreCase = true) }
+                tryCandidates(backup)?.let { return@withContext Result.success(it) }
             }
 
             Result.failure(lastError ?: IllegalStateException("Download failed. Please try again."))

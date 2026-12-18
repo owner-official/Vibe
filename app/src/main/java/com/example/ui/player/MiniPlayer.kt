@@ -43,7 +43,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,11 +74,12 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
 
 /**
- * Heavy-Blurred Liquid Frosted MiniPlayer:
- * - Real blurred album-art refraction glass (`56.dp` art blur + `24.dp` volumetric wave blur)
- * - Adapts seamlessly to the playing song's cover art theme (sapphire frost when unextracted)
- * - Organic C1-continuous Cubic Bézier liquid waves & specular meniscus synchronized with playback
- * - Supports swipe-up to expand, swipe-left/right to skip, swipe-down to dismiss
+ * Gemini Live Liquid-Silk MiniPlayer:
+ * - Obsidian `#060911` floating pill (`28.dp` corners) with soft outer ambient halo bleeding gently onto the screen
+ * - Native Android 13+ AGSL `RuntimeShader` (and `BlurMaskFilter` Canvas fallback on API < 33)
+ * - 3 wide, noise-warped creamy Gaussian domes surging strictly from the bottom rim & curved corners
+ * - Adapts seamlessly between Listening Blue (`#66D9FF` → `#2979FF`) and traveling Aurora shimmer based on song palette
+ * - Foreground artwork, text, 48.dp playback controls, and progress filament stay razor-sharp with zero blur
  */
 @Composable
 fun MiniPlayerBar(
@@ -89,6 +89,7 @@ fun MiniPlayerBar(
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit = {},
     onClose: () -> Unit,
+    audioSessionId: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
@@ -97,6 +98,35 @@ fun MiniPlayerBar(
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
 
     val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
+    val amplitude = rememberAudioAmplitude(
+        isPlaying = isActivelyPlaying,
+        audioSessionId = audioSessionId,
+        eqBands = playbackState.eqBands,
+        trackSeedKey = track.id
+    )
+
+    // Keep signature Gemini Listening Blue dominant, while letting vibrant non-blue cover art
+    // bloom smoothly into the traveling multicolor Aurora spectrum on peaks
+    val targetAuroraMix = remember(coverPalette, isActivelyPlaying) {
+        if (!isActivelyPlaying) {
+            0.08f
+        } else if (coverPalette.isExtracted) {
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.colorToHSL(
+                android.graphics.Color.rgb(
+                    (coverPalette.accent.red * 255f).toInt(),
+                    (coverPalette.accent.green * 255f).toInt(),
+                    (coverPalette.accent.blue * 255f).toInt()
+                ),
+                hsl
+            )
+            val hue = hsl[0]
+            val isBlueRange = hue in 185f..255f
+            if (isBlueRange) 0.16f else (0.42f + hsl[1] * 0.28f).coerceIn(0.35f, 0.72f)
+        } else {
+            0.14f
+        }
+    }
 
     val rawProgress = if (playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
@@ -128,9 +158,12 @@ fun MiniPlayerBar(
         label = "mini_drag_y"
     )
 
-    val cardShape = RoundedCornerShape(26.dp)
-
-    Surface(
+    GeminiWavePill(
+        amplitude = amplitude,
+        isPlaying = isActivelyPlaying,
+        auroraMix = targetAuroraMix,
+        outerGlowAccent = if (coverPalette.isExtracted) wavePalette.wavePrimary else GeminiVividBlue,
+        cornerRadius = 28.dp,
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
@@ -138,79 +171,45 @@ fun MiniPlayerBar(
                 translationX = animatedOffsetX * 0.32f
                 translationY = animatedOffsetY * 0.28f
             }
-            .shadow(
-                elevation = 26.dp,
-                shape = cardShape,
-                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.66f),
-                spotColor = wavePalette.wavePrimary.copy(alpha = 0.70f)
-            )
-            .clip(cardShape)
-            .border(
-                width = 1.25.dp,
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.White.copy(alpha = 0.70f),
-                        0.26f to wavePalette.crystalRim.copy(alpha = 0.56f),
-                        0.66f to wavePalette.wavePrimary.copy(alpha = 0.40f),
-                        1.0f to wavePalette.waveSecondary.copy(alpha = 0.48f)
-                    )
-                ),
-                shape = cardShape
-            )
-            .pointerInput(track.id) {
-                detectVerticalDragGestures(
-                    onDragStart = { swipeOffsetY = 0f },
-                    onDragCancel = { swipeOffsetY = 0f },
-                    onDragEnd = {
-                        when {
-                            swipeOffsetY < -44f -> onExpand()
-                            swipeOffsetY > 76f -> onClose()
-                        }
-                        swipeOffsetY = 0f
-                    },
-                    onVerticalDrag = { _, dragAmount ->
-                        swipeOffsetY = (swipeOffsetY + dragAmount).coerceIn(-96f, 120f)
-                    }
-                )
-            }
-            .pointerInput(track.id) {
-                detectHorizontalDragGestures(
-                    onDragStart = { swipeOffsetX = 0f },
-                    onDragCancel = { swipeOffsetX = 0f },
-                    onDragEnd = {
-                        when {
-                            swipeOffsetX < -78f -> onSkipNext()
-                            swipeOffsetX > 78f -> onSkipPrevious()
-                        }
-                        swipeOffsetX = 0f
-                    },
-                    onHorizontalDrag = { _, dragAmount ->
-                        swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-140f, 140f)
-                    }
-                )
-            }
-            .clickable(onClick = onExpand)
-            .testTag("mini_player_bar"),
-        shape = cardShape,
-        color = Color.Transparent,
-        contentColor = Color.White,
-        tonalElevation = 0.dp
+            .testTag("mini_player_bar")
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            // Heavy-blurred album cover refraction + volumetric fluid RGB/theme liquid waves
-            LiquidFrostedGlassBackdrop(
-                artworkUrl = track.artworkUrl,
-                wavePalette = wavePalette,
-                trackId = track.id,
-                isActivelyPlaying = isActivelyPlaying,
-                playbackSpeed = playbackState.playbackSpeed,
-                eqBands = playbackState.eqBands,
-                showLiquidWave = true,
-                blurArtRadius = 64.dp,
-                blurWaveRadius = 28.dp,
-                modifier = Modifier.matchParentSize()
-            )
-
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .pointerInput(track.id) {
+                    detectVerticalDragGestures(
+                        onDragStart = { swipeOffsetY = 0f },
+                        onDragCancel = { swipeOffsetY = 0f },
+                        onDragEnd = {
+                            when {
+                                swipeOffsetY < -44f -> onExpand()
+                                swipeOffsetY > 76f -> onClose()
+                            }
+                            swipeOffsetY = 0f
+                        },
+                        onVerticalDrag = { _, dragAmount ->
+                            swipeOffsetY = (swipeOffsetY + dragAmount).coerceIn(-96f, 120f)
+                        }
+                    )
+                }
+                .pointerInput(track.id) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { swipeOffsetX = 0f },
+                        onDragCancel = { swipeOffsetX = 0f },
+                        onDragEnd = {
+                            when {
+                                swipeOffsetX < -78f -> onSkipNext()
+                                swipeOffsetX > 78f -> onSkipPrevious()
+                            }
+                            swipeOffsetX = 0f
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            swipeOffsetX = (swipeOffsetX + dragAmount).coerceIn(-140f, 140f)
+                        }
+                    )
+                }
+                .clickable(onClick = onExpand)
+        ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier

@@ -1095,6 +1095,37 @@ object BotBypassAudioResolver {
         }
     }
 
+    fun findFastCachedDownloadCandidate(
+        track: Track,
+        audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO
+    ): List<ResolvedAudioStream> {
+        val out = ArrayList<ResolvedAudioStream>(2)
+        val seen = HashSet<String>()
+        val now = System.currentTimeMillis()
+        fun addIfDirect(stream: ResolvedAudioStream?) {
+            if (stream == null) return
+            if (!stream.url.startsWith("http", ignoreCase = true) || isHlsStream(stream)) return
+            if (seen.add(stream.url)) out.add(stream)
+        }
+        val keyPrefix = "v2|${track.id}|"
+        resolvedStreamCache.entries
+            .filter { it.key.startsWith(keyPrefix) && (now - it.value.cachedAtMs) < STREAM_CACHE_TTL_MS }
+            .sortedByDescending { it.value.cachedAtMs }
+            .forEach { addIfDirect(it.value.stream) }
+
+        val videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
+        if (videoId.length == 11) {
+            addIfDirect(getCachedVerifiedVideoAudio(videoId))
+        }
+        if (audioFormat != AudioFormatPreference.OPUS && out.size > 1) {
+            out.sortByDescending {
+                val c = it.audioCodecLabel.uppercase()
+                if (c.contains("AAC") || c.contains("M4A")) 2 else 1
+            }
+        }
+        return out
+    }
+
     /**
      * Resolves an ordered, deduplicated list of DIRECT, NON-HLS audio stream candidates specifically
      * for offline downloads. Guarantees that if one CDN rejects or stalls, OfflineDownloadManager
@@ -1164,21 +1195,22 @@ object BotBypassAudioResolver {
 
         var videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
         if (videoId.isBlank() && (track.source == TrackSource.CATALOG_HD || track.streamUrl.startsWith("catalog://"))) {
-            videoId = withTimeoutOrNull(4_500L) { lookupBestYouTubeVideoId(track) }.orEmpty()
+            videoId = withTimeoutOrNull(4_000L) { lookupBestYouTubeVideoId(track) }.orEmpty()
             if (videoId.isNotBlank()) catalogVideoIdCache[track.id] = videoId
         }
 
         val isGeneralYouTubeVideo = track.genre.equals("YouTube", ignoreCase = true)
         val allowCrossCatalog = !isGeneralYouTubeVideo && !isSpecialYouTubeVariant(track.title)
 
-        // 3. Race YouTube InnerTube direct non-HLS stream + STRICT verified JioSaavn 320kbps AAC in parallel
+        // 3. Race YouTube InnerTube direct non-HLS stream + STRICT verified JioSaavn 320kbps AAC in parallel.
+        // As soon as one finishes, give the sibling at most 1.5s for a secondary backup instead of blocking full timeout.
         val downloadValidator: (ResolvedAudioStream) -> Boolean = { cand ->
             !isHlsStream(cand) && isStreamPlayableAndFullLength(cand, track.durationSeconds)
         }
         val (ytDirect, saavnDirect) = coroutineScope {
             val ytJob = async {
                 if (videoId.isNotBlank()) {
-                    withTimeoutOrNull(7_500L) {
+                    withTimeoutOrNull(6_500L) {
                         runCatching {
                             YouTubeMusicInnerTubeClient.resolveAudioStream(
                                 videoId = videoId,
@@ -1194,12 +1226,26 @@ object BotBypassAudioResolver {
             }
             val saavnJob = async {
                 if (allowCrossCatalog) {
-                    withTimeoutOrNull(6_000L) {
+                    withTimeoutOrNull(5_500L) {
                         resolveFullLengthCrossCatalogAudio(track, audiusApi, audioQuality)
                     }
                 } else null
             }
-            ytJob.await() to saavnJob.await()
+            val firstWinner = kotlinx.coroutines.selects.select<String?> {
+                ytJob.onAwait { if (it != null) "yt" else null }
+                saavnJob.onAwait { if (it != null) "saavn" else null }
+            }
+            val ytRes = if (firstWinner == "saavn") {
+                withTimeoutOrNull(1_500L) { ytJob.await() }
+            } else {
+                ytJob.await()
+            }
+            val saavnRes = if (firstWinner == "yt") {
+                withTimeoutOrNull(1_500L) { saavnJob.await() }
+            } else {
+                saavnJob.await()
+            }
+            ytRes to saavnRes
         }
 
         // Prefer reliable verified JioSaavn 320kbps AAC first for normal songs, then YouTube M4A/direct audio
@@ -1211,8 +1257,8 @@ object BotBypassAudioResolver {
             addIfDirect(saavnDirect)
         }
 
-        // 4. Add NewPipe local direct audio if we still have < 2 candidates
-        if (out.size < 2 && videoId.isNotBlank()) {
+        // 4. Only run NewPipe / Piped / Invidious if no direct stream succeeded yet (avoids multi-second delay on valid streams!)
+        if (out.isEmpty() && videoId.isNotBlank()) {
             val newPipe = withTimeoutOrNull(5_500L) {
                 runCatching {
                     LibreTubeLocalExtractor.resolveDetailedStream(
@@ -1232,9 +1278,11 @@ object BotBypassAudioResolver {
             withTimeoutOrNull(4_500L) {
                 tryPipedInstances(videoId, preferredPipedBaseUrl, pipedApi, audioQuality, audioFormat, proxyPipedStreams, track.durationSeconds)
             }?.let { addIfDirect(it) }
-            withTimeoutOrNull(4_500L) {
-                tryInvidiousInstances(videoId, audioQuality, audioFormat, track.durationSeconds)
-            }?.let { addIfDirect(it) }
+            if (out.isEmpty()) {
+                withTimeoutOrNull(4_500L) {
+                    tryInvidiousInstances(videoId, audioQuality, audioFormat, track.durationSeconds)
+                }?.let { addIfDirect(it) }
+            }
         }
 
         return out

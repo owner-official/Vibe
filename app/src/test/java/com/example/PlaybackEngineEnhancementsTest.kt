@@ -417,5 +417,166 @@ class PlaybackEngineEnhancementsTest {
         BotBypassAudioResolver.evictCachedTrackStream(trackId, videoId)
         assertNull(BotBypassAudioResolver.getCachedVerifiedVideoAudio(videoId))
     }
+
+    @Test
+    fun decideAutoAdvanceAction_handlesSingleTrackRadioContinuationAndBackgroundModes() {
+        val track1 = com.example.model.Track(
+            id = "yt_abc12345678",
+            title = "Midnight City",
+            artistId = "a1",
+            artistName = "M83",
+            streamUrl = "yt://abc12345678",
+            durationSeconds = 243,
+            source = com.example.model.TrackSource.YOUTUBE_MUSIC
+        )
+        val track2 = track1.copy(id = "yt_def12345678", title = "Outro")
+
+        // Single track finishes with radioAutoplay + autoplayNext enabled -> must fetch & play next radio track!
+        val singleEndState = com.example.model.PlaybackState(
+            currentTrack = track1,
+            queue = listOf(track1),
+            currentIndex = 0,
+            repeatMode = com.example.model.RepeatMode.OFF
+        )
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.FETCH_RADIO_AND_NEXT,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState,
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // Multi-track queue at index 0 -> advances directly to index 1
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.PLAY_NEXT_INDEX,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState.copy(queue = listOf(track1, track2), currentIndex = 0),
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // End of multi-track queue with radio enabled -> fetches radio continuation
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.FETCH_RADIO_AND_NEXT,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState.copy(currentTrack = track2, queue = listOf(track1, track2), currentIndex = 1),
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // RepeatMode.ONE -> restarts current track
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.RESTART_CURRENT,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState.copy(repeatMode = com.example.model.RepeatMode.ONE),
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // RepeatMode.ALL -> wraps/advances queue
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.PLAY_NEXT_INDEX,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState.copy(repeatMode = com.example.model.RepeatMode.ALL),
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // Sleep timer end of track -> pauses cleanly
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.SLEEP_PAUSE,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState.copy(sleepTimerEndOfTrack = true),
+                autoplayNext = true,
+                radioAutoplayEnabled = true
+            )
+        )
+
+        // Autoplay disabled -> stops at end
+        assertEquals(
+            com.example.player.SonoraPlaybackEngine.AutoAdvanceDecision.STOP_AT_END,
+            com.example.player.SonoraPlaybackEngine.decideAutoAdvanceAction(
+                state = singleEndState,
+                autoplayNext = false,
+                radioAutoplayEnabled = true
+            )
+        )
+    }
+
+    @Test
+    fun botBypassResolver_findFastCachedDownloadCandidate_excludesHlsAndUsesVerifiedCache() {
+        val videoId = "xyz98765432"
+        val track = com.example.model.Track(
+            id = "yt_$videoId",
+            title = "Cached Song",
+            artistId = "art1",
+            artistName = "Artist",
+            streamUrl = "yt://$videoId",
+            durationSeconds = 200,
+            source = com.example.model.TrackSource.YOUTUBE_MUSIC
+        )
+
+        val directM4a = ResolvedAudioStream(
+            url = "https://rr4---sn.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR",
+            resolvedVia = "YT Music VR",
+            audioCodecLabel = "M4A",
+            bitrateKbps = 128,
+            durationMs = 200_000L
+        )
+        BotBypassAudioResolver.cacheVerifiedVideoAudio(videoId, directM4a)
+
+        val fastCandidates = BotBypassAudioResolver.findFastCachedDownloadCandidate(
+            track = track,
+            audioFormat = com.example.model.AudioFormatPreference.AUTO
+        )
+        assertEquals(1, fastCandidates.size)
+        assertEquals(directM4a.url, fastCandidates.first().url)
+
+        BotBypassAudioResolver.evictCachedTrackStream(track.id, videoId)
+    }
+
+    @Test
+    fun offlineDownloadManager_downloadTrackResilient_emitsImmediateProgressAndCleansUp() = kotlinx.coroutines.runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.local.SonoraDatabase::class.java
+        ).allowMainThreadQueries().build()
+
+        try {
+            val manager = com.example.data.local.OfflineDownloadManager(context, db.sonoraDao())
+            val track = com.example.model.Track(
+                id = "dl_test_1",
+                title = "Instant Feedback Track",
+                artistId = "a1",
+                artistName = "Artist",
+                streamUrl = "yt://abc12345678",
+                durationSeconds = 180,
+                source = com.example.model.TrackSource.YOUTUBE_MUSIC
+            )
+
+            var observedProgressDuringResolve: Float? = null
+            val result = manager.downloadTrackResilient(
+                track = track,
+                resolveCandidates = {
+                    observedProgressDuringResolve = manager.downloadProgress.value[track.id]
+                    emptyList()
+                },
+                resolveFallbackCandidates = { emptyList() }
+            )
+
+            assertEquals(0.01f, observedProgressDuringResolve)
+            assertTrue(result.isFailure)
+            assertFalse(manager.downloadProgress.value.containsKey(track.id))
+        } finally {
+            db.close()
+        }
+    }
 }
+
 

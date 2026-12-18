@@ -295,42 +295,7 @@ fun FullPlayerOverlay(
             )
         }
 
-        // Layer 1B: Heavy-Blurred Living Chromatic Aurora synced to the Music's Cover Theme
-        if (perf.supportsCheapBlur) {
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .blur(54.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-            ) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            wavePalette.wavePrimary.copy(alpha = 0.34f * effectivePulse),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.20f, size.height * 0.26f),
-                        radius = size.width * 0.72f
-                    ),
-                    center = Offset(size.width * 0.20f, size.height * 0.26f),
-                    radius = size.width * 0.72f
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            wavePalette.waveSecondary.copy(alpha = 0.28f * effectivePulse),
-                            wavePalette.wavePrism.copy(alpha = 0.14f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.82f, size.height * 0.62f),
-                        radius = size.width * 0.68f
-                    ),
-                    center = Offset(size.width * 0.82f, size.height * 0.62f),
-                    radius = size.width * 0.68f
-                )
-            }
-        }
-
-        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth
+        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth (uses smooth GPU radial gradients instead of stacked full-screen blurs)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -711,21 +676,32 @@ fun FullPlayerOverlay(
                                 .testTag("player_download_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (downloadProgress != null) {
-                                    CircularProgressIndicator(
-                                        progress = { downloadProgress.coerceIn(0.05f, 1f) },
-                                        modifier = Modifier.size(22.dp),
-                                        color = Color.White,
-                                        trackColor = Color.White.copy(alpha = 0.22f),
-                                        strokeWidth = 2.4.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
-                                        contentDescription = if (isDownloaded) "Downloaded offline" else "Download for offline",
-                                        tint = if (isDownloaded) Color(0xFF2ED573) else onPlayerPrimary.copy(alpha = 0.90f),
-                                        modifier = Modifier.size(21.dp)
-                                    )
+                                when {
+                                    downloadProgress != null && downloadProgress <= 0.03f -> {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            color = Color.White,
+                                            trackColor = Color.White.copy(alpha = 0.22f),
+                                            strokeWidth = 2.4.dp
+                                        )
+                                    }
+                                    downloadProgress != null -> {
+                                        CircularProgressIndicator(
+                                            progress = { downloadProgress.coerceIn(0.05f, 1f) },
+                                            modifier = Modifier.size(22.dp),
+                                            color = Color.White,
+                                            trackColor = Color.White.copy(alpha = 0.22f),
+                                            strokeWidth = 2.4.dp
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = if (isDownloaded) Icons.Rounded.DownloadDone else Icons.Rounded.Download,
+                                            contentDescription = if (isDownloaded) "Downloaded offline" else "Download for offline",
+                                            tint = if (isDownloaded) Color(0xFF2ED573) else onPlayerPrimary.copy(alpha = 0.90f),
+                                            modifier = Modifier.size(21.dp)
+                                        )
+                                    }
                                 }
                             }
                         }

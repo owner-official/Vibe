@@ -1084,19 +1084,36 @@ class MusicRepository(
                 return@runCatching
             }
 
-            val candidates = BotBypassAudioResolver.resolveDownloadCandidates(
+            downloadManager.downloadTrackResilient(
                 track = track,
-                preferredPipedBaseUrl = pipedBaseUrl,
-                audiusApi = audiusApi,
-                pipedApi = pipedApi,
-                audioQuality = audioQuality,
-                audioFormat = audioFormat,
-                proxyPipedStreams = proxyPipedStreams
-            )
-            if (candidates.isEmpty()) {
-                throw IllegalStateException("Could not find a downloadable audio stream for this track")
-            }
-            downloadManager.downloadTrackWithFallback(track, candidates).getOrThrow()
+                resolveCandidates = {
+                    val fastCached = BotBypassAudioResolver.findFastCachedDownloadCandidate(track, audioFormat)
+                    if (fastCached.isNotEmpty()) {
+                        fastCached
+                    } else {
+                        BotBypassAudioResolver.resolveDownloadCandidates(
+                            track = track,
+                            preferredPipedBaseUrl = pipedBaseUrl,
+                            audiusApi = audiusApi,
+                            pipedApi = pipedApi,
+                            audioQuality = audioQuality,
+                            audioFormat = audioFormat,
+                            proxyPipedStreams = proxyPipedStreams
+                        )
+                    }
+                },
+                resolveFallbackCandidates = {
+                    BotBypassAudioResolver.resolveDownloadCandidates(
+                        track = track,
+                        preferredPipedBaseUrl = pipedBaseUrl,
+                        audiusApi = audiusApi,
+                        pipedApi = pipedApi,
+                        audioQuality = audioQuality,
+                        audioFormat = audioFormat,
+                        proxyPipedStreams = proxyPipedStreams
+                    )
+                }
+            ).getOrThrow()
             Unit
         }
     }
