@@ -10,6 +10,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -81,94 +84,96 @@ fun OwnerRgbLogoOrb(
     isPlaying: Boolean = false,
     accentColor: Color = Color(0xFF00F5FF),
     showWaves: Boolean = true,
+    auraModeEnabled: Boolean = com.example.ui.theme.LocalAuraModeEnabled.current,
     ringWidth: Dp = 2.0.dp
 ) {
     val perf = com.example.util.LocalPerformanceProfile.current
-    val spinDeg: Float
-    val wavePhase: Float
-    val breathPulse: Float
-    if (perf.enableAmbientAnimations) {
-        val transition = rememberInfiniteTransition(label = "owner_rgb_orb")
-        val s by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (isPlaying) 3200 else 5000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "rgb_ring_spin"
-        )
-        val w by transition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (isPlaying) 2200 else 3400, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "rgb_wave_phase"
-        )
-        val b by transition.animateFloat(
-            initialValue = 0.80f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = if (isPlaying) 1100 else 2100, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "rgb_breath_pulse"
-        )
-        spinDeg = s
-        wavePhase = w
-        breathPulse = b
-    } else {
-        spinDeg = 0f
-        wavePhase = 0.35f
-        breathPulse = 0.90f
-    }
+    val animateOrb = auraModeEnabled && perf.enableAmbientAnimations
+    val orbTransition = if (animateOrb) rememberInfiniteTransition(label = "owner_rgb_orb") else null
+    val spinState = orbTransition?.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isPlaying) 3200 else 5000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rgb_ring_spin"
+    )
+    val waveState = orbTransition?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isPlaying) 2200 else 3400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "rgb_wave_phase"
+    )
+    val breathState = orbTransition?.animateFloat(
+        initialValue = 0.80f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isPlaying) 1100 else 2100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rgb_breath_pulse"
+    )
 
-    val spectrum = remember(accentColor) {
-        listOf(
-            RgbPrismColors[0],
-            RgbPrismColors[1],
-            RgbPrismColors[2],
-            accentColor,
-            RgbPrismColors[3],
-            RgbPrismColors[4],
-            RgbPrismColors[5],
-            RgbPrismColors[0]
-        )
+    val spectrum = remember(accentColor, auraModeEnabled) {
+        if (auraModeEnabled) {
+            listOf(
+                RgbPrismColors[0],
+                RgbPrismColors[1],
+                RgbPrismColors[2],
+                accentColor,
+                RgbPrismColors[3],
+                RgbPrismColors[4],
+                RgbPrismColors[5],
+                RgbPrismColors[0]
+            )
+        } else {
+            listOf(
+                accentColor.copy(alpha = 0.78f),
+                Color.White.copy(alpha = 0.48f),
+                accentColor.copy(alpha = 0.78f)
+            )
+        }
     }
 
     Box(
         modifier = modifier
             .size(size)
             .drawBehind {
+                val spinDeg = spinState?.value ?: 0f
+                val wavePhase = waveState?.value ?: 0.35f
+                val breathPulse = breathState?.value ?: 0.90f
                 val baseRadius = this.size.minDimension / 2f
                 val boost = if (isPlaying) 1.0f else 0.82f
 
-                // 1. Soft GPU-feathered RGB ambient corona glow radiating from BENEATH the circle
+                // 1. Soft GPU-feathered RGB ambient corona glow radiating from BENEATH the circle (Aura Mode only)
                 val coronaRadius = baseRadius * (1.38f + 0.08f * breathPulse)
-                rotate(degrees = spinDeg, pivot = center) {
-                    // Fewer glow layers on low-RAM phones for zero overdraw
-                    val glowLayers = if (perf.enableAmbientAnimations) 5 else 2
-                    for (layer in 0 until glowLayers) {
-                        val frac = layer.toFloat() / (glowLayers - 1).coerceAtLeast(1).toFloat()
-                        val r = baseRadius * (1.02f + frac * 0.24f)
-                        val strokePx = baseRadius * (0.14f + frac * 0.14f)
-                        val alpha = ((1f - frac).pow(1.65f) * 0.34f * breathPulse * boost).coerceIn(0f, 0.42f)
-                        drawCircle(
-                            brush = Brush.sweepGradient(
-                                colors = spectrum.map { it.copy(alpha = alpha) },
-                                center = center
-                            ),
-                            radius = r,
-                            center = center,
-                            style = Stroke(width = strokePx)
-                        )
+                if (auraModeEnabled) {
+                    rotate(degrees = spinDeg, pivot = center) {
+                        val glowLayers = if (perf.enableAmbientAnimations) 4 else 2
+                        for (layer in 0 until glowLayers) {
+                            val frac = layer.toFloat() / (glowLayers - 1).coerceAtLeast(1).toFloat()
+                            val r = baseRadius * (1.02f + frac * 0.24f)
+                            val strokePx = baseRadius * (0.14f + frac * 0.14f)
+                            val alpha = ((1f - frac).pow(1.65f) * 0.34f * breathPulse * boost).coerceIn(0f, 0.42f)
+                            drawCircle(
+                                brush = Brush.sweepGradient(
+                                    colors = spectrum.map { it.copy(alpha = alpha) },
+                                    center = center
+                                ),
+                                radius = r,
+                                center = center,
+                                style = Stroke(width = strokePx)
+                            )
+                        }
                     }
                 }
 
-                // 2. Three staggered soft-blurred RGB waves expanding smoothly out from underneath the boundary
-                if (showWaves && perf.enableAmbientAnimations) {
+                // 2. Three staggered soft-blurred RGB waves expanding smoothly out from underneath the boundary (Aura Mode only)
+                if (auraModeEnabled && showWaves && perf.enableAmbientAnimations) {
                     val waveCount = 3
                     val maxSpread = baseRadius * if (isPlaying) 0.64f else 0.48f
 
@@ -232,6 +237,7 @@ fun OwnerRgbLogoOrb(
             }
             .drawWithContent {
                 drawContent()
+                val spinDeg = spinState?.value ?: 0f
                 // 3. Razor-crisp rotating RGB neon circular frame right ON the outer boundary
                 val strokePx = ringWidth.toPx()
                 val ringRadius = (this.size.minDimension - strokePx) / 2f
@@ -381,13 +387,15 @@ fun ShimmeringBrandText(
 fun OwnerBrandTitle(
     accentColor: Color,
     isPlaying: Boolean = false,
+    auraModeEnabled: Boolean = com.example.ui.theme.LocalAuraModeEnabled.current,
+    onToggleAuraMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val perf = com.example.util.LocalPerformanceProfile.current
-    val livePulse = if (isPlaying && perf.enableAmbientAnimations) {
+    val livePulseState = if ((isPlaying || auraModeEnabled) && perf.enableAmbientAnimations) {
         val transition = rememberInfiniteTransition(label = "brand_sub_pulse")
-        val p by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0.45f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -396,30 +404,49 @@ fun OwnerBrandTitle(
             ),
             label = "live_dot_pulse"
         )
-        p
     } else {
-        0.92f
+        null
     }
 
     Row(
-        modifier = modifier.padding(start = 4.dp),
+        modifier = modifier.padding(start = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OwnerRgbLogoOrb(
-            size = 44.dp,
-            isPlaying = isPlaying,
-            accentColor = accentColor,
-            showWaves = true,
-            ringWidth = 2.0.dp,
-            modifier = Modifier.testTag("top_left_crown_logo")
-        )
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .then(
+                    if (onToggleAuraMode != null) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = false, radius = 26.dp),
+                            onClickLabel = if (auraModeEnabled) "Deactivate Aura Mode" else "Activate Aura Mode",
+                            onClick = onToggleAuraMode
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .testTag("top_left_crown_logo"),
+            contentAlignment = Alignment.Center
+        ) {
+            OwnerRgbLogoOrb(
+                size = 42.dp,
+                isPlaying = isPlaying,
+                accentColor = accentColor,
+                showWaves = auraModeEnabled,
+                auraModeEnabled = auraModeEnabled,
+                ringWidth = if (auraModeEnabled) 2.2.dp else 1.5.dp
+            )
+        }
 
-        Spacer(Modifier.width(13.dp))
+        Spacer(Modifier.width(10.dp))
 
         Column(verticalArrangement = Arrangement.Center) {
             ShimmeringBrandText(
                 text = stringResource(R.string.app_name),
-                accentColor = accentColor,
+                accentColor = if (auraModeEnabled) Color(0xFF38E8FF) else accentColor,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontSize = 22.5.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -430,30 +457,40 @@ fun OwnerBrandTitle(
             Spacer(Modifier.height(1.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val dotBaseColor = when {
+                    auraModeEnabled -> Color(0xFF38E8FF)
+                    isPlaying -> Color(0xFF00F5FF)
+                    else -> accentColor.copy(alpha = 0.72f)
+                }
                 Box(
                     modifier = Modifier
-                        .size(5.5.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isPlaying) {
-                                Color(0xFF00F5FF).copy(alpha = livePulse)
-                            } else {
-                                accentColor.copy(alpha = 0.72f)
-                            }
-                        )
+                        .size(6.dp)
+                        .drawBehind {
+                            val pulse = livePulseState?.value ?: 0.92f
+                            drawCircle(
+                                color = dotBaseColor.copy(alpha = if (auraModeEnabled || isPlaying) pulse else 0.72f),
+                                radius = size.minDimension / 2f
+                            )
+                        }
                 )
                 Spacer(Modifier.width(5.dp))
                 Text(
-                    text = if (isPlaying) "NOW VIBING · HI-RES" else "HI-RES AUDIO",
+                    text = when {
+                        auraModeEnabled && isPlaying -> "AURA MODE · LIVE"
+                        auraModeEnabled -> "AURA MODE"
+                        isPlaying -> "NOW VIBING · HI-RES"
+                        else -> "HI-RES AUDIO"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 9.5.sp,
                         letterSpacing = 1.45.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = if (auraModeEnabled) FontWeight.Bold else FontWeight.SemiBold
                     ),
-                    color = if (isDark) {
-                        Color.White.copy(alpha = 0.70f)
-                    } else {
-                        MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f)
+                    color = when {
+                        auraModeEnabled && isDark -> Color(0xFF8BEFFF)
+                        isDark -> Color.White.copy(alpha = 0.70f)
+                        auraModeEnabled -> Color(0xFF0284C7)
+                        else -> MaterialTheme.colorScheme.onBackground.copy(alpha = 0.65f)
                     },
                     maxLines = 1
                 )

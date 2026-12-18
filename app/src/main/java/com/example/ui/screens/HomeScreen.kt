@@ -125,6 +125,8 @@ fun HomeScreen(
     ) {
         // 1. Sleek Quick Search Capsule Trigger with tactile spring press
         item(key = "home_quick_search") {
+            val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+            val perf = com.example.util.LocalPerformanceProfile.current
             val pillShape = RoundedCornerShape(50)
             val searchInteraction = remember { MutableInteractionSource() }
             val searchPressed by searchInteraction.collectIsPressedAsState()
@@ -137,17 +139,27 @@ fun HomeScreen(
                 onClick = onOpenSearch,
                 interactionSource = searchInteraction,
                 shape = pillShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
+                color = if (auraMode) Color(0xFF090F1D).copy(alpha = 0.92f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 border = BorderStroke(
-                    width = 0.95.dp,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color(0xFF38E2FF).copy(alpha = 0.42f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
-                            Color.White.copy(alpha = 0.22f)
+                    width = 1.0.dp,
+                    brush = if (auraMode) {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF38E8FF).copy(alpha = 0.56f),
+                                Color(0xFF2979FF).copy(alpha = 0.44f),
+                                Color(0xFF8B5CF6).copy(alpha = 0.48f)
+                            )
                         )
-                    )
+                    } else {
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF38E2FF).copy(alpha = 0.42f),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                Color.White.copy(alpha = 0.22f)
+                            )
+                        )
+                    }
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -219,6 +231,8 @@ fun HomeScreen(
 
         // 3. Flagship Editorial Hero Banner (Top Charts + Dynamic Spotlight Cover)
         item(key = "hero_banner", contentType = "hero") {
+            val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+            val perf = com.example.util.LocalPerformanceProfile.current
             val heroShape = RoundedCornerShape(26.dp)
             val spotlightTrack = state.trendingTracks.firstOrNull()
             val primaryColor = MaterialTheme.colorScheme.primary
@@ -228,27 +242,41 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(216.dp)
-                    .shadow(
-                        elevation = 16.dp,
-                        shape = heroShape,
-                        ambientColor = Color.Black.copy(alpha = 0.48f),
-                        spotColor = Color.Black.copy(alpha = 0.58f)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(
+                                elevation = 16.dp,
+                                shape = heroShape,
+                                ambientColor = if (auraMode) Color(0xFF2979FF).copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.48f),
+                                spotColor = Color.Black.copy(alpha = 0.58f)
+                            )
+                        } else Modifier
                     )
                     .clip(heroShape)
                     .border(
-                        width = 1.0.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.34f),
-                                Color(0xFF38E2FF).copy(alpha = 0.24f),
-                                primaryColor.copy(alpha = 0.18f),
-                                Color.White.copy(alpha = 0.06f)
+                        width = 1.05.dp,
+                        brush = if (auraMode) {
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFF38E8FF).copy(alpha = 0.62f),
+                                    Color(0xFF2979FF).copy(alpha = 0.46f),
+                                    Color(0xFF8B5CF6).copy(alpha = 0.50f),
+                                    Color(0xFFFF4D6D).copy(alpha = 0.34f)
+                                )
                             )
-                        ),
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.34f),
+                                    Color(0xFF38E2FF).copy(alpha = 0.24f),
+                                    primaryColor.copy(alpha = 0.18f),
+                                    Color.White.copy(alpha = 0.06f)
+                                )
+                            )
+                        },
                         shape = heroShape
                     )
             ) {
-                val perf = com.example.util.LocalPerformanceProfile.current
                 val heroArtModel = remember(spotlightTrack?.artworkUrl) {
                     ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl)
                 }
@@ -281,9 +309,9 @@ fun HomeScreen(
                 }
 
                 val secondaryColor = MaterialTheme.colorScheme.secondary
-                val heroGlowPulse = if (perf.enableAmbientAnimations) {
+                val heroGlowPulseState = if (perf.enableAmbientAnimations) {
                     val heroPulseAnim = rememberInfiniteTransition(label = "hero_glow_pulse")
-                    val p by heroPulseAnim.animateFloat(
+                    heroPulseAnim.animateFloat(
                         initialValue = 0.82f,
                         targetValue = 1.15f,
                         animationSpec = infiniteRepeatable(
@@ -292,38 +320,64 @@ fun HomeScreen(
                         ),
                         label = "hero_glow_alpha"
                     )
-                    p
                 } else {
-                    0.96f
+                    null
                 }
-                // Cinematic multi-stop readability scrim + subtle breathing dual-tone cosmic glow
+                // Cinematic multi-stop readability scrim + subtle breathing dual-tone cosmic glow (read in drawBehind)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color(0xF2060810),
-                                    0.58f to Color(0xC6080B14),
-                                    1.0f to Color(0x6E070912)
-                                )
+                                colorStops = if (auraMode) {
+                                    arrayOf(
+                                        0.0f to Color(0xF5060911),
+                                        0.58f to Color(0xCC060911),
+                                        1.0f to Color(0x78060911)
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.0f to Color(0xF2060810),
+                                        0.58f to Color(0xC6080B14),
+                                        1.0f to Color(0x6E070912)
+                                    )
+                                }
                             )
                         )
                         .drawBehind {
+                            val heroGlowPulse = heroGlowPulseState?.value ?: 0.96f
                             drawRect(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(primaryColor.copy(alpha = (0.34f * heroGlowPulse).coerceIn(0f, 0.45f)), Color.Transparent),
+                                    colors = listOf(
+                                        (if (auraMode) Color(0xFF38E8FF) else primaryColor).copy(alpha = (0.32f * heroGlowPulse).coerceIn(0f, 0.45f)),
+                                        Color.Transparent
+                                    ),
                                     center = Offset(size.width * 0.12f, size.height * 0.15f),
                                     radius = size.width * 0.74f
                                 )
                             )
                             drawRect(
                                 brush = Brush.radialGradient(
-                                    colors = listOf(secondaryColor.copy(alpha = (0.20f * heroGlowPulse).coerceIn(0f, 0.30f)), Color.Transparent),
+                                    colors = listOf(
+                                        (if (auraMode) Color(0xFF8B5CF6) else secondaryColor).copy(alpha = (0.22f * heroGlowPulse).coerceIn(0f, 0.32f)),
+                                        Color.Transparent
+                                    ),
                                     center = Offset(size.width * 0.88f, size.height * 0.86f),
                                     radius = size.width * 0.60f
                                 )
                             )
+                            if (auraMode) {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            Color(0xFF2979FF).copy(alpha = (0.22f * heroGlowPulse).coerceIn(0f, 0.30f)),
+                                            Color.Transparent
+                                        ),
+                                        center = Offset(size.width * 0.50f, size.height * 0.98f),
+                                        radius = size.width * 0.68f
+                                    )
+                                )
+                            }
                         }
                 )
 
@@ -416,11 +470,15 @@ fun HomeScreen(
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
                                     modifier = Modifier
-                                        .shadow(
-                                            elevation = 10.dp,
-                                            shape = CircleShape,
-                                            ambientColor = primaryColor.copy(alpha = 0.45f),
-                                            spotColor = primaryColor.copy(alpha = 0.55f)
+                                        .then(
+                                            if (!perf.isLowRamDevice) {
+                                                Modifier.shadow(
+                                                    elevation = 10.dp,
+                                                    shape = CircleShape,
+                                                    ambientColor = primaryColor.copy(alpha = 0.45f),
+                                                    spotColor = primaryColor.copy(alpha = 0.55f)
+                                                )
+                                            } else Modifier
                                         )
                                         .testTag("hero_play_all_button")
                                 ) {
@@ -460,8 +518,14 @@ fun HomeScreen(
                                 contentDescription = spotlightTrack.title,
                                 modifier = Modifier
                                     .size(82.dp)
-                                    .shadow(12.dp, thumbShape)
-                                    .border(1.dp, Color.White.copy(alpha = 0.25f), thumbShape),
+                                    .then(
+                                        if (!perf.isLowRamDevice) Modifier.shadow(12.dp, thumbShape) else Modifier
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (auraMode) Color(0xFF38E8FF).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.25f),
+                                        shape = thumbShape
+                                    ),
                                 shape = thumbShape
                             )
                         }

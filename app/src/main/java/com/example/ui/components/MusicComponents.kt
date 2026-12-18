@@ -11,6 +11,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -80,6 +81,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -175,6 +179,12 @@ fun SonoraPillChip(
     unselectedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
     unselectedContentColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
+    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val effectiveSelectedBg = if (auraMode) Color(0xFF102446) else selectedContainerColor
+    val effectiveSelectedContent = if (auraMode) Color(0xFF8EF1FF) else selectedContentColor
+    val effectiveUnselectedBg = if (auraMode) Color(0xFF0A101E).copy(alpha = 0.88f) else unselectedContainerColor
+
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -186,20 +196,21 @@ fun SonoraPillChip(
         label = "pill_press_scale"
     )
     val bgColor by animateColorAsState(
-        targetValue = if (selected) selectedContainerColor else unselectedContainerColor,
+        targetValue = if (selected) effectiveSelectedBg else effectiveUnselectedBg,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_bg_color"
     )
     val textColor by animateColorAsState(
-        targetValue = if (selected) selectedContentColor else unselectedContentColor,
+        targetValue = if (selected) effectiveSelectedContent else unselectedContentColor,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_text_color"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) {
-            selectedContainerColor
-        } else {
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+        targetValue = when {
+            selected && auraMode -> Color(0xFF38E8FF).copy(alpha = 0.72f)
+            selected -> effectiveSelectedBg
+            auraMode -> Color(0xFF38E8FF).copy(alpha = 0.22f)
+            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
         },
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
         label = "pill_border_color"
@@ -213,8 +224,8 @@ fun SonoraPillChip(
         color = bgColor,
         contentColor = textColor,
         border = BorderStroke(
-            width = if (selected) 0.dp else 0.85.dp,
-            color = if (selected) Color.Transparent else borderColor
+            width = if (selected) (if (auraMode) 1.15.dp else 0.dp) else 0.85.dp,
+            color = if (selected && !auraMode) Color.Transparent else borderColor
         ),
         modifier = modifier
             .graphicsLayer {
@@ -222,12 +233,12 @@ fun SonoraPillChip(
                 scaleY = scale
             }
             .then(
-                if (selected) {
+                if (selected && !perf.isLowRamDevice) {
                     Modifier.shadow(
                         elevation = 8.dp,
                         shape = pillShape,
-                        ambientColor = selectedContainerColor.copy(alpha = 0.45f),
-                        spotColor = selectedContainerColor.copy(alpha = 0.55f)
+                        ambientColor = (if (auraMode) Color(0xFF38E8FF) else effectiveSelectedBg).copy(alpha = 0.45f),
+                        spotColor = (if (auraMode) Color(0xFF2979FF) else effectiveSelectedBg).copy(alpha = 0.55f)
                     )
                 } else Modifier
             )
@@ -266,8 +277,9 @@ fun AnimatedSoundBars(
     barWidth: Dp = 3.dp,
     maxBarHeight: Dp = 18.dp
 ) {
-    val transition = rememberInfiniteTransition(label = "sound_bars")
-    val bar1 by transition.animateFloat(
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val transition = if (perf.enableAmbientAnimations) rememberInfiniteTransition(label = "sound_bars") else null
+    val bar1State = transition?.animateFloat(
         initialValue = 0.25f,
         targetValue = 1.0f,
         animationSpec = infiniteRepeatable(
@@ -276,7 +288,7 @@ fun AnimatedSoundBars(
         ),
         label = "bar1"
     )
-    val bar2 by transition.animateFloat(
+    val bar2State = transition?.animateFloat(
         initialValue = 0.85f,
         targetValue = 0.22f,
         animationSpec = infiniteRepeatable(
@@ -285,7 +297,7 @@ fun AnimatedSoundBars(
         ),
         label = "bar2"
     )
-    val bar3 by transition.animateFloat(
+    val bar3State = transition?.animateFloat(
         initialValue = 0.35f,
         targetValue = 0.95f,
         animationSpec = infiniteRepeatable(
@@ -295,20 +307,38 @@ fun AnimatedSoundBars(
         label = "bar3"
     )
 
-    Row(
-        modifier = modifier.height(maxBarHeight),
-        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        listOf(bar1, bar2, bar3).forEach { fraction ->
-            Box(
-                modifier = Modifier
-                    .width(barWidth)
-                    .height(maxBarHeight * fraction)
-                    .clip(RoundedCornerShape(50))
-                    .background(barColor)
-            )
-        }
+    val gap = 2.5.dp
+    val totalWidth = barWidth * 3 + gap * 2
+    Canvas(modifier = modifier.width(totalWidth).height(maxBarHeight)) {
+        val bw = barWidth.toPx()
+        val gapPx = gap.toPx()
+        val radius = CornerRadius(bw / 2f, bw / 2f)
+        val f1 = bar1State?.value ?: 0.56f
+        val f2 = bar2State?.value ?: 0.92f
+        val f3 = bar3State?.value ?: 0.44f
+
+        val h1 = size.height * f1
+        val h2 = size.height * f2
+        val h3 = size.height * f3
+
+        drawRoundRect(
+            color = barColor,
+            topLeft = Offset(0f, size.height - h1),
+            size = Size(bw, h1),
+            cornerRadius = radius
+        )
+        drawRoundRect(
+            color = barColor,
+            topLeft = Offset(bw + gapPx, size.height - h2),
+            size = Size(bw, h2),
+            cornerRadius = radius
+        )
+        drawRoundRect(
+            color = barColor,
+            topLeft = Offset((bw + gapPx) * 2f, size.height - h3),
+            size = Size(bw, h3),
+            cornerRadius = radius
+        )
     }
 }
 
@@ -340,26 +370,45 @@ fun TrackListRow(
         label = "track_row_title_color"
     )
 
+    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val rowShape = RoundedCornerShape(18.dp)
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
             .background(
                 Brush.horizontalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f),
-                        Color.Transparent
-                    )
+                    colors = if (auraMode) {
+                        listOf(
+                            Color(0xFF38E8FF).copy(alpha = 0.20f),
+                            Color(0xFF2979FF).copy(alpha = 0.14f),
+                            Color(0xFF8B5CF6).copy(alpha = 0.08f),
+                            Color.Transparent
+                        )
+                    } else {
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f),
+                            Color.Transparent
+                        )
+                    }
                 )
             )
             .border(
-                width = 0.9.dp,
+                width = 0.95.dp,
                 brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.56f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
-                        Color.Transparent
-                    )
+                    colors = if (auraMode) {
+                        listOf(
+                            Color(0xFF38E8FF).copy(alpha = 0.64f),
+                            Color(0xFF8B5CF6).copy(alpha = 0.24f),
+                            Color.Transparent
+                        )
+                    } else {
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.56f),
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                            Color.Transparent
+                        )
+                    }
                 ),
                 shape = rowShape
             )
@@ -394,10 +443,14 @@ fun TrackListRow(
                     .clip(CircleShape)
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary,
-                                MaterialTheme.colorScheme.secondary
-                            )
+                            colors = if (auraMode) {
+                                listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
+                            } else {
+                                listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         )
                     )
             )
@@ -441,11 +494,15 @@ fun TrackListRow(
         Box(
             modifier = Modifier
                 .size(54.dp)
-                .shadow(
-                    elevation = if (isCurrentTrack) 10.dp else 5.dp,
-                    shape = artShape,
-                    ambientColor = Color.Black.copy(alpha = 0.40f),
-                    spotColor = Color.Black.copy(alpha = 0.50f)
+                .then(
+                    if (!perf.isLowRamDevice) {
+                        Modifier.shadow(
+                            elevation = if (isCurrentTrack) 10.dp else 5.dp,
+                            shape = artShape,
+                            ambientColor = Color.Black.copy(alpha = 0.40f),
+                            spotColor = Color.Black.copy(alpha = 0.50f)
+                        )
+                    } else Modifier
                 )
         ) {
             ArtworkImage(
@@ -596,27 +653,39 @@ fun CompactTrackCard(
         ),
         label = "compact_card_scale"
     )
+    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = cardShape,
-        color = if (isCurrentTrack) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
+        color = when {
+            isCurrentTrack && auraMode -> Color(0xFF0E1D3B).copy(alpha = 0.94f)
+            isCurrentTrack -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+            auraMode -> Color(0xFF090F1D).copy(alpha = 0.94f)
+            else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
         },
         border = BorderStroke(
-            width = if (isCurrentTrack) 1.3.dp else 0.75.dp,
-            brush = if (isCurrentTrack) {
-                Brush.verticalGradient(
+            width = if (isCurrentTrack) 1.3.dp else 0.85.dp,
+            brush = when {
+                isCurrentTrack && auraMode -> Brush.linearGradient(
+                    colors = listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
+                )
+                isCurrentTrack -> Brush.verticalGradient(
                     colors = listOf(
                         MaterialTheme.colorScheme.primary,
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
                     )
                 )
-            } else {
-                Brush.verticalGradient(
+                auraMode -> Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF38E8FF).copy(alpha = 0.28f),
+                        Color(0xFF2979FF).copy(alpha = 0.16f),
+                        Color(0xFF8B5CF6).copy(alpha = 0.24f)
+                    )
+                )
+                else -> Brush.verticalGradient(
                     colors = listOf(
                         Color.White.copy(alpha = 0.14f),
                         MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -630,11 +699,15 @@ fun CompactTrackCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .shadow(
-                elevation = if (isCurrentTrack) 10.dp else 6.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = 0.32f),
-                spotColor = Color.Black.copy(alpha = 0.42f)
+            .then(
+                if (!perf.isLowRamDevice) {
+                    Modifier.shadow(
+                        elevation = if (isCurrentTrack) 10.dp else 6.dp,
+                        shape = cardShape,
+                        ambientColor = Color.Black.copy(alpha = 0.32f),
+                        spotColor = Color.Black.copy(alpha = 0.42f)
+                    )
+                } else Modifier
             )
             .testTag("compact_track_${track.id}")
     ) {
@@ -644,11 +717,15 @@ fun CompactTrackCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = artShape,
-                        ambientColor = Color.Black.copy(alpha = 0.40f),
-                        spotColor = Color.Black.copy(alpha = 0.50f)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(
+                                elevation = 8.dp,
+                                shape = artShape,
+                                ambientColor = Color.Black.copy(alpha = 0.40f),
+                                spotColor = Color.Black.copy(alpha = 0.50f)
+                            )
+                        } else Modifier
                     )
             ) {
                 ArtworkImage(
@@ -690,11 +767,15 @@ fun CompactTrackCard(
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                             .size(32.dp)
-                            .shadow(
-                                elevation = 8.dp,
-                                shape = CircleShape,
-                                ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            .then(
+                                if (!perf.isLowRamDevice) {
+                                    Modifier.shadow(
+                                        elevation = 8.dp,
+                                        shape = CircleShape,
+                                        ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                    )
+                                } else Modifier
                             )
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -775,20 +856,32 @@ fun RemotePlaylistCard(
         ),
         label = "playlist_card_scale"
     )
+    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = cardShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
+        color = if (auraMode) Color(0xFF090F1D).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
         border = BorderStroke(
-            width = 0.75.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.14f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+            width = if (auraMode) 0.9.dp else 0.75.dp,
+            brush = if (auraMode) {
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF38E8FF).copy(alpha = 0.30f),
+                        Color(0xFF2979FF).copy(alpha = 0.18f),
+                        Color(0xFF8B5CF6).copy(alpha = 0.26f)
+                    )
                 )
-            )
+            } else {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.14f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                    )
+                )
+            }
         ),
         modifier = modifier
             .width(168.dp)
@@ -796,11 +889,15 @@ fun RemotePlaylistCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .shadow(
-                elevation = 7.dp,
-                shape = cardShape,
-                ambientColor = Color.Black.copy(alpha = 0.34f),
-                spotColor = Color.Black.copy(alpha = 0.44f)
+            .then(
+                if (!perf.isLowRamDevice) {
+                    Modifier.shadow(
+                        elevation = 7.dp,
+                        shape = cardShape,
+                        ambientColor = Color.Black.copy(alpha = 0.34f),
+                        spotColor = Color.Black.copy(alpha = 0.44f)
+                    )
+                } else Modifier
             )
             .testTag("playlist_card_${playlist.id}")
     ) {
@@ -810,11 +907,15 @@ fun RemotePlaylistCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .shadow(
-                        elevation = 8.dp,
-                        shape = artShape,
-                        ambientColor = Color.Black.copy(alpha = 0.42f),
-                        spotColor = Color.Black.copy(alpha = 0.50f)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(
+                                elevation = 8.dp,
+                                shape = artShape,
+                                ambientColor = Color.Black.copy(alpha = 0.42f),
+                                spotColor = Color.Black.copy(alpha = 0.50f)
+                            )
+                        } else Modifier
                     )
             ) {
                 ArtworkImage(
@@ -913,16 +1014,33 @@ fun ArtistAvatarItem(
             .testTag("artist_avatar_${artist.id}"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
         Box {
             ArtworkImage(
                 url = artist.avatarUrl,
                 contentDescription = artist.name,
                 modifier = Modifier
                     .size(68.dp)
-                    .border(
-                        width = 1.4.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        shape = CircleShape
+                    .then(
+                        if (auraMode) {
+                            Modifier.border(
+                                width = 1.6.dp,
+                                brush = Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFF38E8FF).copy(alpha = 0.85f),
+                                        Color(0xFF2979FF).copy(alpha = 0.75f),
+                                        Color(0xFF8B5CF6).copy(alpha = 0.85f)
+                                    )
+                                ),
+                                shape = CircleShape
+                            )
+                        } else {
+                            Modifier.border(
+                                width = 1.4.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                shape = CircleShape
+                            )
+                        }
                     ),
                 shape = CircleShape
             )
@@ -958,6 +1076,7 @@ fun SectionHeader(
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null
 ) {
+    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -976,10 +1095,14 @@ fun SectionHeader(
                     .clip(RoundedCornerShape(50))
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary,
-                                MaterialTheme.colorScheme.secondary
-                            )
+                            colors = if (auraMode) {
+                                listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
+                            } else {
+                                listOf(
+                                    MaterialTheme.colorScheme.primary,
+                                    MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         )
                     )
             )
@@ -1007,9 +1130,12 @@ fun SectionHeader(
             Surface(
                 onClick = onActionClick,
                 shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                color = if (auraMode) Color(0xFF0C1830).copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                 contentColor = MaterialTheme.colorScheme.primary,
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f))
+                border = BorderStroke(
+                    width = 0.8.dp,
+                    color = if (auraMode) Color(0xFF38E8FF).copy(alpha = 0.42f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                )
             ) {
                 Text(
                     text = actionLabel,

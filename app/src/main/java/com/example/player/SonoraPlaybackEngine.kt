@@ -23,8 +23,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -276,7 +280,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             backBufferMs = perf.exoBackBufferMs
         )
 
-        ExoPlayer.Builder(appContext)
+        val renderersFactory = object : DefaultRenderersFactory(appContext) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(TeeAudioProcessor(SonoraAudioMeter)))
+                    .build()
+            }
+        }
+
+        ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
@@ -293,6 +311,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             _state.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
                 ensureEqualizerAttached()
+            } else {
+                SonoraAudioMeter.reset()
             }
         }
 
@@ -2202,6 +2222,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private fun attachEqualizer(audioSessionId: Int) {
         if (audioSessionId == C.AUDIO_SESSION_ID_UNSET || audioSessionId == 0) return
+        if (_state.value.audioSessionId != audioSessionId) {
+            _state.update { it.copy(audioSessionId = audioSessionId) }
+        }
         runCatching {
             equalizer?.release()
             equalizer = Equalizer(0, audioSessionId).apply {

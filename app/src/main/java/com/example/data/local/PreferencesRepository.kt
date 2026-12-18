@@ -43,6 +43,7 @@ class PreferencesRepository(private val context: Context) {
         val AUTOPLAY_NEXT = booleanPreferencesKey("autoplay_next")
         val OWNER_NAME = stringPreferencesKey("owner_name")
         val OWNER_TAGLINE = stringPreferencesKey("owner_tagline")
+        val AURA_MODE_ENABLED = booleanPreferencesKey("aura_mode_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -78,7 +79,8 @@ class PreferencesRepository(private val context: Context) {
             pauseSearchHistory = prefs[Keys.PAUSE_SEARCH_HISTORY] ?: false,
             autoplayNext = prefs[Keys.AUTOPLAY_NEXT] ?: true,
             ownerName = prefs[Keys.OWNER_NAME]?.takeIf { it.isNotBlank() } ?: "Owner",
-            ownerTagline = prefs[Keys.OWNER_TAGLINE]?.takeIf { it.isNotBlank() } ?: "Pure vibes · Studio sound"
+            ownerTagline = prefs[Keys.OWNER_TAGLINE]?.takeIf { it.isNotBlank() } ?: "Pure vibes · Studio sound",
+            auraModeEnabled = prefs[Keys.AURA_MODE_ENABLED] ?: false
         )
     }
 
@@ -160,5 +162,9 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.OWNER_NAME] = name.trim().ifBlank { "Owner" }
             it[Keys.OWNER_TAGLINE] = tagline.trim().ifBlank { "Pure vibes · Studio sound" }
         }
+    }
+
+    suspend fun setAuraModeEnabled(enabled: Boolean) {
+        context.sonoraDataStore.edit { it[Keys.AURA_MODE_ENABLED] = enabled }
     }
 }

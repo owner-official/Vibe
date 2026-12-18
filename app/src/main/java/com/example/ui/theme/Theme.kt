@@ -12,6 +12,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -21,6 +22,8 @@ import androidx.core.view.WindowCompat
 import com.example.model.AppThemeMode
 import com.example.util.DevicePerformanceProfile
 import com.example.util.LocalPerformanceProfile
+
+val LocalAuraModeEnabled = compositionLocalOf { false }
 
 private val SonoraDarkColorScheme = darkColorScheme(
     primary = CoralCrimson,
@@ -81,6 +84,7 @@ fun SonoraTheme(
     amoledBlack: Boolean = false,
     dynamicColor: Boolean = false,
     coverAdaptiveTheme: Boolean = true,
+    auraModeEnabled: Boolean = false,
     activeArtworkUrl: String? = null,
     content: @Composable () -> Unit
 ) {
@@ -105,8 +109,53 @@ fun SonoraTheme(
         else -> SonoraLightColorScheme
     }
 
-    // Apply cover-art adaptive palette seamlessly (like Dynamix / Apple Music) with strict WCAG contrast
-    val coverAdaptedScheme = if (coverAdaptiveTheme && coverPalette.isExtracted) {
+    // Apply Aura Mode cohesive obsidian + cyan/blue/violet glass palette, or cover-adaptive / AMOLED palette
+    val coverAdaptedScheme = if (auraModeEnabled && isDark) {
+        val auraAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) {
+            lerp(Color(0xFF38E8FF), coverPalette.accent, 0.35f)
+        } else {
+            Color(0xFF38E8FF)
+        }
+        val auraSecondary = if (coverAdaptiveTheme && coverPalette.isExtracted) {
+            lerp(Color(0xFF2979FF), coverPalette.secondary, 0.35f)
+        } else {
+            Color(0xFF8B5CF6)
+        }
+        val auraObsidianBg = if (amoledBlack) AmoledBlack else Color(0xFF060911)
+        baseScheme.copy(
+            primary = auraAccent,
+            onPrimary = Color(0xFF04101A),
+            primaryContainer = Color(0xFF102447),
+            onPrimaryContainer = Color(0xFFE0F7FF),
+            secondary = auraSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = Color(0xFF171E3B),
+            onSecondaryContainer = Color(0xFFE6EDFF),
+            tertiary = Color(0xFF2EE6A8),
+            onTertiary = Color(0xFF041913),
+            background = auraObsidianBg,
+            onBackground = Color(0xFFF4F8FF),
+            surface = auraObsidianBg,
+            onSurface = Color(0xFFF4F8FF),
+            surfaceVariant = Color(0xFF0D1426),
+            onSurfaceVariant = Color(0xFFA9B7D6),
+            surfaceContainerLowest = auraObsidianBg,
+            surfaceContainerLow = Color(0xFF0A101E),
+            surfaceContainer = Color(0xFF0D1528),
+            surfaceContainerHigh = Color(0xFF121D36),
+            surfaceContainerHighest = Color(0xFF182647),
+            outline = Color(0xFF2B3E6B),
+            outlineVariant = Color(0xFF1D2C52)
+        )
+    } else if (auraModeEnabled && !isDark) {
+        baseScheme.copy(
+            primary = Color(0xFF2979FF),
+            onPrimary = Color.White,
+            secondary = Color(0xFF6D28D9),
+            onSecondary = Color.White,
+            tertiary = Color(0xFF0891B2)
+        )
+    } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
         if (isDark) {
             val tintedContainer = lerp(baseScheme.surfaceContainer, coverPalette.midGlow, 0.24f)
             val tintedContainerLow = lerp(baseScheme.surfaceContainerLow, coverPalette.deepBackdrop, 0.35f)
@@ -182,6 +231,7 @@ fun SonoraTheme(
         CompositionLocalProvider(
             LocalCoverPalette provides coverPalette,
             LocalPerformanceProfile provides perfProfile,
+            LocalAuraModeEnabled provides auraModeEnabled,
             LocalContentColor provides coverAdaptedScheme.onBackground
         ) {
             content()

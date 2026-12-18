@@ -577,6 +577,47 @@ class PlaybackEngineEnhancementsTest {
             db.close()
         }
     }
+
+    @Test
+    fun userPreferences_defaultsToNormalMode_withAuraModeDisabled() {
+        val prefs = com.example.model.UserPreferences()
+        assertFalse(prefs.auraModeEnabled)
+        assertTrue(prefs.coverAdaptiveTheme)
+    }
+
+    @Test
+    fun sonoraAudioMeter_computesRealtimeAmplitudeAndBassFromPcmBuffers() {
+        com.example.player.SonoraAudioMeter.reset()
+        assertFalse(com.example.player.SonoraAudioMeter.isLiveFresh())
+
+        com.example.player.SonoraAudioMeter.flush(
+            sampleRateHz = 44_100,
+            channelCount = 2,
+            encoding = androidx.media3.common.C.ENCODING_PCM_16BIT
+        )
+
+        // Feed a loud 100 Hz bass sine wave in stereo 16-bit PCM
+        val frames = 1024
+        val buf = java.nio.ByteBuffer.allocate(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val sample = (kotlin.math.sin(2.0 * kotlin.math.PI * 100.0 * i / 44_100.0) * 24_000.0).toInt().toShort()
+            buf.putShort(sample)
+            buf.putShort(sample)
+        }
+        buf.flip()
+        com.example.player.SonoraAudioMeter.handleBuffer(buf)
+
+        assertTrue(com.example.player.SonoraAudioMeter.isLiveFresh())
+        val amp = com.example.player.SonoraAudioMeter.currentAmplitude(isPlaying = true)
+        val bass = com.example.player.SonoraAudioMeter.currentBassEnergy(isPlaying = true)
+        assertTrue("Expected positive amplitude, got $amp", amp > 0.25f)
+        assertTrue("Expected positive bass energy, got $bass", bass > 0.15f)
+        assertEquals(0f, com.example.player.SonoraAudioMeter.currentAmplitude(isPlaying = false), 0.0001f)
+
+        com.example.player.SonoraAudioMeter.reset()
+        assertEquals(-1f, com.example.player.SonoraAudioMeter.currentAmplitude(isPlaying = true), 0.0001f)
+    }
 }
+
 
 

@@ -201,16 +201,21 @@ fun FullPlayerOverlay(
         onCollapse()
     }
 
-    val deepBackdrop = lerp(Color(0xFF070C1A), coverPalette.deepBackdrop, 0.78f)
-    val accentGlow = coverPalette.accent
-    val secondaryGlow = coverPalette.secondary
+    val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
+    val deepBackdrop = if (auraModeEnabled) {
+        lerp(Color(0xFF060911), coverPalette.deepBackdrop, 0.45f)
+    } else {
+        lerp(Color(0xFF070C1A), coverPalette.deepBackdrop, 0.78f)
+    }
+    val accentGlow = if (auraModeEnabled) lerp(coverPalette.accent, Color(0xFF38E8FF), 0.38f) else coverPalette.accent
+    val secondaryGlow = if (auraModeEnabled) lerp(coverPalette.secondary, Color(0xFF8B5CF6), 0.35f) else coverPalette.secondary
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = true)
 
     val perf = com.example.util.LocalPerformanceProfile.current
-    // Subtle organic ambient breathing ONLY while actively playing on capable hardware
-    val effectivePulse = if (playbackState.isPlaying && perf.enableAmbientAnimations) {
+    // Subtle organic ambient breathing read ONLY inside drawBehind to avoid 60 FPS recompositions
+    val auraPulseState = if (playbackState.isPlaying && perf.enableAmbientAnimations) {
         val ambientTransition = rememberInfiniteTransition(label = "ambient_aura")
-        val auraPulse by ambientTransition.animateFloat(
+        ambientTransition.animateFloat(
             initialValue = 0.92f,
             targetValue = 1.08f,
             animationSpec = infiniteRepeatable(
@@ -219,9 +224,8 @@ fun FullPlayerOverlay(
             ),
             label = "aura_pulse"
         )
-        auraPulse
     } else {
-        0.95f
+        null
     }
 
     // Signature Apple Music spring scale: artwork breathes out when playing, settles softly when paused
@@ -291,19 +295,26 @@ fun FullPlayerOverlay(
                             Modifier
                         }
                     )
-                    .alpha(if (perf.supportsCheapBlur) 0.78f else 0.28f)
+                    .alpha(
+                        when {
+                            auraModeEnabled && perf.supportsCheapBlur -> 0.54f
+                            perf.supportsCheapBlur -> 0.78f
+                            else -> 0.24f
+                        }
+                    )
             )
         }
 
-        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth (uses smooth GPU radial gradients instead of stacked full-screen blurs)
+        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth (+ Aura Mode bottom horizon glow)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
+                    val effectivePulse = auraPulseState?.value ?: 0.95f
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                wavePalette.wavePrimary.copy(alpha = 0.26f * effectivePulse),
+                                (if (auraModeEnabled) accentGlow else wavePalette.wavePrimary).copy(alpha = 0.26f * effectivePulse),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.24f, size.height * 0.22f),
@@ -313,7 +324,7 @@ fun FullPlayerOverlay(
                     drawRect(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                wavePalette.waveSecondary.copy(alpha = 0.20f * effectivePulse),
+                                (if (auraModeEnabled) secondaryGlow else wavePalette.waveSecondary).copy(alpha = 0.20f * effectivePulse),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.84f, size.height * 0.56f),
@@ -330,6 +341,21 @@ fun FullPlayerOverlay(
                             )
                         )
                     )
+                    if (auraModeEnabled) {
+                        val liveBoost = (0.35f + 0.65f * com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.25f)) * effectivePulse
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF38E8FF).copy(alpha = 0.22f * liveBoost),
+                                    Color(0xFF2979FF).copy(alpha = 0.14f * liveBoost),
+                                    Color(0xFF8B5CF6).copy(alpha = 0.08f * liveBoost),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.50f, size.height * 0.98f),
+                                radius = size.width * 0.92f
+                            )
+                        )
+                    }
                 }
         )
 
@@ -511,6 +537,7 @@ fun FullPlayerOverlay(
                                         .aspectRatio(1f)
                                         .drawBehind {
                                             // Silky breathing cover-matched ambient aura radiating softly behind the cover
+                                            val effectivePulse = auraPulseState?.value ?: 0.95f
                                             val haloRadius = size.minDimension * (0.64f + 0.06f * (effectivePulse - 0.92f) / 0.16f)
                                             drawCircle(
                                                 brush = Brush.radialGradient(

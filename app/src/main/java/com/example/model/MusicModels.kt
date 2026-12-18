@@ -364,7 +364,8 @@ data class UserPreferences(
     val pauseSearchHistory: Boolean = false,
     val autoplayNext: Boolean = true,
     val ownerName: String = "Owner",
-    val ownerTagline: String = "Pure vibes · Studio sound"
+    val ownerTagline: String = "Pure vibes · Studio sound",
+    val auraModeEnabled: Boolean = false
 )
 
 data class PlaybackState(
@@ -400,7 +401,8 @@ data class PlaybackState(
     val selectedVideoQualityIndex: Int = 0,
     val preferredVideoQuality: VideoQualityPreference = VideoQualityPreference.AUTO,
     val videoErrorMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val audioSessionId: Int = 0
 )
 
 object MusicGenres {

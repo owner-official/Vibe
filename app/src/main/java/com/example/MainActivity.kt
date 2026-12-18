@@ -214,6 +214,7 @@ class MainActivity : ComponentActivity() {
                 amoledBlack = prefs.amoledBlack,
                 dynamicColor = prefs.dynamicColor,
                 coverAdaptiveTheme = prefs.coverAdaptiveTheme,
+                auraModeEnabled = prefs.auraModeEnabled,
                 activeArtworkUrl = activeArtworkUrl
             ) {
                 SonoraAppRoot(viewModel = viewModel)
@@ -369,7 +370,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl)
         }
         if (prefs.coverAdaptiveTheme && activeArtModel != null) {
-            if (perf.supportsCheapBlur) {
+            // Skip expensive RenderEffect blur on low-RAM phones AND in Aura Mode (which uses fast GPU obsidian aurora gradients)
+            if (perf.supportsCheapBlur && !prefs.auraModeEnabled) {
                 val bgRequest = remember(activeArtModel, context, perf.backdropBlurSourcePx) {
                     ImageRequest.Builder(context)
                         .data(activeArtModel)
@@ -450,10 +452,57 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             )
         }
 
+        // Whole-UI Aura Mode ambient atmospheric mist (subtle blurred aurora wash across top & bottom)
+        if (prefs.auraModeEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF38E8FF).copy(alpha = if (isDarkTheme) 0.14f else 0.08f),
+                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.16f, size.height * 0.04f),
+                                radius = size.width * 0.78f
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF8B5CF6).copy(alpha = if (isDarkTheme) 0.11f else 0.06f),
+                                    Color(0xFFFF4D6D).copy(alpha = if (isDarkTheme) 0.06f else 0.03f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.86f, size.height * 0.14f),
+                                radius = size.width * 0.72f
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.12f else 0.05f),
+                                    Color(0xFF2EE6A8).copy(alpha = if (isDarkTheme) 0.06f else 0.02f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.50f, size.height * 0.96f),
+                                radius = size.width * 0.85f
+                            )
+                        )
+                    }
+            )
+        }
+
         Row(modifier = Modifier.fillMaxSize()) {
             if (useNavRail && currentScreen == AppScreen.RootTabs) {
                 NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = if (prefs.auraModeEnabled && isDarkTheme) {
+                        Color(0xFF060911)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.fillMaxHeight()
                 ) {
@@ -526,16 +575,38 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 title = {
                                     OwnerBrandTitle(
                                         accentColor = coverPalette.accent,
-                                        isPlaying = isPlaying
+                                        isPlaying = isPlaying,
+                                        auraModeEnabled = prefs.auraModeEnabled,
+                                        onToggleAuraMode = viewModel::toggleAuraMode
                                     )
                                 },
                                 actions = {
-                                    val actionBorderBrush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.24f),
-                                            coverPalette.accent.copy(alpha = 0.16f)
+                                    val actionBorderBrush = if (prefs.auraModeEnabled) {
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                Color(0xFF38E8FF).copy(alpha = 0.62f),
+                                                Color(0xFF2979FF).copy(alpha = 0.45f),
+                                                Color(0xFF8B5CF6).copy(alpha = 0.50f)
+                                            )
                                         )
-                                    )
+                                    } else {
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.24f),
+                                                coverPalette.accent.copy(alpha = 0.16f)
+                                            )
+                                        )
+                                    }
+                                    val actionBg = if (prefs.auraModeEnabled && isDarkTheme) {
+                                        Color(0xFF0A101E).copy(alpha = 0.90f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                                    }
+                                    val actionIconTint = if (prefs.auraModeEnabled && isDarkTheme) {
+                                        Color(0xFFE6F7FF)
+                                    } else {
+                                        MaterialTheme.colorScheme.onBackground
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(48.dp)
@@ -545,10 +616,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         Surface(
                                             onClick = { pushScreen(AppScreen.Search) },
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                                            contentColor = MaterialTheme.colorScheme.onBackground,
-                                            border = if (isDarkTheme) {
-                                                BorderStroke(0.85.dp, actionBorderBrush)
+                                            color = actionBg,
+                                            contentColor = actionIconTint,
+                                            border = if (isDarkTheme || prefs.auraModeEnabled) {
+                                                BorderStroke(0.95.dp, actionBorderBrush)
                                             } else null,
                                             modifier = Modifier.size(40.dp)
                                         ) {
@@ -556,7 +627,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.Search,
                                                     contentDescription = stringResource(R.string.action_search),
-                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    tint = actionIconTint,
                                                     modifier = Modifier.size(21.dp)
                                                 )
                                             }
@@ -572,10 +643,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         Surface(
                                             onClick = { pushScreen(AppScreen.Settings) },
                                             shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                                            contentColor = MaterialTheme.colorScheme.onBackground,
-                                            border = if (isDarkTheme) {
-                                                BorderStroke(0.85.dp, actionBorderBrush)
+                                            color = actionBg,
+                                            contentColor = actionIconTint,
+                                            border = if (isDarkTheme || prefs.auraModeEnabled) {
+                                                BorderStroke(0.95.dp, actionBorderBrush)
                                             } else null,
                                             modifier = Modifier.size(40.dp)
                                         ) {
@@ -583,7 +654,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 Icon(
                                                     imageVector = Icons.Rounded.Settings,
                                                     contentDescription = stringResource(R.string.action_settings),
-                                                    tint = MaterialTheme.colorScheme.onBackground,
+                                                    tint = actionIconTint,
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
@@ -795,6 +866,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     downloadedTotalBytes = downloadedTotalBytes,
                                     onBack = ::popScreen,
                                     onThemeModeChange = viewModel::setThemeMode,
+                                    onAuraModeChange = viewModel::setAuraModeEnabled,
                                     onCoverAdaptiveThemeChange = viewModel::setCoverAdaptiveTheme,
                                     onAmoledChange = viewModel::setAmoledBlack,
                                     onDynamicColorChange = viewModel::setDynamicColor,
@@ -918,7 +990,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     AnimatedVisibility(
-                        visible = hasMiniPlayer,
+                        visible = hasMiniPlayer && !isFullPlayerExpanded,
                         enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(220)),
                         exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180))
                     ) {
@@ -929,7 +1001,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                             onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
                             onSkipNext = { viewModel.playbackEngine.skipNext() },
                             onSkipPrevious = { viewModel.playbackEngine.skipPrevious() },
-                            onClose = { viewModel.playbackEngine.stopAndClear() }
+                            onClose = { viewModel.playbackEngine.stopAndClear() },
+                            audioSessionId = miniPlaybackState.audioSessionId,
+                            auraModeEnabled = prefs.auraModeEnabled,
+                            coverAdaptiveTheme = prefs.coverAdaptiveTheme
                         )
                     }
 
@@ -1090,22 +1165,34 @@ private fun FloatingNavigationIsland(
     activeTrackId: String,
     onSelectTab: (MainTab) -> Unit
 ) {
+    val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     val coverPalette = LocalCoverPalette.current
     val wavePalette = com.example.ui.player.rememberMusicAdaptiveWavePalette(
         coverPalette = coverPalette,
         isDarkTheme = isDarkTheme
     )
     val capsuleShape = CircleShape
-    val borderBrush = Brush.verticalGradient(
-        colors = listOf(
-            Color.White.copy(alpha = 0.52f),
-            wavePalette.crystalRim.copy(alpha = 0.42f),
-            wavePalette.wavePrimary.copy(alpha = 0.34f),
-            Color.White.copy(alpha = 0.10f)
+    val borderBrush = if (auraModeEnabled) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color(0xFF38E8FF).copy(alpha = 0.56f),
+                Color(0xFF2979FF).copy(alpha = 0.52f),
+                Color(0xFF8B5CF6).copy(alpha = 0.52f),
+                Color(0xFFFF4D6D).copy(alpha = 0.44f)
+            )
         )
-    )
-    val selectedColor = Color.White
-    val unselectedColor = Color.White.copy(alpha = 0.62f)
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.28f),
+                wavePalette.wavePrimary.copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.08f)
+            )
+        )
+    }
+    val selectedColor = if (auraModeEnabled) Color(0xFF9BF3FF) else Color.White
+    val unselectedColor = Color.White.copy(alpha = if (auraModeEnabled) 0.66f else 0.62f)
 
     Box(
         modifier = Modifier
@@ -1116,15 +1203,23 @@ private fun FloatingNavigationIsland(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .shadow(
-                    elevation = 20.dp,
-                    shape = capsuleShape,
-                    ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.42f),
-                    spotColor = Color.Black.copy(alpha = 0.72f)
+                .then(
+                    if (!perf.isLowRamDevice) {
+                        Modifier.shadow(
+                            elevation = if (auraModeEnabled) 22.dp else 14.dp,
+                            shape = capsuleShape,
+                            ambientColor = if (auraModeEnabled) {
+                                Color(0xFF2979FF).copy(alpha = 0.55f)
+                            } else {
+                                wavePalette.outerShadowGlow.copy(alpha = 0.28f)
+                            },
+                            spotColor = Color.Black.copy(alpha = 0.72f)
+                        )
+                    } else Modifier
                 )
                 .clip(capsuleShape)
                 .border(1.0.dp, borderBrush, capsuleShape),
-            color = Color(0xFF060911).copy(alpha = 0.94f),
+            color = if (auraModeEnabled) Color(0xFF060911).copy(alpha = 0.96f) else Color(0xFF0B0F18).copy(alpha = 0.94f),
             contentColor = Color.White,
             shape = capsuleShape
         ) {
@@ -1132,20 +1227,45 @@ private fun FloatingNavigationIsland(
                 modifier = Modifier
                     .fillMaxWidth()
                     .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    wavePalette.wavePrimary.copy(alpha = 0.20f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.5f, size.height * 0.9f),
-                                radius = size.width * 0.75f
+                        if (auraModeEnabled) {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFF38E8FF).copy(alpha = 0.20f),
+                                        Color(0xFF2979FF).copy(alpha = 0.14f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width * 0.28f, size.height * 0.96f),
+                                    radius = size.width * 0.55f
+                                )
                             )
-                        )
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFF8B5CF6).copy(alpha = 0.18f),
+                                        Color(0xFFFF4D6D).copy(alpha = 0.10f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width * 0.74f, size.height * 0.96f),
+                                    radius = size.width * 0.55f
+                                )
+                            )
+                        } else {
+                            drawRect(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        wavePalette.wavePrimary.copy(alpha = 0.14f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(size.width * 0.5f, size.height * 0.9f),
+                                    radius = size.width * 0.75f
+                                )
+                            )
+                        }
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = 0.14f),
+                                    0.0f to Color.White.copy(alpha = 0.12f),
                                     0.28f to Color.White.copy(alpha = 0.03f),
                                     1.0f to Color.Transparent
                                 )
@@ -1163,10 +1283,10 @@ private fun FloatingNavigationIsland(
                     MainTab.entries.forEach { tab ->
                         val selected = activeTab == tab
                         val label = stringResource(tab.labelRes)
-                        val targetPillBg = if (selected) {
-                            wavePalette.wavePrimary.copy(alpha = 0.42f)
-                        } else {
-                            Color.Transparent
+                        val targetPillBg = when {
+                            selected && auraModeEnabled -> Color(0xFF2979FF).copy(alpha = 0.34f)
+                            selected -> wavePalette.wavePrimary.copy(alpha = 0.42f)
+                            else -> Color.Transparent
                         }
                         val pillBg by animateColorAsState(
                             targetValue = targetPillBg,
@@ -1193,13 +1313,23 @@ private fun FloatingNavigationIsland(
                                 .then(
                                     if (selected) {
                                         Modifier.border(
-                                            width = 0.85.dp,
-                                            brush = Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(alpha = 0.48f),
-                                                    wavePalette.crystalRim.copy(alpha = 0.40f)
+                                            width = 0.9.dp,
+                                            brush = if (auraModeEnabled) {
+                                                Brush.horizontalGradient(
+                                                    listOf(
+                                                        Color(0xFF38E8FF).copy(alpha = 0.75f),
+                                                        Color(0xFF2979FF).copy(alpha = 0.62f),
+                                                        Color(0xFF8B5CF6).copy(alpha = 0.65f)
+                                                    )
                                                 )
-                                            ),
+                                            } else {
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.White.copy(alpha = 0.48f),
+                                                        wavePalette.crystalRim.copy(alpha = 0.40f)
+                                                    )
+                                                )
+                                            },
                                             shape = CircleShape
                                         )
                                     } else Modifier

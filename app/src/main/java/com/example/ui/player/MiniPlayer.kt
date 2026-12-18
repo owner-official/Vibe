@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -24,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -71,15 +75,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.model.PlaybackState
 import com.example.ui.components.ArtworkImage
+import com.example.ui.theme.LocalAuraModeEnabled
 import com.example.ui.theme.LocalCoverPalette
 
 /**
- * Gemini Live Liquid-Silk MiniPlayer:
- * - Obsidian `#060911` floating pill (`28.dp` corners) with soft outer ambient halo bleeding gently onto the screen
- * - Native Android 13+ AGSL `RuntimeShader` (and `BlurMaskFilter` Canvas fallback on API < 33)
- * - 3 wide, noise-warped creamy Gaussian domes surging strictly from the bottom rim & curved corners
- * - Adapts seamlessly between Listening Blue (`#66D9FF` → `#2979FF`) and traveling Aurora shimmer based on song palette
- * - Foreground artwork, text, 48.dp playback controls, and progress filament stay razor-sharp with zero blur
+ * Dual-Mode MiniPlayer Pill:
+ * - **Normal Mode (Default)**: Clean floating obsidian pill using a simple crisp color palette
+ *   (or dynamic cover-art tint if the user enables Dynamic Cover Theme).
+ * - **Aura Mode (Toggled via top-left profile orb)**: Activates [GeminiWavePill] with a real-time
+ *   audio-reactive center-rising liquid-silk wave and soft blurred upper aurora rainbow mist.
  */
 @Composable
 fun MiniPlayerBar(
@@ -90,6 +94,8 @@ fun MiniPlayerBar(
     onSkipPrevious: () -> Unit = {},
     onClose: () -> Unit,
     audioSessionId: Int = 0,
+    auraModeEnabled: Boolean = LocalAuraModeEnabled.current,
+    coverAdaptiveTheme: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
@@ -98,49 +104,21 @@ fun MiniPlayerBar(
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
 
     val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
-    val amplitude = rememberAudioAmplitude(
-        isPlaying = isActivelyPlaying,
-        audioSessionId = audioSessionId,
-        eqBands = playbackState.eqBands,
-        trackSeedKey = track.id
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
 
-    // Keep signature Gemini Listening Blue dominant, while letting vibrant non-blue cover art
-    // bloom smoothly into the traveling multicolor Aurora spectrum on peaks
-    val targetAuroraMix = remember(coverPalette, isActivelyPlaying) {
-        if (!isActivelyPlaying) {
-            0.08f
-        } else if (coverPalette.isExtracted) {
-            val hsl = FloatArray(3)
-            androidx.core.graphics.ColorUtils.colorToHSL(
-                android.graphics.Color.rgb(
-                    (coverPalette.accent.red * 255f).toInt(),
-                    (coverPalette.accent.green * 255f).toInt(),
-                    (coverPalette.accent.blue * 255f).toInt()
-                ),
-                hsl
-            )
-            val hue = hsl[0]
-            val isBlueRange = hue in 185f..255f
-            if (isBlueRange) 0.16f else (0.42f + hsl[1] * 0.28f).coerceIn(0.35f, 0.72f)
-        } else {
-            0.14f
-        }
-    }
-
-    val rawProgress = if (playbackState.durationMs > 0L) {
+    val rawProgress = if (!auraModeEnabled && playbackState.durationMs > 0L) {
         (playbackState.positionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val rawBuffered = if (playbackState.durationMs > 0L) {
+    val rawBuffered = if (!auraModeEnabled && playbackState.durationMs > 0L) {
         (playbackState.bufferedPositionMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(rawProgress, 1f)
     } else 0f
     val animatedProgress by animateFloatAsState(
-        targetValue = rawProgress,
+        targetValue = if (auraModeEnabled) 0f else rawProgress,
         animationSpec = tween(durationMillis = 260, easing = LinearEasing),
         label = "mini_progress"
     )
     val animatedBuffered by animateFloatAsState(
-        targetValue = rawBuffered,
+        targetValue = if (auraModeEnabled) 0f else rawBuffered,
         animationSpec = tween(durationMillis = 320, easing = LinearEasing),
         label = "mini_buffered"
     )
@@ -158,21 +136,16 @@ fun MiniPlayerBar(
         label = "mini_drag_y"
     )
 
-    GeminiWavePill(
-        amplitude = amplitude,
-        isPlaying = isActivelyPlaying,
-        auroraMix = targetAuroraMix,
-        outerGlowAccent = if (coverPalette.isExtracted) wavePalette.wavePrimary else GeminiVividBlue,
-        cornerRadius = 28.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .graphicsLayer {
-                translationX = animatedOffsetX * 0.32f
-                translationY = animatedOffsetY * 0.28f
-            }
-            .testTag("mini_player_bar")
-    ) {
+    val sharedPillModifier = modifier
+        .fillMaxWidth()
+        .padding(horizontal = 12.dp)
+        .graphicsLayer {
+            translationX = animatedOffsetX * 0.32f
+            translationY = animatedOffsetY * 0.28f
+        }
+        .testTag("mini_player_bar")
+
+    val innerContent: @Composable BoxScope.() -> Unit = {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -210,31 +183,51 @@ fun MiniPlayerBar(
                 }
                 .clickable(onClick = onExpand)
         ) {
+            val useDynamicColors = coverAdaptiveTheme && coverPalette.isExtracted
+            val controlAccent = when {
+                auraModeEnabled -> wavePalette.wavePrimary
+                useDynamicColors -> coverPalette.accent
+                else -> MaterialTheme.colorScheme.primary
+            }
+            val controlRim = when {
+                auraModeEnabled -> wavePalette.crystalRim
+                useDynamicColors -> coverPalette.secondary
+                else -> Color.White.copy(alpha = 0.65f)
+            }
+
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                        .padding(
+                            start = 10.dp,
+                            end = 6.dp,
+                            top = if (auraModeEnabled) 10.dp else 10.dp,
+                            bottom = if (auraModeEnabled) 10.dp else 8.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Crystalline Rounded-Square Album Art with Music-Adapted Glass Bevel
                     val artShape = RoundedCornerShape(15.dp)
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .shadow(
-                                elevation = 12.dp,
-                                shape = artShape,
-                                ambientColor = wavePalette.outerShadowGlow.copy(alpha = 0.72f),
-                                spotColor = Color.Black.copy(alpha = 0.70f)
+                            .then(
+                                if (!perf.isLowRamDevice) {
+                                    Modifier.shadow(
+                                        elevation = 10.dp,
+                                        shape = artShape,
+                                        ambientColor = controlAccent.copy(alpha = 0.55f),
+                                        spotColor = Color.Black.copy(alpha = 0.70f)
+                                    )
+                                } else Modifier
                             )
                             .border(
                                 width = 1.dp,
                                 brush = Brush.linearGradient(
                                     colors = listOf(
-                                        Color.White.copy(alpha = 0.58f),
-                                        wavePalette.crystalRim.copy(alpha = 0.52f),
-                                        wavePalette.waveSecondary.copy(alpha = 0.45f)
+                                        Color.White.copy(alpha = 0.52f),
+                                        controlRim.copy(alpha = 0.48f),
+                                        controlAccent.copy(alpha = 0.42f)
                                     )
                                 ),
                                 shape = artShape
@@ -251,7 +244,6 @@ fun MiniPlayerBar(
 
                     Spacer(Modifier.width(12.dp))
 
-                    // Two-Line Track Metadata + Subtle Theme-Synced Breathing Audio Orb
                     AnimatedContent(
                         targetState = track,
                         transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
@@ -282,7 +274,7 @@ fun MiniPlayerBar(
                             )
                             Spacer(Modifier.height(2.5.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (isActivelyPlaying) {
+                                if (auraModeEnabled && isActivelyPlaying) {
                                     LiquidBreathingOrb(
                                         primaryColor = wavePalette.waveSecondary,
                                         haloColor = wavePalette.wavePrimary
@@ -306,7 +298,7 @@ fun MiniPlayerBar(
                                     ),
                                     color = when {
                                         playbackState.errorMessage != null -> Color(0xFFFF9DB0)
-                                        playbackState.isBuffering -> wavePalette.crystalRim
+                                        playbackState.isBuffering -> controlRim
                                         else -> Color.White.copy(alpha = 0.88f)
                                     },
                                     maxLines = 1,
@@ -318,7 +310,7 @@ fun MiniPlayerBar(
 
                     Spacer(Modifier.width(4.dp))
 
-                    // Tactile Crystal Play / Pause Button (48.dp touch target)
+                    // Tactile Play / Pause Button (48.dp touch target)
                     IconButton(
                         onClick = onTogglePlayPause,
                         modifier = Modifier
@@ -332,8 +324,8 @@ fun MiniPlayerBar(
                                 .background(
                                     brush = Brush.linearGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.30f),
-                                            wavePalette.wavePrimary.copy(alpha = 0.48f)
+                                            Color.White.copy(alpha = 0.24f),
+                                            controlAccent.copy(alpha = 0.44f)
                                         )
                                     )
                                 )
@@ -341,8 +333,8 @@ fun MiniPlayerBar(
                                     width = 1.0.dp,
                                     brush = Brush.verticalGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.62f),
-                                            wavePalette.crystalRim.copy(alpha = 0.36f)
+                                            Color.White.copy(alpha = 0.56f),
+                                            controlRim.copy(alpha = 0.36f)
                                         )
                                     ),
                                     shape = CircleShape
@@ -353,7 +345,7 @@ fun MiniPlayerBar(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(19.dp),
                                     strokeWidth = 2.2.dp,
-                                    color = wavePalette.crystalRim
+                                    color = controlRim
                                 )
                             } else {
                                 AnimatedContent(
@@ -391,68 +383,180 @@ fun MiniPlayerBar(
                     }
                 }
 
-                // Liquid Music-Theme Prism Progress Filament
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                ) {
-                    val h = size.height
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.14f),
-                        topLeft = Offset.Zero,
-                        size = size
-                    )
-                    val bufferedW = (size.width * animatedBuffered).coerceIn(0f, size.width)
-                    if (bufferedW > 0f) {
+                // Song progress filament shown ONLY in Normal Mode; Aura Mode keeps the bottom wave & corners 100% pure
+                if (!auraModeEnabled) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 26.dp, end = 26.dp, bottom = 3.dp)
+                            .height(2.dp)
+                    ) {
+                        val h = size.height
+                        val radius = CornerRadius(h / 2f, h / 2f)
                         drawRoundRect(
-                            color = wavePalette.crystalRim.copy(alpha = 0.34f),
+                            color = Color.White.copy(alpha = 0.10f),
                             topLeft = Offset.Zero,
-                            size = Size(bufferedW, h),
-                            cornerRadius = CornerRadius(h / 2f, h / 2f)
+                            size = size,
+                            cornerRadius = radius
                         )
-                    }
-                    val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
-                    if (fillW > 0f) {
-                        drawRoundRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    wavePalette.wavePrimary,
-                                    wavePalette.wavePrism,
-                                    wavePalette.waveSecondary,
-                                    wavePalette.waveBrightCrest
-                                )
-                            ),
-                            topLeft = Offset.Zero,
-                            size = Size(fillW, h),
-                            cornerRadius = CornerRadius(h / 2f, h / 2f)
-                        )
+                        val bufferedW = (size.width * animatedBuffered).coerceIn(0f, size.width)
+                        if (bufferedW > 0f) {
+                            drawRoundRect(
+                                color = controlRim.copy(alpha = 0.30f),
+                                topLeft = Offset.Zero,
+                                size = Size(bufferedW, h),
+                                cornerRadius = radius
+                            )
+                        }
+                        val fillW = (size.width * animatedProgress).coerceIn(0f, size.width)
+                        if (fillW > 0f) {
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = 0.85f),
+                                        controlAccent
+                                    )
+                                ),
+                                topLeft = Offset.Zero,
+                                size = Size(fillW, h),
+                                cornerRadius = radius
+                            )
+                        }
                     }
                 }
             }
         }
     }
+
+    if (auraModeEnabled) {
+        val amplitude = rememberAudioAmplitude(
+            isPlaying = isActivelyPlaying,
+            audioSessionId = audioSessionId,
+            eqBands = playbackState.eqBands,
+            trackSeedKey = track.id
+        )
+        // Rich blurred aurora rainbow mist blended smoothly with song vibe in Aura Mode
+        val targetAuroraMix = remember(coverPalette, isActivelyPlaying, coverAdaptiveTheme) {
+            if (!isActivelyPlaying) {
+                0.45f
+            } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
+                0.86f
+            } else {
+                0.92f
+            }
+        }
+        GeminiWavePill(
+            amplitude = amplitude,
+            bassEnergy = amplitude,
+            isPlaying = isActivelyPlaying,
+            auroraMix = targetAuroraMix,
+            outerGlowAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) wavePalette.wavePrimary else GeminiVividBlue,
+            cornerRadius = 28.dp,
+            useRealtimeAudioMeter = true,
+            modifier = sharedPillModifier,
+            content = innerContent
+        )
+    } else {
+        // Normal Mode: Simple obsidian palette or clean static Dynamic cover palette when enabled
+        val pillShape = RoundedCornerShape(28.dp)
+        val isDynamic = coverAdaptiveTheme && coverPalette.isExtracted
+        val containerBg = if (isDynamic) {
+            lerp(Color(0xFF0B0F19), coverPalette.deepBackdrop, 0.56f)
+        } else {
+            Color(0xFF0C1018)
+        }
+        val accentTint = if (isDynamic) coverPalette.accent else MaterialTheme.colorScheme.primary
+        val secondaryTint = if (isDynamic) coverPalette.secondary else Color(0xFF66D9FF)
+
+        Box(
+            modifier = sharedPillModifier
+                .then(
+                    if (!perf.isLowRamDevice) {
+                        Modifier.shadow(
+                            elevation = 16.dp,
+                            shape = pillShape,
+                            ambientColor = accentTint.copy(alpha = if (isDynamic) 0.34f else 0.18f),
+                            spotColor = Color.Black.copy(alpha = 0.70f)
+                        )
+                    } else Modifier
+                )
+                .clip(pillShape)
+                .background(containerBg)
+                .drawBehind {
+                    if (isDynamic) {
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    accentTint.copy(alpha = 0.24f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.22f, size.height * 0.50f),
+                                radius = size.width * 0.58f
+                            )
+                        )
+                        drawRect(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    secondaryTint.copy(alpha = 0.14f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.85f, size.height * 0.78f),
+                                radius = size.width * 0.45f
+                            )
+                        )
+                    } else {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.06f),
+                                    Color.Transparent
+                                )
+                            )
+                        )
+                    }
+                }
+                .border(
+                    border = BorderStroke(
+                        width = 1.0.dp,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.22f),
+                                accentTint.copy(alpha = if (isDynamic) 0.36f else 0.22f)
+                            )
+                        )
+                    ),
+                    shape = pillShape
+                ),
+            content = innerContent
+        )
+    }
 }
 
 /**
- * Soft glowing radial orb next to the artist name while playing (replaces boxy mini bars).
+ * Soft glowing radial orb next to the artist name while playing in Aura Mode.
  */
 @Composable
 private fun LiquidBreathingOrb(
     primaryColor: Color,
     haloColor: Color
 ) {
-    val inf = rememberInfiniteTransition(label = "liquid_live_orb")
-    val pulse by inf.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_pulse"
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val pulseState = if (perf.enableAmbientAnimations) {
+        val inf = rememberInfiniteTransition(label = "liquid_live_orb")
+        inf.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_pulse"
+        )
+    } else {
+        null
+    }
     Canvas(modifier = Modifier.size(10.dp)) {
+        val pulse = pulseState?.value ?: 0.85f
         val c = Offset(size.width / 2f, size.height / 2f)
         drawCircle(
             brush = Brush.radialGradient(

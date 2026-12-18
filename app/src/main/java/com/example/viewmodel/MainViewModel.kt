@@ -1002,6 +1002,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setAmoledBlack(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setAmoledBlack(enabled) } }
     fun setDynamicColor(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setDynamicColor(enabled) } }
     fun setCoverAdaptiveTheme(enabled: Boolean) { viewModelScope.launch { preferencesRepo.setCoverAdaptiveTheme(enabled) } }
+    fun setAuraModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepo.setAuraModeEnabled(enabled)
+            _snackbarMessages.tryEmit(if (enabled) "Aura Mode activated" else "Normal Mode activated")
+        }
+    }
+    fun toggleAuraMode() {
+        val next = !preferences.value.auraModeEnabled
+        setAuraModeEnabled(next)
+    }
     fun setStreamSource(mode: StreamSourceMode) {
         viewModelScope.launch {
             preferencesRepo.setStreamSource(mode)

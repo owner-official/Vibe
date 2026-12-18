@@ -75,6 +75,7 @@ fun SettingsScreen(
     downloadedTotalBytes: Long = 0L,
     onBack: () -> Unit,
     onThemeModeChange: (AppThemeMode) -> Unit,
+    onAuraModeChange: (Boolean) -> Unit = {},
     onCoverAdaptiveThemeChange: (Boolean) -> Unit,
     onAmoledChange: (Boolean) -> Unit,
     onDynamicColorChange: (Boolean) -> Unit,
@@ -308,6 +309,13 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                SettingsToggleRow(
+                    title = "Aura Mode",
+                    subtitle = "Real-time song-reactive center wave & blurred aurora glow across the app (tap top-left orb to toggle)",
+                    checked = preferences.auraModeEnabled,
+                    onCheckedChange = onAuraModeChange,
+                    testTag = "switch_aura_mode"
+                )
                 SettingsToggleRow(
                     title = "Dynamic Cover Blur Theme",
                     subtitle = "Automatically adapt app colors and ambient blur glow to the playing song's cover art",
