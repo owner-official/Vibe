@@ -42,7 +42,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -76,9 +75,11 @@ internal val GeminiCobaltHaze = Color(0xFF0F3D99)
 private const val GEMINI_WAVE_AGSL = """
     uniform float2 iResolution;
     uniform float iTime;
-    uniform float iAmp;      // 0.0 (idle) -> 1.0 (overall loudness)
-    uniform float iBass;     // 0.0 (idle) -> 1.0 (center beat/kick surge)
-    uniform float iAurora;   // 0.0 (Gemini Blue) -> 1.0 (Subtle Aurora Prism)
+    uniform float iAmp;      // 0.0 -> 1.0 overall loudness
+    uniform float iBass;     // 0.0 -> 1.0 low-end surge
+    uniform float4 iBands;   // x=bass, y=lowMid, z=highMid, w=treble
+    uniform float iBeat;     // 0.0 -> 1.0 transient kick/beat surge
+    uniform float iAurora;   // 0.0 (Gemini Blue) -> 1.0 (Silky Aurora Spectrum)
     uniform float iActive;   // 0.0 (dim standby) -> 1.0 (full glow)
     uniform float iCornerPx; // Corner radius in pixels for bottom-corner wrap
 
@@ -97,15 +98,21 @@ private const val GEMINI_WAVE_AGSL = """
         );
     }
 
-    // Single-pass C-infinity cosine spectrum — smooth mist without multi-tap overhead
+    // Smooth polynomial max so overlapping frequency domes melt together like liquid silk
+    float smax(float a, float b, float k) {
+        float h = clamp(0.5 + 0.5 * (a - b) / max(k, 0.001), 0.0, 1.0);
+        return mix(b, a, h) + k * h * (1.0 - h);
+    }
+
+    // Single-pass C-infinity cosine spectrum — seamless multi-hue flow with zero color seams
     float3 smoothAuroraSpectrum(float phase) {
         float tau = 6.2831853;
         float3 col = 0.56 + 0.44 * cos(tau * (phase + float3(0.00, 0.28, 0.62)));
-        return mix(col, float3(0.45, 0.85, 1.0), 0.16);
+        return mix(col, float3(0.45, 0.85, 1.0), 0.14);
     }
 
     float gaussianDome(float x, float center, float width) {
-        float dx = (x - center) / max(width, 0.08);
+        float dx = (x - center) / max(width, 0.07);
         return exp(-(dx * dx));
     }
 
@@ -133,63 +140,85 @@ private const val GEMINI_WAVE_AGSL = """
         // 2-octave smooth domain-warped fluid noise (budget 4GB RAM friendly)
         float t = iTime;
         float n1 = noise(float2(x * 2.4 + t * 0.22, yWrapped * 1.9 - t * 0.17));
-        float n2 = noise(float2(x * 4.0 - t * 0.26 + n1 * 0.65, yWrapped * 2.6 + t * 0.13));
+        float n2 = noise(float2(x * 4.1 - t * 0.26 + n1 * 0.65, yWrapped * 2.6 + t * 0.13));
         float fluidFlow = n1 * 0.64 + n2 * 0.36;
-        float xWarped = x + (fluidFlow - 0.5) * 0.10;
+        float xWarped = x + (fluidFlow - 0.5) * 0.085;
 
         float amp = clamp(iAmp, 0.0, 1.0);
-        float bass = clamp(iBass, 0.0, 1.0);
-        float midBeat = clamp(max(bass, amp * 0.88), 0.0, 1.0);
+        float bass = clamp(max(iBass, iBands.x), 0.0, 1.0);
+        float lowMid = clamp(iBands.y, 0.0, 1.0);
+        float highMid = clamp(iBands.z, 0.0, 1.0);
+        float treble = clamp(iBands.w, 0.0, 1.0);
+        float beat = clamp(iBeat, 0.0, 1.0);
         float active = clamp(iActive, 0.0, 1.0);
 
-        // Center-anchored song-reactive dome + flanking liquid-silk shoulders
-        float centerX = 0.50 + 0.04 * sin(t * 0.62);
-        float leftX   = 0.23 + 0.08 * sin(t * 0.54 + 1.8);
-        float rightX  = 0.77 + 0.08 * cos(t * 0.58 + 3.4);
+        // 5 wide, creamy Gaussian spectrum lobes rising up and down with live frequency bands
+        float c0 = 0.14 + 0.028 * sin(t * 0.52 + 0.4);
+        float c1 = 0.32 + 0.032 * cos(t * 0.48 + 1.5);
+        float c2 = 0.50 + 0.026 * sin(t * 0.62);
+        float c3 = 0.68 + 0.032 * sin(t * 0.50 + 2.6);
+        float c4 = 0.86 + 0.028 * cos(t * 0.55 + 3.9);
 
-        float gCenter = gaussianDome(xWarped, centerX, 0.26 + 0.05 * midBeat);
-        float gLeft   = gaussianDome(xWarped, leftX,   0.25 + 0.03 * amp);
-        float gRight  = gaussianDome(xWarped, rightX,  0.25 + 0.03 * amp);
+        float g0 = gaussianDome(xWarped, c0, 0.17 + 0.03 * bass);
+        float g1 = gaussianDome(xWarped, c1, 0.18 + 0.03 * lowMid);
+        float g2 = gaussianDome(xWarped, c2, 0.22 + 0.04 * max(bass, beat));
+        float g3 = gaussianDome(xWarped, c3, 0.18 + 0.03 * highMid);
+        float g4 = gaussianDome(xWarped, c4, 0.17 + 0.03 * treble);
 
-        float centerCrest = (0.14 + mix(0.08, 0.64, midBeat) * gCenter) * mix(0.84, 1.14, fluidFlow);
-        float sideCrest   = (0.10 + mix(0.05, 0.38, amp) * (0.62 * gLeft + 0.62 * gRight)) * mix(0.80, 1.16, n1);
-        float combinedCrest = clamp(max(centerCrest, sideCrest * 0.88 + centerCrest * 0.24) * mix(0.50, 1.0, active), 0.05, 0.86);
+        float centerEnergy = clamp(bass * 0.58 + lowMid * 0.24 + beat * 0.46, 0.0, 1.0);
 
-        float upperFeather = smoothstep(0.99, 0.08, y);
-        float mistMask = exp(-pow(max(yWrapped / max(combinedCrest * 1.55, 0.12), 0.0001), 1.32)) * upperFeather;
-        float bodyMask = exp(-pow(max(yWrapped / max(combinedCrest, 0.06), 0.0001), 1.58)) * upperFeather;
-        float midPeakMask = exp(-pow(max(yWrapped / max(centerCrest * 0.92, 0.05), 0.0001), 1.72)) * gCenter * upperFeather;
+        // Dramatic dynamic vertical range: quiet passages sit low (~0.10), beat peaks surge up (~0.84)
+        float h0 = (0.09 + 0.64 * clamp(bass * 0.82 + lowMid * 0.24, 0.0, 1.0)) * g0;
+        float h1 = (0.10 + 0.68 * clamp(lowMid * 0.86 + bass * 0.24, 0.0, 1.0)) * g1;
+        float h2 = (0.11 + 0.75 * centerEnergy) * g2;
+        float h3 = (0.10 + 0.68 * clamp(highMid * 0.88 + lowMid * 0.20, 0.0, 1.0)) * g3;
+        float h4 = (0.09 + 0.64 * clamp(treble * 0.86 + highMid * 0.24, 0.0, 1.0)) * g4;
 
-        // Restrained Obsidian Luxury Listening Blue + single-pass smooth spectral mist
+        float crestL = smax(h0, h1, 0.14);
+        float crestR = smax(h3, h4, 0.14);
+        float crestSides = smax(crestL, crestR, 0.15);
+        float spectrumCrest = smax(h2, crestSides, 0.16);
+        float modulatedCrest = spectrumCrest * mix(0.86, 1.14, fluidFlow);
+        float combinedCrest = clamp((0.06 + modulatedCrest) * mix(0.40, 1.0, active), 0.04, 0.90);
+
+        float upperFeather = smoothstep(0.99, 0.06, y);
+        float mistMask = exp(-pow(max(yWrapped / max(combinedCrest * 1.48, 0.10), 0.0001), 1.35)) * upperFeather;
+        float bodyMask = exp(-pow(max(yWrapped / max(combinedCrest, 0.05), 0.0001), 1.62)) * upperFeather;
+        float peakHighlight = exp(-pow(max(yWrapped / max(combinedCrest * 0.86, 0.045), 0.0001), 1.85)) *
+            clamp(h2 * 1.15 + crestSides * 0.85, 0.0, 1.0) * upperFeather;
+
+        // Obsidian base -> Cobalt -> Vivid Gemini Blue -> Sky Cyan + continuous Aurora spectrum
         float3 obsidian   = float3(0.0275, 0.0314, 0.0431); // #07080B
         float3 cobaltHaze = float3(0.0588, 0.2392, 0.6000); // #0F3D99
         float3 geminiBlue = float3(0.1608, 0.4745, 1.0000); // #2979FF
         float3 skyCyan    = float3(0.4000, 0.8510, 1.0000); // #66D9FF
 
-        float3 blueMist = mix(cobaltHaze, geminiBlue, clamp(bodyMask * 1.05, 0.0, 1.0));
-        blueMist = mix(blueMist, skyCyan, clamp(midPeakMask * 0.82, 0.0, 1.0));
+        float3 blueMist = mix(cobaltHaze, geminiBlue, clamp(bodyMask * 1.08, 0.0, 1.0));
+        blueMist = mix(blueMist, skyCyan, clamp(peakHighlight * 0.88, 0.0, 1.0));
 
-        float spectralPhase = xWarped * 0.65 - t * 0.11 + (fluidFlow - 0.5) * 0.12;
+        float spectralPhase = xWarped * 0.78 - t * 0.14 + (fluidFlow - 0.5) * 0.14;
         float3 auroraMist = smoothAuroraSpectrum(spectralPhase);
-        float3 upperAuroraBlended = mix(auroraMist, mix(geminiBlue, skyCyan, 0.40), 0.26 * smoothstep(0.30, 0.90, y));
+        float3 upperAuroraBlended = mix(auroraMist, mix(geminiBlue, skyCyan, 0.45), 0.24 * smoothstep(0.28, 0.92, y));
         float3 waveColor = mix(blueMist, upperAuroraBlended, clamp(iAurora, 0.0, 1.0));
 
-        float intensity = mix(0.24, 0.94, active) * (0.70 + 0.36 * max(amp, midBeat));
-        float pocketShade = mix(0.84, 1.08, smoothstep(0.18, 0.85, n2));
+        float peakEnergy = max(max(bass, centerEnergy), max(highMid, treble));
+        float intensity = mix(0.24, 0.96, active) * (0.64 + 0.42 * max(amp, peakEnergy));
+        float pocketShade = mix(0.84, 1.10, smoothstep(0.16, 0.86, n2));
 
         float3 col = obsidian;
         col += waveColor * mistMask * 0.44 * intensity;
-        col = mix(col, waveColor * pocketShade, clamp(bodyMask * 0.76 * intensity, 0.0, 0.88));
-        col += mix(skyCyan, auroraMist, clamp(iAurora * 0.55, 0.0, 1.0)) * midPeakMask * 0.25 * intensity;
+        col = mix(col, waveColor * pocketShade, clamp(bodyMask * 0.80 * intensity, 0.0, 0.90));
+        col += mix(skyCyan, auroraMist, clamp(iAurora * 0.58, 0.0, 1.0)) * peakHighlight * 0.30 * intensity;
 
-        // Crisp luminous rim clinging cleanly to the bottom curve
-        float coreHeight = mix(0.032, 0.145, midBeat) * mix(0.55, 1.0, active) * mix(0.70, 1.22, gCenter);
-        float coreMask = exp(-pow(max(yWrapped / max(coreHeight, 0.018), 0.0001), 1.55));
+        // White-hot rim tracing the bottom edge and rising into live beat peaks
+        float localRimReach = clamp(0.026 + combinedCrest * 0.16 + beat * 0.055 * g2, 0.02, 0.22);
+        float coreHeight = localRimReach * mix(0.50, 1.0, active);
+        float coreMask = exp(-pow(max(yWrapped / max(coreHeight, 0.016), 0.0001), 1.55));
         float cornerGlow = cornerArcFactor * exp(-pow(max(yWrapped / 0.22, 0.0001), 1.45)) * 0.44 * intensity;
         coreMask = clamp(coreMask + cornerGlow * 0.40, 0.0, 1.0);
 
-        float3 iceWhite = mix(float3(0.8667, 0.9490, 1.0000), float3(1.0, 1.0, 1.0), clamp(coreMask * 1.25, 0.0, 1.0));
-        col = mix(col, iceWhite, clamp(coreMask * 0.90 * intensity, 0.0, 0.95));
+        float3 iceWhite = mix(float3(0.8667, 0.9490, 1.0000), float3(1.0, 1.0, 1.0), clamp(coreMask * 1.28, 0.0, 1.0));
+        col = mix(col, iceWhite, clamp(coreMask * 0.92 * intensity, 0.0, 0.96));
 
         float topSheen = exp(-uv.y * 28.0) * 0.04;
         col += float3(0.80, 0.88, 1.0) * topSheen;
@@ -217,7 +246,7 @@ private fun bakeMonochromeBlurredHaloBitmap(): ImageBitmap {
 
 /**
  * Pre-bakes ONE static 160x80 white Gaussian dome bitmap ONCE for API < 33 fallback so each
- * animation frame only issues 3 tinted drawImage() blits with ZERO per-frame Brush allocations.
+ * animation frame only issues tinted drawImage() blits with ZERO per-frame Brush allocations.
  */
 private fun bakeWhiteGaussianDomeBitmap(): ImageBitmap {
     val w = 160
@@ -247,7 +276,7 @@ private fun bakeWhiteGaussianDomeBitmap(): ImageBitmap {
  * - Obsidian `#07080B` luxury container with `28.dp` rounded corners & `0.8.dp` specular border
  * - Zero per-frame composable recompositions: animated state is read strictly inside `drawBehind`
  * - Pauses frame loop automatically when `!isPlaying` (after settle), covered (`paused`), or app lifecycle < RESUMED
- * - Android 13+ (API 33+): single-pass AGSL `RuntimeShader`
+ * - Android 13+ (API 33+): single-pass AGSL `RuntimeShader` with 5-lobe live frequency spectrum
  * - Android 12 & below (API < 33): static pre-baked white Gaussian dome `ImageBitmap` composited via `ColorFilter.tint`
  */
 @Composable
@@ -266,6 +295,10 @@ fun GeminiWavePill(
 ) {
     val smoothedAmpState = remember { mutableFloatStateOf(0.05f) }
     val smoothedBassState = remember { mutableFloatStateOf(0.05f) }
+    val smoothedLowMidState = remember { mutableFloatStateOf(0.05f) }
+    val smoothedHighMidState = remember { mutableFloatStateOf(0.05f) }
+    val smoothedTrebleState = remember { mutableFloatStateOf(0.05f) }
+    val smoothedBeatState = remember { mutableFloatStateOf(0.04f) }
     val waveTimeState = remember { mutableFloatStateOf(0f) }
 
     val smoothActiveState = animateFloatAsState(
@@ -288,11 +321,17 @@ fun GeminiWavePill(
 
     val perf = com.example.util.LocalPerformanceProfile.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    // Pre-allocated scratch buffer for zero-allocation PCM spectrum snapshots
+    val spectrumScratch = remember { FloatArray(6) }
 
     LaunchedEffect(isPlaying, paused, useRealtimeAudioMeter, perf.isLowRamDevice, trackTiming, lifecycleOwner) {
         if (paused) {
             smoothedAmpState.floatValue = 0.05f
             smoothedBassState.floatValue = 0.05f
+            smoothedLowMidState.floatValue = 0.05f
+            smoothedHighMidState.floatValue = 0.05f
+            smoothedTrebleState.floatValue = 0.05f
+            smoothedBeatState.floatValue = 0.04f
             return@LaunchedEffect
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -304,39 +343,65 @@ fun GeminiWavePill(
                     withFrameNanos { nanos ->
                         if (lastNanos != 0L) {
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                            val livePcmAmp = if (useRealtimeAudioMeter) SonoraAudioMeter.currentAmplitude(true) else -1f
-                            val livePcmBass = if (useRealtimeAudioMeter) SonoraAudioMeter.currentBassEnergy(true) else -1f
+                            val hasLivePcm = useRealtimeAudioMeter &&
+                                SonoraAudioMeter.readSpectrumInto(true, spectrumScratch)
 
-                            val targetA: Float
-                            val targetB: Float
-                            if (livePcmAmp >= 0f) {
-                                targetA = livePcmAmp
-                                targetB = if (livePcmBass >= 0f) livePcmBass else livePcmAmp
+                            val targetAmp: Float
+                            val targetBass: Float
+                            val targetLowMid: Float
+                            val targetHighMid: Float
+                            val targetTreble: Float
+                            val targetBeat: Float
+
+                            if (hasLivePcm) {
+                                targetAmp = spectrumScratch[0]
+                                targetBass = spectrumScratch[1]
+                                targetLowMid = spectrumScratch[2]
+                                targetHighMid = spectrumScratch[3]
+                                targetTreble = spectrumScratch[4]
+                                targetBeat = spectrumScratch[5]
                             } else if (amplitude > 0.08f && !useRealtimeAudioMeter) {
-                                targetA = amplitude.coerceIn(0f, 1f)
-                                targetB = bassEnergy.coerceIn(0f, 1f)
+                                val a = amplitude.coerceIn(0f, 1f)
+                                val b = bassEnergy.coerceIn(0f, 1f)
+                                targetAmp = a
+                                targetBass = b
+                                targetLowMid = (a * 0.92f).coerceIn(0f, 1f)
+                                targetHighMid = (a * 0.84f).coerceIn(0f, 1f)
+                                targetTreble = (a * 0.72f).coerceIn(0f, 1f)
+                                targetBeat = b
                             } else {
                                 simTime += dt
                                 val beatPhase = (simTime * beatsPerSec) % 1f
                                 val attack = (beatPhase / 0.14f).coerceIn(0f, 1f)
                                 val kick = attack * exp(-beatPhase * 4.0f)
                                 val halfBeat = 0.5f + 0.5f * cos(simTime * beatsPerSec * PI.toFloat() + 0.4f)
+                                val vocalWave = 0.5f + 0.5f * sin(simTime * 2.1f + trackTiming.first)
+                                val hatPulse = 0.5f + 0.5f * sin(simTime * beatsPerSec * 2f * PI.toFloat() + 1.1f)
                                 val swell = 0.5f + 0.5f * sin(simTime * 0.58f + trackTiming.first)
-                                val simLevel = (0.20f + kick * 0.52f + halfBeat.pow(1.6f) * 0.22f + swell * 0.20f)
-                                    .coerceIn(0.16f, 0.96f)
-                                targetA = simLevel
-                                targetB = (simLevel * 1.08f).coerceIn(0.18f, 1f)
+
+                                targetBass = (0.14f + kick * 0.68f + swell * 0.14f).coerceIn(0.10f, 0.96f)
+                                targetLowMid = (0.16f + halfBeat.pow(1.4f) * 0.52f + swell * 0.24f).coerceIn(0.12f, 0.92f)
+                                targetHighMid = (0.15f + vocalWave.pow(1.3f) * 0.54f + kick * 0.22f).coerceIn(0.10f, 0.90f)
+                                targetTreble = (0.12f + hatPulse.pow(1.8f) * 0.56f + swell * 0.20f).coerceIn(0.08f, 0.88f)
+                                targetBeat = (kick * 0.85f).coerceIn(0.05f, 0.95f)
+                                targetAmp = ((targetBass + targetLowMid + targetHighMid + targetTreble) * 0.25f)
+                                    .coerceIn(0.12f, 0.94f)
                             }
 
-                            val curA = smoothedAmpState.floatValue
-                            val curB = smoothedBassState.floatValue
-                            val rateA = if (targetA > curA) 0.46f else 0.16f
-                            val rateB = if (targetB > curB) 0.52f else 0.18f
-                            val nextA = curA + (targetA - curA) * rateA
-                            val nextB = curB + (targetB - curB) * rateB
-                            smoothedAmpState.floatValue = nextA
-                            smoothedBassState.floatValue = nextB
-                            waveTimeState.floatValue += dt * (1.02f + 0.68f * nextA)
+                            val nextAmp = smoothBand(smoothedAmpState.floatValue, targetAmp, 0.50f, 0.17f)
+                            val nextBass = smoothBand(smoothedBassState.floatValue, targetBass, 0.62f, 0.19f)
+                            val nextLowMid = smoothBand(smoothedLowMidState.floatValue, targetLowMid, 0.56f, 0.20f)
+                            val nextHighMid = smoothBand(smoothedHighMidState.floatValue, targetHighMid, 0.54f, 0.21f)
+                            val nextTreble = smoothBand(smoothedTrebleState.floatValue, targetTreble, 0.58f, 0.23f)
+                            val nextBeat = smoothBand(smoothedBeatState.floatValue, targetBeat, 0.68f, 0.16f)
+
+                            smoothedAmpState.floatValue = nextAmp
+                            smoothedBassState.floatValue = nextBass
+                            smoothedLowMidState.floatValue = nextLowMid
+                            smoothedHighMidState.floatValue = nextHighMid
+                            smoothedTrebleState.floatValue = nextTreble
+                            smoothedBeatState.floatValue = nextBeat
+                            waveTimeState.floatValue += dt * (1.02f + 0.72f * maxOf(nextAmp, nextBeat))
                         }
                         lastNanos = nanos
                     }
@@ -351,6 +416,10 @@ fun GeminiWavePill(
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.04f)
                             smoothedAmpState.floatValue += (0.05f - smoothedAmpState.floatValue) * 0.18f
                             smoothedBassState.floatValue += (0.05f - smoothedBassState.floatValue) * 0.18f
+                            smoothedLowMidState.floatValue += (0.05f - smoothedLowMidState.floatValue) * 0.18f
+                            smoothedHighMidState.floatValue += (0.05f - smoothedHighMidState.floatValue) * 0.18f
+                            smoothedTrebleState.floatValue += (0.05f - smoothedTrebleState.floatValue) * 0.18f
+                            smoothedBeatState.floatValue += (0.04f - smoothedBeatState.floatValue) * 0.18f
                             waveTimeState.floatValue += dt * 0.22f
                         }
                         lastNanos = nanos
@@ -360,6 +429,10 @@ fun GeminiWavePill(
                 }
                 smoothedAmpState.floatValue = 0.05f
                 smoothedBassState.floatValue = 0.05f
+                smoothedLowMidState.floatValue = 0.05f
+                smoothedHighMidState.floatValue = 0.05f
+                smoothedTrebleState.floatValue = 0.05f
+                smoothedBeatState.floatValue = 0.04f
             }
         }
     }
@@ -392,12 +465,12 @@ fun GeminiWavePill(
             .fillMaxWidth()
             .drawBehind {
                 // Read animated states strictly inside drawBehind -> 0 composable recompositions!
-                val surge = maxOf(smoothedAmpState.floatValue, smoothedBassState.floatValue)
+                val surge = maxOf(smoothedAmpState.floatValue, smoothedBassState.floatValue, smoothedBeatState.floatValue)
                 val act = smoothActiveState.value
-                val glowAlpha = ((0.38f + 0.40f * surge) * (0.40f + 0.60f * act)).coerceIn(0f, 0.85f)
+                val glowAlpha = ((0.36f + 0.44f * surge) * (0.40f + 0.60f * act)).coerceIn(0f, 0.88f)
                 val sidePad = 18.dp.toPx()
                 val topPad = 6.dp.toPx()
-                val bottomDrop = 18.dp.toPx() + 5.dp.toPx() * surge
+                val bottomDrop = 16.dp.toPx() + 7.dp.toPx() * surge
                 val wPx = (size.width + sidePad * 2f).roundToInt().coerceAtLeast(1)
                 val hPx = (size.height * 0.70f + topPad + bottomDrop).roundToInt().coerceAtLeast(1)
                 val topOffset = (size.height * 0.30f - topPad).roundToInt()
@@ -425,6 +498,10 @@ fun GeminiWavePill(
                     timeProvider = { waveTimeState.floatValue },
                     amplitudeProvider = { smoothedAmpState.floatValue },
                     bassProvider = { smoothedBassState.floatValue },
+                    lowMidProvider = { smoothedLowMidState.floatValue },
+                    highMidProvider = { smoothedHighMidState.floatValue },
+                    trebleProvider = { smoothedTrebleState.floatValue },
+                    beatProvider = { smoothedBeatState.floatValue },
                     auroraProvider = { smoothAuroraState.value },
                     activeProvider = { smoothActiveState.value },
                     cornerRadius = cornerRadius
@@ -436,6 +513,10 @@ fun GeminiWavePill(
                     timeProvider = { waveTimeState.floatValue },
                     amplitudeProvider = { smoothedAmpState.floatValue },
                     bassProvider = { smoothedBassState.floatValue },
+                    lowMidProvider = { smoothedLowMidState.floatValue },
+                    highMidProvider = { smoothedHighMidState.floatValue },
+                    trebleProvider = { smoothedTrebleState.floatValue },
+                    beatProvider = { smoothedBeatState.floatValue },
                     auroraProvider = { smoothAuroraState.value },
                     activeProvider = { smoothActiveState.value }
                 )
@@ -448,12 +529,21 @@ fun GeminiWavePill(
     }
 }
 
+private fun smoothBand(current: Float, target: Float, attack: Float, release: Float): Float {
+    val rate = if (target > current) attack else release
+    return (current + (target - current) * rate).coerceIn(0f, 1f)
+}
+
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
 private fun Modifier.agslGeminiWave(
     timeProvider: () -> Float,
     amplitudeProvider: () -> Float,
     bassProvider: () -> Float,
+    lowMidProvider: () -> Float,
+    highMidProvider: () -> Float,
+    trebleProvider: () -> Float,
+    beatProvider: () -> Float,
     auroraProvider: () -> Float,
     activeProvider: () -> Float,
     cornerRadius: Dp
@@ -463,10 +553,17 @@ private fun Modifier.agslGeminiWave(
 
     return drawBehind {
         if (size.width <= 1f || size.height <= 1f) return@drawBehind
+        val bass = bassProvider().coerceIn(0f, 1f)
+        val lowMid = lowMidProvider().coerceIn(0f, 1f)
+        val highMid = highMidProvider().coerceIn(0f, 1f)
+        val treble = trebleProvider().coerceIn(0f, 1f)
+
         shader.setFloatUniform("iResolution", size.width, size.height)
         shader.setFloatUniform("iTime", timeProvider())
         shader.setFloatUniform("iAmp", amplitudeProvider().coerceIn(0f, 1f))
-        shader.setFloatUniform("iBass", bassProvider().coerceIn(0f, 1f))
+        shader.setFloatUniform("iBass", bass)
+        shader.setFloatUniform("iBands", bass, lowMid, highMid, treble)
+        shader.setFloatUniform("iBeat", beatProvider().coerceIn(0f, 1f))
         shader.setFloatUniform("iAurora", auroraProvider().coerceIn(0f, 1f))
         shader.setFloatUniform("iActive", activeProvider().coerceIn(0f, 1f))
         shader.setFloatUniform("iCornerPx", cornerRadius.toPx())
@@ -483,6 +580,10 @@ private fun Modifier.legacyCanvasGeminiWave(
     timeProvider: () -> Float,
     amplitudeProvider: () -> Float,
     bassProvider: () -> Float,
+    lowMidProvider: () -> Float,
+    highMidProvider: () -> Float,
+    trebleProvider: () -> Float,
+    beatProvider: () -> Float,
     auroraProvider: () -> Float,
     activeProvider: () -> Float
 ): Modifier {
@@ -491,8 +592,8 @@ private fun Modifier.legacyCanvasGeminiWave(
     val topFeatherBrush = remember {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to ObsidianPillBg.copy(alpha = 0.84f),
-                0.48f to ObsidianPillBg.copy(alpha = 0.22f),
+                0.0f to ObsidianPillBg.copy(alpha = 0.86f),
+                0.42f to ObsidianPillBg.copy(alpha = 0.18f),
                 1.0f to Color.Transparent
             )
         )
@@ -507,59 +608,93 @@ private fun Modifier.legacyCanvasGeminiWave(
 
         val time = timeProvider()
         val amp = amplitudeProvider().coerceIn(0f, 1f)
-        val b = maxOf(bassProvider().coerceIn(0f, 1f), amp * 0.85f)
+        val bass = bassProvider().coerceIn(0f, 1f)
+        val lowMid = lowMidProvider().coerceIn(0f, 1f)
+        val highMid = highMidProvider().coerceIn(0f, 1f)
+        val treble = trebleProvider().coerceIn(0f, 1f)
+        val beat = beatProvider().coerceIn(0f, 1f)
         val auroraMix = auroraProvider().coerceIn(0f, 1f)
         val act = activeProvider().coerceIn(0f, 1f)
-        val surge = (0.34f + 0.60f * maxOf(amp, b)) * (0.36f + 0.64f * act)
+        val activeScale = 0.34f + 0.66f * act
 
-        val centerFrac = 0.50f + 0.04f * sin(time * 0.62f)
-        val leftFrac = 0.24f + 0.07f * sin(time * 0.54f + 1.8f)
-        val rightFrac = 0.76f + 0.07f * cos(time * 0.58f + 3.4f)
+        val centerEnergy = maxOf(bass * 0.72f + beat * 0.40f, amp * 0.78f).coerceIn(0f, 1f)
 
-        val tintLeft = lerp(GeminiVividBlue, Color(0xFF2EE6A8), auroraMix * 0.72f)
-        val tintCenter = lerp(GeminiSkyCyan, Color(0xFF38E8FF), auroraMix * 0.65f)
-        val tintRight = lerp(GeminiCobaltHaze, Color(0xFF8B5CF6), auroraMix * 0.74f)
+        // 5 horizontally spread frequency domes with distinct up-and-down excursion (0.22x .. 0.96x)
+        val frac0 = 0.15f + 0.03f * sin(time * 0.52f + 0.4f)
+        val frac1 = 0.33f + 0.035f * cos(time * 0.48f + 1.5f)
+        val frac2 = 0.50f + 0.028f * sin(time * 0.62f)
+        val frac3 = 0.67f + 0.035f * sin(time * 0.50f + 2.6f)
+        val frac4 = 0.85f + 0.03f * cos(time * 0.55f + 3.9f)
 
-        val sideW = (w * 0.64f).roundToInt().coerceAtLeast(1)
-        val sideH = (h * (0.72f + 0.36f * amp)).roundToInt().coerceAtLeast(1)
-        val centerW = (w * 0.72f).roundToInt().coerceAtLeast(1)
-        val centerH = (h * (0.82f + 0.44f * b)).roundToInt().coerceAtLeast(1)
+        val tintBass = lerp(GeminiCobaltHaze, Color(0xFFFFB84D), auroraMix * 0.62f)
+        val tintLowMid = lerp(GeminiVividBlue, Color(0xFF2EE6A8), auroraMix * 0.74f)
+        val tintCenter = lerp(GeminiSkyCyan, Color(0xFF38E8FF), auroraMix * 0.66f)
+        val tintHighMid = lerp(GeminiVividBlue, Color(0xFF8B5CF6), auroraMix * 0.74f)
+        val tintTreble = lerp(GeminiCobaltHaze, Color(0xFFFF4D6D), auroraMix * 0.64f)
 
-        // 1. Left dome pass
+        val sideW = (w * 0.42f).roundToInt().coerceAtLeast(1)
+        val midW = (w * 0.46f).roundToInt().coerceAtLeast(1)
+        val centerW = (w * 0.56f).roundToInt().coerceAtLeast(1)
+
+        val h0 = (h * (0.22f + 0.72f * bass) * activeScale).roundToInt().coerceAtLeast(1)
+        val h1 = (h * (0.24f + 0.74f * lowMid) * activeScale).roundToInt().coerceAtLeast(1)
+        val h2 = (h * (0.26f + 0.78f * centerEnergy) * activeScale).roundToInt().coerceAtLeast(1)
+        val h3 = (h * (0.24f + 0.74f * highMid) * activeScale).roundToInt().coerceAtLeast(1)
+        val h4 = (h * (0.22f + 0.72f * treble) * activeScale).roundToInt().coerceAtLeast(1)
+
+        // 1. Far-left bass dome
         drawImage(
             image = domeBitmap,
-            dstOffset = IntOffset((w * leftFrac - sideW * 0.5f).roundToInt(), (h - sideH).roundToInt()),
-            dstSize = IntSize(sideW, sideH),
-            alpha = (0.56f * surge).coerceIn(0f, 1f),
-            colorFilter = ColorFilter.tint(tintLeft),
+            dstOffset = IntOffset((w * frac0 - sideW * 0.5f).roundToInt(), (h - h0).roundToInt()),
+            dstSize = IntSize(sideW, h0),
+            alpha = ((0.38f + 0.46f * bass) * activeScale).coerceIn(0f, 1f),
+            colorFilter = ColorFilter.tint(tintBass),
             filterQuality = FilterQuality.Low
         )
-        // 2. Right dome pass
+        // 2. Far-right treble dome
         drawImage(
             image = domeBitmap,
-            dstOffset = IntOffset((w * rightFrac - sideW * 0.5f).roundToInt(), (h - sideH).roundToInt()),
-            dstSize = IntSize(sideW, sideH),
-            alpha = (0.54f * surge).coerceIn(0f, 1f),
-            colorFilter = ColorFilter.tint(tintRight),
+            dstOffset = IntOffset((w * frac4 - sideW * 0.5f).roundToInt(), (h - h4).roundToInt()),
+            dstSize = IntSize(sideW, h4),
+            alpha = ((0.38f + 0.46f * treble) * activeScale).coerceIn(0f, 1f),
+            colorFilter = ColorFilter.tint(tintTreble),
             filterQuality = FilterQuality.Low
         )
-        // 3. Center surge pass
+        // 3. Inner-left low-mid dome
         drawImage(
             image = domeBitmap,
-            dstOffset = IntOffset((w * centerFrac - centerW * 0.5f).roundToInt(), (h - centerH).roundToInt()),
-            dstSize = IntSize(centerW, centerH),
-            alpha = (0.76f * surge).coerceIn(0f, 1f),
+            dstOffset = IntOffset((w * frac1 - midW * 0.5f).roundToInt(), (h - h1).roundToInt()),
+            dstSize = IntSize(midW, h1),
+            alpha = ((0.44f + 0.48f * lowMid) * activeScale).coerceIn(0f, 1f),
+            colorFilter = ColorFilter.tint(tintLowMid),
+            filterQuality = FilterQuality.Low
+        )
+        // 4. Inner-right high-mid dome
+        drawImage(
+            image = domeBitmap,
+            dstOffset = IntOffset((w * frac3 - midW * 0.5f).roundToInt(), (h - h3).roundToInt()),
+            dstSize = IntSize(midW, h3),
+            alpha = ((0.44f + 0.48f * highMid) * activeScale).coerceIn(0f, 1f),
+            colorFilter = ColorFilter.tint(tintHighMid),
+            filterQuality = FilterQuality.Low
+        )
+        // 5. Center beat/bass core dome
+        drawImage(
+            image = domeBitmap,
+            dstOffset = IntOffset((w * frac2 - centerW * 0.5f).roundToInt(), (h - h2).roundToInt()),
+            dstSize = IntSize(centerW, h2),
+            alpha = ((0.52f + 0.44f * centerEnergy) * activeScale).coerceIn(0f, 1f),
             colorFilter = ColorFilter.tint(tintCenter),
             filterQuality = FilterQuality.Low
         )
-        // 4. White-hot core rim along bottom edge
-        val rimW = (w * 0.68f).roundToInt().coerceAtLeast(1)
-        val rimH = (h * (0.28f + 0.16f * b)).roundToInt().coerceAtLeast(1)
+        // 6. White-hot core rim along bottom edge pulsing with beat
+        val rimW = (w * 0.66f).roundToInt().coerceAtLeast(1)
+        val rimH = (h * (0.14f + 0.24f * maxOf(centerEnergy, beat)) * activeScale).roundToInt().coerceAtLeast(1)
         drawImage(
             image = domeBitmap,
-            dstOffset = IntOffset((w * centerFrac - rimW * 0.5f).roundToInt(), (h - rimH).roundToInt()),
+            dstOffset = IntOffset((w * frac2 - rimW * 0.5f).roundToInt(), (h - rimH).roundToInt()),
             dstSize = IntSize(rimW, rimH),
-            alpha = (0.78f * surge).coerceIn(0f, 1f),
+            alpha = ((0.48f + 0.44f * maxOf(centerEnergy, beat)) * activeScale).coerceIn(0f, 1f),
             colorFilter = ColorFilter.tint(GeminiCoreIce),
             filterQuality = FilterQuality.Low
         )

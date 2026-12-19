@@ -342,16 +342,18 @@ fun FullPlayerOverlay(
                         )
                     )
                     if (auraModeEnabled) {
-                        val liveBoost = (0.32f + 0.58f * com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.22f)) * effectivePulse
+                        val liveAmp = com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.18f)
+                        val liveBass = com.example.player.SonoraAudioMeter.currentBassEnergy(playbackState.isPlaying).coerceAtLeast(0f)
+                        val liveBoost = (0.26f + 0.64f * maxOf(liveAmp, liveBass)) * effectivePulse
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    com.example.ui.theme.ElectricCyan.copy(alpha = 0.16f * liveBoost),
-                                    Color(0xFF2979FF).copy(alpha = 0.10f * liveBoost),
+                                    com.example.ui.theme.ElectricCyan.copy(alpha = 0.18f * liveBoost),
+                                    Color(0xFF2979FF).copy(alpha = 0.12f * liveBoost),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width * 0.50f, size.height * 0.98f),
-                                radius = size.width * 0.88f
+                                radius = size.width * 0.92f
                             )
                         )
                     }

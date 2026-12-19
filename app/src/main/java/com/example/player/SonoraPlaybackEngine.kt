@@ -89,6 +89,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     var isTransitioningTrack: Boolean = false
         private set
 
+    @Volatile
+    private var isLoadingTrackSetup: Boolean = false
+
     fun clearClosedState() {
         isClosedByUser = false
     }
@@ -617,7 +620,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 Player.STATE_IDLE -> {
                     bufferingStartedAtMs = 0L
                     totalVideoBufferingStartedAtMs = 0L
-                    if (playJob?.isActive != true && radioAdvanceJob?.isActive != true) {
+                    if (!isLoadingTrackSetup && playJob?.isActive != true && radioAdvanceJob?.isActive != true) {
                         releaseTransitionLocks()
                         _state.update { it.copy(isBuffering = false) }
                     }
@@ -1854,6 +1857,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     fun stopAndClear(stopService: Boolean = true) {
+        isLoadingTrackSetup = false
         playJob?.cancel()
         playJob = null
         videoSwitchJob?.cancel()
@@ -1996,39 +2000,41 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val track = _state.value.queue.getOrNull(index) ?: return
         val isRecovery = attemptStage > 0
         val wantsVideoMode = startInVideoMode && !isRecovery && track.isYouTubeVideoTrack()
-        acquireTransitionLocks()
-        playJob?.cancel()
-        videoSwitchJob?.cancel()
-        if (!isRecovery) {
-            auxJob?.cancel()
-            currentAttemptStage = 0
-            lastSeekTargetMs = 0L
-            lastSeekTimestampMs = 0L
-            lastGoodPlayingPositionMs = 0L
-            seekSnapRetried = false
-            currentResolvedStream = null
-            currentResolvedVideo = null
-            currentVideoTrackId = null
-            isPlayerLoadedWithVideoSource = false
-            triedVideoOptionIndices.clear()
-            failedVideoUrls.clear()
-            videoFreshReExtractCount = 0
-            pendingVideoSeekMs = 0L
-            pendingAudioSeekMs = 0L
-            sameStreamRetryCount = 0
-            skippedSegmentUuids.clear()
-            lastEndWarmupForTrackId = null
-            com.example.data.remote.YouTubeVideoClient.clearFailedClients(
-                BotBypassAudioResolver.extractVideoId(track)
-            )
-            // Keep playWhenReady = true across transitions so MediaSessionService retains foreground
-            // priority and WakeLock continuity when auto-advancing with screen off.
-            runCatching {
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
-                exoPlayer.playWhenReady = true
+        isLoadingTrackSetup = true
+        try {
+            acquireTransitionLocks()
+            playJob?.cancel()
+            videoSwitchJob?.cancel()
+            if (!isRecovery) {
+                auxJob?.cancel()
+                currentAttemptStage = 0
+                lastSeekTargetMs = 0L
+                lastSeekTimestampMs = 0L
+                lastGoodPlayingPositionMs = 0L
+                seekSnapRetried = false
+                currentResolvedStream = null
+                currentResolvedVideo = null
+                currentVideoTrackId = null
+                isPlayerLoadedWithVideoSource = false
+                triedVideoOptionIndices.clear()
+                failedVideoUrls.clear()
+                videoFreshReExtractCount = 0
+                pendingVideoSeekMs = 0L
+                pendingAudioSeekMs = 0L
+                sameStreamRetryCount = 0
+                skippedSegmentUuids.clear()
+                lastEndWarmupForTrackId = null
+                com.example.data.remote.YouTubeVideoClient.clearFailedClients(
+                    BotBypassAudioResolver.extractVideoId(track)
+                )
+                // Keep playWhenReady = true across transitions so MediaSessionService retains foreground
+                // priority and WakeLock continuity when auto-advancing with screen off.
+                runCatching {
+                    exoPlayer.stop()
+                    exoPlayer.clearMediaItems()
+                    exoPlayer.playWhenReady = true
+                }
             }
-        }
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -2250,6 +2256,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
         }
+        } finally {
+            isLoadingTrackSetup = false
+        }
     }
 
     private fun buildMediaMetadata(track: Track): MediaMetadata {
@@ -2313,10 +2322,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         runCatching {
             val serviceIntent = Intent(appContext, SonoraPlaybackService::class.java)
             androidx.core.content.ContextCompat.startForegroundService(appContext, serviceIntent)
-        }.onFailure {
-            runCatching {
-                appContext.startService(Intent(appContext, SonoraPlaybackService::class.java))
-            }
+        }.onFailure { err ->
+            Log.d("SonoraPlayer", "Deferred foreground start while backgrounded (MediaController keeps service bound): ${err.message}")
         }
     }
 

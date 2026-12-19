@@ -1235,7 +1235,7 @@ object YouTubeVideoClient {
                         VideoQualityOption(
                             label = label,
                             height = h,
-                            videoUrl = vs.url!!,
+                            videoUrl = vs.url.orEmpty(),
                             audioUrl = null,
                             isHls = false
                         )

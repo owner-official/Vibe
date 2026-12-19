@@ -617,6 +617,104 @@ class PlaybackEngineEnhancementsTest {
         com.example.player.SonoraAudioMeter.reset()
         assertEquals(-1f, com.example.player.SonoraAudioMeter.currentAmplitude(isPlaying = true), 0.0001f)
     }
+
+    @Test
+    fun sonoraAudioMeter_separatesBassAndTrebleBands_andDropsOnQuietPassages() {
+        com.example.player.SonoraAudioMeter.reset()
+        com.example.player.SonoraAudioMeter.flush(
+            sampleRateHz = 44_100,
+            channelCount = 2,
+            encoding = androidx.media3.common.C.ENCODING_PCM_16BIT
+        )
+
+        val frames = 1024
+        val bassBuf = java.nio.ByteBuffer.allocate(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val sample = (kotlin.math.sin(2.0 * kotlin.math.PI * 95.0 * i / 44_100.0) * 22_000.0).toInt().toShort()
+            bassBuf.putShort(sample)
+            bassBuf.putShort(sample)
+        }
+        bassBuf.flip()
+        com.example.player.SonoraAudioMeter.handleBuffer(bassBuf)
+
+        val bassSnapshot = FloatArray(6)
+        assertTrue(com.example.player.SonoraAudioMeter.readSpectrumInto(isPlaying = true, bassSnapshot))
+        assertTrue(
+            "Expected 95 Hz bass (${bassSnapshot[1]}) > treble (${bassSnapshot[4]})",
+            bassSnapshot[1] > bassSnapshot[4] * 1.4f
+        )
+
+        // Quiet passage right after peak should noticeably reduce amplitude (up-and-down bounce)
+        repeat(6) {
+            val quietBuf = java.nio.ByteBuffer.allocate(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until frames) {
+                val sample = (kotlin.math.sin(2.0 * kotlin.math.PI * 95.0 * i / 44_100.0) * 1_400.0).toInt().toShort()
+                quietBuf.putShort(sample)
+                quietBuf.putShort(sample)
+            }
+            quietBuf.flip()
+            com.example.player.SonoraAudioMeter.handleBuffer(quietBuf)
+        }
+        val quietAmp = com.example.player.SonoraAudioMeter.currentAmplitude(isPlaying = true)
+        assertTrue(
+            "Expected quiet passage amplitude ($quietAmp) < peak (${bassSnapshot[0]})",
+            quietAmp < bassSnapshot[0] * 0.7f
+        )
+
+        // Reset and feed a crisp 5 kHz treble sine wave
+        com.example.player.SonoraAudioMeter.reset()
+        com.example.player.SonoraAudioMeter.flush(
+            sampleRateHz = 44_100,
+            channelCount = 2,
+            encoding = androidx.media3.common.C.ENCODING_PCM_16BIT
+        )
+        val trebleBuf = java.nio.ByteBuffer.allocate(frames * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until frames) {
+            val sample = (kotlin.math.sin(2.0 * kotlin.math.PI * 5_000.0 * i / 44_100.0) * 20_000.0).toInt().toShort()
+            trebleBuf.putShort(sample)
+            trebleBuf.putShort(sample)
+        }
+        trebleBuf.flip()
+        com.example.player.SonoraAudioMeter.handleBuffer(trebleBuf)
+
+        val trebleSnapshot = FloatArray(6)
+        assertTrue(com.example.player.SonoraAudioMeter.readSpectrumInto(isPlaying = true, trebleSnapshot))
+        assertTrue(
+            "Expected 5 kHz treble (${trebleSnapshot[4]}) > bass (${trebleSnapshot[1]})",
+            trebleSnapshot[4] > trebleSnapshot[1] * 1.5f
+        )
+        assertFalse(com.example.player.SonoraAudioMeter.readSpectrumInto(isPlaying = false, trebleSnapshot))
+    }
+
+    @Test
+    fun botBypassAudioResolver_evictCachedTrackStream_clearsDownloadFastCache() {
+        val track = com.example.model.Track(
+            id = "cache_evict_track_1",
+            title = "Cache Evict Track",
+            artistId = "a1",
+            artistName = "Artist",
+            streamUrl = "yt://evict123456",
+            durationSeconds = 180,
+            source = com.example.model.TrackSource.YOUTUBE_MUSIC
+        )
+        val stream = com.example.model.ResolvedAudioStream(
+            url = "https://example.com/audio.m4a",
+            resolvedVia = "TestEngine",
+            audioCodecLabel = "M4A"
+        )
+        com.example.data.remote.BotBypassAudioResolver.putResolvedStreamCache(
+            key = "v2|${track.id}|HIGH|AUTO",
+            stream = stream
+        )
+        assertTrue(
+            com.example.data.remote.BotBypassAudioResolver.findFastCachedDownloadCandidate(track).isNotEmpty()
+        )
+
+        com.example.data.remote.BotBypassAudioResolver.evictCachedTrackStream(track.id, "evict123456")
+        assertTrue(
+            com.example.data.remote.BotBypassAudioResolver.findFastCachedDownloadCandidate(track).isEmpty()
+        )
+    }
 }
 
 

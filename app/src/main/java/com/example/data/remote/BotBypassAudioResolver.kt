@@ -1026,7 +1026,7 @@ object BotBypassAudioResolver {
                 }
             }
             if (rescueWinner != null) {
-                resolvedStreamCache[streamCacheKey] = CachedStreamEntry(rescueWinner, System.currentTimeMillis())
+                putResolvedStreamCache(streamCacheKey, rescueWinner)
                 return rescueWinner
             }
         }
@@ -1044,7 +1044,7 @@ object BotBypassAudioResolver {
                 BYPASS_TAG,
                 "Using best extracted audio fallback after probe misses for '${track.title}' via ${bestSoftFallback.resolvedVia} (${bestSoftFallback.audioCodecLabel})"
             )
-            resolvedStreamCache[streamCacheKey] = CachedStreamEntry(bestSoftFallback, System.currentTimeMillis())
+            putResolvedStreamCache(streamCacheKey, bestSoftFallback)
             return bestSoftFallback
         }
 

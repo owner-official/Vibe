@@ -1123,6 +1123,9 @@ class MusicRepository(
                     }
                 },
                 resolveFallbackCandidates = {
+                    val vid = BotBypassAudioResolver.extractVideoId(track)
+                    BotBypassAudioResolver.evictCachedTrackStream(track.id, vid)
+                    com.example.data.local.AppCacheManager.evictResolvedStreamsForTrack(track.id)
                     BotBypassAudioResolver.resolveDownloadCandidates(
                         track = track,
                         preferredPipedBaseUrl = pipedBaseUrl,
