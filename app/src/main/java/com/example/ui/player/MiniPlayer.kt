@@ -1,13 +1,8 @@
 package com.example.ui.player
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -53,7 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -238,7 +233,7 @@ fun MiniPlayerBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = if (!perf.isLowRamDevice) {
                                     Modifier.basicMarquee(
-                                        iterations = Int.MAX_VALUE,
+                                        iterations = 1,
                                         initialDelayMillis = 1600,
                                         repeatDelayMillis = 2200
                                     )
@@ -393,26 +388,28 @@ fun MiniPlayerBar(
             modifier = sharedPillModifier
                 .clip(pillShape)
                 .background(containerBg)
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.05f),
-                                Color.Transparent
-                            )
+                .drawWithCache {
+                    val topGlossBrush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.05f),
+                            Color.Transparent
                         )
                     )
-                    if (isDynamic) {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentTint.copy(alpha = 0.09f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.18f, size.height * 0.50f),
-                                radius = size.width * 0.52f
-                            )
+                    val dynamicRadialBrush = if (isDynamic) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                accentTint.copy(alpha = 0.09f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.18f, size.height * 0.50f),
+                            radius = size.width * 0.52f
                         )
+                    } else null
+                    onDrawBehind {
+                        drawRect(brush = topGlossBrush)
+                        if (dynamicRadialBrush != null) {
+                            drawRect(brush = dynamicRadialBrush)
+                        }
                     }
                 }
                 .border(
@@ -432,33 +429,17 @@ private fun LiquidBreathingOrb(
     primaryColor: Color,
     haloColor: Color
 ) {
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val pulseState = if (perf.enableAmbientAnimations) {
-        val inf = rememberInfiniteTransition(label = "liquid_live_orb")
-        inf.animateFloat(
-            initialValue = 0.55f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "orb_pulse"
-        )
-    } else null
-
     Canvas(modifier = Modifier.size(10.dp)) {
-        val pulse = pulseState?.value ?: 0.85f
         val c = Offset(size.width / 2f, size.height / 2f)
-        // Zero per-frame Brush allocation: layered translucent circles
         drawCircle(
-            color = haloColor.copy(alpha = 0.30f * pulse),
+            color = haloColor.copy(alpha = 0.28f),
             center = c,
-            radius = size.minDimension * 0.54f
+            radius = size.minDimension * 0.52f
         )
         drawCircle(
             color = primaryColor,
             center = c,
-            radius = 2.6.dp.toPx() * (0.85f + 0.15f * pulse)
+            radius = 2.6.dp.toPx()
         )
     }
 }
@@ -472,18 +453,8 @@ private fun MiniPlayerProgressFilament(
     controlAccent: Color,
     controlRim: Color
 ) {
-    // Isolated leaf composable — collects 260ms progress ticks without recomposing MiniPlayerBar!
-    val liveProgress = if (progressFlow != null) {
-        progressFlow.collectAsStateWithLifecycle().value
-    } else {
-        PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
-    }
-    val rawProgress = if (liveProgress.durationMs > 0L) {
-        (liveProgress.positionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-    val rawBuffered = if (liveProgress.durationMs > 0L) {
-        (liveProgress.bufferedPositionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(rawProgress, 1f)
-    } else 0f
+    // Collected as a State handle and read strictly inside Canvas draw phase -> zero recompositions!
+    val liveProgressState = progressFlow?.collectAsStateWithLifecycle()
 
     val fillBrush = remember(controlAccent) {
         Brush.horizontalGradient(
@@ -500,6 +471,15 @@ private fun MiniPlayerProgressFilament(
             .padding(start = 26.dp, end = 26.dp, bottom = 3.dp)
             .height(2.dp)
     ) {
+        val liveProgress = liveProgressState?.value
+            ?: PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
+        val rawProgress = if (liveProgress.durationMs > 0L) {
+            (liveProgress.positionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+        val rawBuffered = if (liveProgress.durationMs > 0L) {
+            (liveProgress.bufferedPositionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(rawProgress, 1f)
+        } else 0f
+
         val h = size.height
         val radius = CornerRadius(h / 2f, h / 2f)
         drawRoundRect(

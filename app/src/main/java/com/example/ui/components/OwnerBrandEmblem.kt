@@ -1,12 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,7 +30,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -54,7 +46,6 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.IvoryText
 import com.example.ui.theme.MutedSilver
 import com.example.ui.theme.ObsidianBg
-import kotlin.math.pow
 
 private val LuxurySapphireRingColors = listOf(
     Color(0xFF66D9FF), // Ice Cyan
@@ -79,28 +70,6 @@ fun OwnerRgbLogoOrb(
     auraModeEnabled: Boolean = com.example.ui.theme.LocalAuraModeEnabled.current,
     ringWidth: Dp = 1.8.dp
 ) {
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val animateOrb = auraModeEnabled && perf.enableAmbientAnimations
-    val orbTransition = if (animateOrb) rememberInfiniteTransition(label = "owner_luxury_orb") else null
-    val spinState = orbTransition?.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 4200 else 6500, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rgb_ring_spin"
-    )
-    val waveState = orbTransition?.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isPlaying) 2400 else 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "rgb_wave_phase"
-    )
-
     val spectrum = remember(accentColor, auraModeEnabled) {
         if (auraModeEnabled) {
             LuxurySapphireRingColors
@@ -113,7 +82,7 @@ fun OwnerRgbLogoOrb(
         }
     }
 
-    // Remembered SweepGradient Brush — zero per-frame allocations!
+    // Remembered SweepGradient Brush — zero per-frame allocations or 60 FPS TopBar repaints
     val ringSweepBrush = remember(spectrum) { Brush.sweepGradient(colors = spectrum) }
     val topSpecularBrush = remember {
         Brush.verticalGradient(
@@ -125,47 +94,34 @@ fun OwnerRgbLogoOrb(
         modifier = modifier
             .size(size)
             .drawBehind {
-                val wavePhase = waveState?.value ?: 0.35f
                 val baseRadius = this.size.minDimension / 2f
                 val boost = if (isPlaying) 1.0f else 0.72f
 
-                // Subtle static ambient ring behind border (zero Brush allocations per frame)
                 drawCircle(
                     color = (if (auraModeEnabled) ElectricCyan else accentColor).copy(alpha = 0.14f * boost),
                     radius = baseRadius * 1.18f,
                     center = center
                 )
 
-                // Single clean expanding sapphire pulse wave in Aura Mode
-                if (auraModeEnabled && showWaves && perf.enableAmbientAnimations) {
-                    val maxSpread = baseRadius * 0.46f
-                    val waveRadius = baseRadius * 0.96f + maxSpread * wavePhase
-                    val fadeIn = (wavePhase / 0.16f).coerceIn(0f, 1f)
-                    val fadeOut = (1f - wavePhase).pow(2.0f)
-                    val alpha = (fadeIn * fadeOut * 0.40f * boost).coerceIn(0f, 0.45f)
-                    if (alpha > 0.01f) {
-                        drawCircle(
-                            color = ElectricCyan.copy(alpha = alpha),
-                            radius = waveRadius,
-                            center = center,
-                            style = Stroke(width = 1.4.dp.toPx())
-                        )
-                    }
+                if (auraModeEnabled && showWaves) {
+                    drawCircle(
+                        color = ElectricCyan.copy(alpha = 0.24f * boost),
+                        radius = baseRadius * 1.24f,
+                        center = center,
+                        style = Stroke(width = 1.2.dp.toPx())
+                    )
                 }
             }
             .drawWithContent {
                 drawContent()
-                val spinDeg = spinState?.value ?: 0f
                 val strokePx = ringWidth.toPx()
                 val ringRadius = (this.size.minDimension - strokePx) / 2f
-                rotate(degrees = spinDeg, pivot = center) {
-                    drawCircle(
-                        brush = ringSweepBrush,
-                        radius = ringRadius,
-                        center = center,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
-                    )
-                }
+                drawCircle(
+                    brush = ringSweepBrush,
+                    radius = ringRadius,
+                    center = center,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                )
                 drawArc(
                     brush = topSpecularBrush,
                     startAngle = -140f,
@@ -253,19 +209,6 @@ fun OwnerBrandTitle(
     modifier: Modifier = Modifier
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val livePulseState = if ((isPlaying || auraModeEnabled) && perf.enableAmbientAnimations) {
-        val transition = rememberInfiniteTransition(label = "brand_sub_pulse")
-        transition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "live_dot_pulse"
-        )
-    } else null
 
     Row(
         modifier = modifier.padding(start = 2.dp),
@@ -323,9 +266,8 @@ fun OwnerBrandTitle(
                     modifier = Modifier
                         .size(6.dp)
                         .drawBehind {
-                            val pulse = livePulseState?.value ?: 0.85f
                             drawCircle(
-                                color = dotBaseColor.copy(alpha = if (auraModeEnabled || isPlaying) pulse else 0.72f),
+                                color = dotBaseColor.copy(alpha = if (auraModeEnabled || isPlaying) 0.96f else 0.72f),
                                 radius = size.minDimension / 2f
                             )
                         }

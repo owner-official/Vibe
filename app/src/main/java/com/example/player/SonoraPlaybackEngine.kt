@@ -629,7 +629,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            attachEqualizer(audioSessionId)
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0 && _state.value.audioSessionId != audioSessionId) {
+                _state.update { it.copy(audioSessionId = audioSessionId) }
+            }
+            if (hasActiveEqualizerAdjustments()) {
+                attachEqualizer(audioSessionId)
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1815,7 +1820,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     fun applyEqualizerPreset(preset: EqualizerPreset) {
         _state.update { it.copy(eqPreset = preset, eqBands = preset.bandGainsDb) }
-        applyBandLevelsToAudioFx(preset.bandGainsDb)
+        if (hasActiveEqualizerAdjustments(_state.value)) {
+            ensureEqualizerAttached()
+            applyBandLevelsToAudioFx(preset.bandGainsDb)
+        } else {
+            releaseEqualizerIfIdle()
+        }
     }
 
     fun setEqualizerBand(bandIndex: Int, gainDb: Float) {
@@ -1823,7 +1833,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (bandIndex !in currentBands.indices) return
         currentBands[bandIndex] = gainDb.coerceIn(-10f, 10f)
         _state.update { it.copy(eqBands = currentBands) }
-        applyBandLevelsToAudioFx(currentBands)
+        if (hasActiveEqualizerAdjustments(_state.value)) {
+            ensureEqualizerAttached()
+            applyBandLevelsToAudioFx(currentBands)
+        } else {
+            releaseEqualizerIfIdle()
+        }
     }
 
     fun startSleepTimer(minutes: Int) {
@@ -2327,8 +2342,27 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
     }
 
+    private fun hasActiveEqualizerAdjustments(state: PlaybackState = _state.value): Boolean {
+        return state.eqPreset != EqualizerPreset.FLAT ||
+            state.eqBands.any { kotlin.math.abs(it) >= 0.05f }
+    }
+
+    private fun releaseEqualizerIfIdle() {
+        runCatching {
+            equalizer?.enabled = false
+            equalizer?.release()
+        }
+        equalizer = null
+    }
+
     private fun ensureEqualizerAttached() {
         val sessionId = exoPlayer.audioSessionId
+        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0 && _state.value.audioSessionId != sessionId) {
+            _state.update { it.copy(audioSessionId = sessionId) }
+        }
+        if (!hasActiveEqualizerAdjustments()) {
+            return
+        }
         if (equalizer == null && sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId != 0) {
             attachEqualizer(sessionId)
         }
@@ -2339,6 +2373,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (_state.value.audioSessionId != audioSessionId) {
             _state.update { it.copy(audioSessionId = audioSessionId) }
         }
+        if (!hasActiveEqualizerAdjustments()) return
         runCatching {
             equalizer?.release()
             equalizer = Equalizer(0, audioSessionId).apply {

@@ -627,7 +627,7 @@ private fun fillSplinePath(
     }
 }
 
-private fun fastStackBlur(source: Bitmap, radius: Int): Bitmap? {
+internal fun fastStackBlur(source: Bitmap, radius: Int): Bitmap? {
     if (radius < 1) return null
     val w = source.width
     val h = source.height

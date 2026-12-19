@@ -1,17 +1,13 @@
 package com.example.ui.player
 
 import android.os.Build
+import android.graphics.drawable.BitmapDrawable
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode as AnimRepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -21,6 +17,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
@@ -93,18 +90,17 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -119,9 +115,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.exoplayer.ExoPlayer
-import coil.compose.AsyncImage
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.imageLoader
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.R
 import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
@@ -135,6 +132,10 @@ import com.example.player.SonoraPlaybackEngine
 import com.example.ui.components.ArtworkImage
 import com.example.ui.theme.LocalCoverPalette
 import com.example.util.ArtworkUrlHelper
+import com.example.viewmodel.PlaybackProgress
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * Flagship Full-Screen Music & Video Player (Apple Music / YouTube Music / Tidal Ultra aesthetic):
@@ -152,6 +153,7 @@ import com.example.util.ArtworkUrlHelper
 fun FullPlayerOverlay(
     playbackEngine: SonoraPlaybackEngine,
     playbackState: PlaybackState,
+    progressFlow: StateFlow<PlaybackProgress>? = null,
     currentQuality: AudioQualityPreference,
     currentFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
     radioAutoplayEnabled: Boolean = true,
@@ -212,21 +214,6 @@ fun FullPlayerOverlay(
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = true)
 
     val perf = com.example.util.LocalPerformanceProfile.current
-    // Subtle organic ambient breathing read ONLY inside drawBehind to avoid 60 FPS recompositions
-    val auraPulseState = if (playbackState.isPlaying && perf.enableAmbientAnimations) {
-        val ambientTransition = rememberInfiniteTransition(label = "ambient_aura")
-        ambientTransition.animateFloat(
-            initialValue = 0.92f,
-            targetValue = 1.08f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(4200, easing = FastOutSlowInEasing),
-                repeatMode = AnimRepeatMode.Reverse
-            ),
-            label = "aura_pulse"
-        )
-    } else {
-        null
-    }
 
     // Signature Apple Music spring scale: artwork breathes out when playing, settles softly when paused
     val artScale by animateFloatAsState(
@@ -241,16 +228,9 @@ fun FullPlayerOverlay(
         label = "like_scale"
     )
 
-    var isScrubbing by remember(track.id) { mutableStateOf(false) }
-    var scrubFraction by remember(track.id) { mutableFloatStateOf(0f) }
     val effectiveDurationMs = playbackState.durationMs
         .takeIf { it > 0L }
         ?: (track.durationSeconds.toLong() * 1000L)
-    val durationFloat = effectiveDurationMs.coerceAtLeast(1L).toFloat()
-    val liveFraction = (playbackState.positionMs.toFloat() / durationFloat).coerceIn(0f, 1f)
-    val bufferedFraction = (playbackState.bufferedPositionMs.toFloat() / durationFloat).coerceIn(liveFraction, 1f)
-    val activeFraction = if (isScrubbing) scrubFraction else liveFraction
-    val displayPosMs = if (isScrubbing) (scrubFraction * durationFloat).toLong() else playbackState.positionMs
 
     val onPlayerPrimary = Color.White
     val onPlayerSecondary = Color.White.copy(alpha = 0.70f)
@@ -269,93 +249,84 @@ fun FullPlayerOverlay(
             )
             .testTag("full_player_screen")
     ) {
-        // Layer 1: Full-Bleed Blurred Album Cover Backdrop (decode at compact blur resolution to save ~95% GPU/RAM!)
+        // Layer 1: Once-per-track 64px software-stack-blurred album backdrop (zero live RenderEffect GPU blur cost!)
         val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
-        if (backdropArtModel != null) {
-            val ctx = LocalContext.current
-            val backdropReq = remember(backdropArtModel, ctx, perf.backdropBlurSourcePx, perf.coilCrossfadeMs) {
-                ImageRequest.Builder(ctx)
-                    .data(backdropArtModel)
-                    .size(perf.backdropBlurSourcePx)
-                    .crossfade(if (perf.isLowRamDevice) 0 else 280)
-                    .allowRgb565(true)
-                    .build()
+        val ctx = LocalContext.current
+        var blurredBackdropBitmap by remember(backdropArtModel) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(backdropArtModel) {
+            if (backdropArtModel == null) {
+                blurredBackdropBitmap = null
+                return@LaunchedEffect
             }
-            AsyncImage(
-                model = backdropReq,
+            blurredBackdropBitmap = withContext(Dispatchers.Default) {
+                runCatching {
+                    val req = ImageRequest.Builder(ctx)
+                        .data(backdropArtModel)
+                        .size(64, 64)
+                        .allowHardware(false)
+                        .build()
+                    val res = ctx.imageLoader.execute(req)
+                    val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                    if (bmp != null) {
+                        (fastStackBlur(bmp, radius = 14) ?: bmp).asImageBitmap()
+                    } else null
+                }.getOrNull()
+            }
+        }
+        blurredBackdropBitmap?.let { blurredImg ->
+            Image(
+                bitmap = blurredImg,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
-                    .scale(1.55f)
-                    .then(
-                        if (perf.supportsCheapBlur) {
-                            Modifier.blur(104.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .alpha(
-                        when {
-                            auraModeEnabled && perf.supportsCheapBlur -> 0.54f
-                            perf.supportsCheapBlur -> 0.78f
-                            else -> 0.24f
-                        }
-                    )
+                    .alpha(if (auraModeEnabled) 0.56f else 0.78f)
             )
         }
 
-        // Layer 2: Cinematic Frosted Scrim + Adaptive Depth (+ Aura Mode bottom horizon glow)
+        // Layer 2: Cinematic Frosted Scrim + Cached Adaptive Depth (+ Aura bottom horizon glow)
+        val topRadialColor = if (auraModeEnabled) accentGlow else wavePalette.wavePrimary
+        val midRadialColor = if (auraModeEnabled) secondaryGlow else wavePalette.waveSecondary
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    val effectivePulse = auraPulseState?.value ?: 0.95f
-                    drawRect(
-                        brush = Brush.radialGradient(
+                .drawWithCache {
+                    val topRadial = Brush.radialGradient(
+                        colors = listOf(topRadialColor.copy(alpha = 0.25f), Color.Transparent),
+                        center = Offset(size.width * 0.24f, size.height * 0.22f),
+                        radius = size.width * 0.95f
+                    )
+                    val midRadial = Brush.radialGradient(
+                        colors = listOf(midRadialColor.copy(alpha = 0.19f), Color.Transparent),
+                        center = Offset(size.width * 0.84f, size.height * 0.56f),
+                        radius = size.width * 0.85f
+                    )
+                    val darkScrim = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Black.copy(alpha = 0.22f),
+                            0.45f to Color.Black.copy(alpha = 0.40f),
+                            0.82f to Color.Black.copy(alpha = 0.72f),
+                            1.0f to Color.Black.copy(alpha = 0.88f)
+                        )
+                    )
+                    val auraHorizon = if (auraModeEnabled) {
+                        Brush.radialGradient(
                             colors = listOf(
-                                (if (auraModeEnabled) accentGlow else wavePalette.wavePrimary).copy(alpha = 0.26f * effectivePulse),
+                                com.example.ui.theme.ElectricCyan.copy(alpha = 0.16f),
+                                Color(0xFF2979FF).copy(alpha = 0.10f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.24f, size.height * 0.22f),
-                            radius = size.width * 0.95f
+                            center = Offset(size.width * 0.50f, size.height * 0.98f),
+                            radius = size.width * 0.92f
                         )
-                    )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                (if (auraModeEnabled) secondaryGlow else wavePalette.waveSecondary).copy(alpha = 0.20f * effectivePulse),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.84f, size.height * 0.56f),
-                            radius = size.width * 0.85f
-                        )
-                    )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.22f),
-                                0.45f to Color.Black.copy(alpha = 0.40f),
-                                0.82f to Color.Black.copy(alpha = 0.72f),
-                                1.0f to Color.Black.copy(alpha = 0.88f)
-                            )
-                        )
-                    )
-                    if (auraModeEnabled) {
-                        val liveAmp = com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.18f)
-                        val liveBass = com.example.player.SonoraAudioMeter.currentBassEnergy(playbackState.isPlaying).coerceAtLeast(0f)
-                        val liveBoost = (0.26f + 0.64f * maxOf(liveAmp, liveBass)) * effectivePulse
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    com.example.ui.theme.ElectricCyan.copy(alpha = 0.18f * liveBoost),
-                                    Color(0xFF2979FF).copy(alpha = 0.12f * liveBoost),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.50f, size.height * 0.98f),
-                                radius = size.width * 0.92f
-                            )
-                        )
+                    } else null
+                    onDrawBehind {
+                        drawRect(brush = topRadial)
+                        drawRect(brush = midRadial)
+                        drawRect(brush = darkScrim)
+                        if (auraHorizon != null) {
+                            drawRect(brush = auraHorizon)
+                        }
                     }
                 }
         )
@@ -512,7 +483,8 @@ fun FullPlayerOverlay(
                                 InlineLyricsStageCard(
                                     lyrics = playbackState.lyrics,
                                     isLoadingLyrics = playbackState.isLoadingLyrics,
-                                    positionMs = playbackState.positionMs,
+                                    progressFlow = progressFlow,
+                                    fallbackPositionMs = playbackState.positionMs,
                                     onSeekTo = onSeekTo,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -536,23 +508,25 @@ fun FullPlayerOverlay(
                                         .fillMaxWidth()
                                         .widthIn(max = 360.dp)
                                         .aspectRatio(1f)
-                                        .drawBehind {
-                                            // Silky breathing cover-matched ambient aura radiating softly behind the cover
-                                            val effectivePulse = auraPulseState?.value ?: 0.95f
-                                            val haloRadius = size.minDimension * (0.64f + 0.06f * (effectivePulse - 0.92f) / 0.16f)
-                                            drawCircle(
-                                                brush = Brush.radialGradient(
-                                                    colorStops = arrayOf(
-                                                        0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.42f else 0.18f),
-                                                        0.58f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.22f else 0.08f),
-                                                        1.0f to Color.Transparent
-                                                    ),
-                                                    center = center,
-                                                    radius = haloRadius
+                                        .drawWithCache {
+                                            val haloRadius = size.minDimension * 0.65f
+                                            val centerOffset = Offset(size.width * 0.5f, size.height * 0.5f)
+                                            val coverHaloBrush = Brush.radialGradient(
+                                                colorStops = arrayOf(
+                                                    0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.40f else 0.18f),
+                                                    0.58f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.20f else 0.08f),
+                                                    1.0f to Color.Transparent
                                                 ),
-                                                radius = haloRadius,
-                                                center = center
+                                                center = centerOffset,
+                                                radius = haloRadius
                                             )
+                                            onDrawBehind {
+                                                drawCircle(
+                                                    brush = coverHaloBrush,
+                                                    radius = haloRadius,
+                                                    center = centerOffset
+                                                )
+                                            }
                                         }
                                         .graphicsLayer {
                                             scaleX = artScale
@@ -623,7 +597,7 @@ fun FullPlayerOverlay(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.basicMarquee(
-                                    iterations = Int.MAX_VALUE,
+                                    iterations = 1,
                                     initialDelayMillis = 1500,
                                     repeatDelayMillis = 2400
                                 )
@@ -764,86 +738,24 @@ fun FullPlayerOverlay(
 
                 Spacer(Modifier.height(20.dp))
 
-                // Precision Expanding Audio Scrubber with live buffered-ahead rail
-                SonoraAudioScrubber(
-                    fraction = activeFraction,
-                    bufferedFraction = bufferedFraction,
-                    isScrubbing = isScrubbing,
+                // Isolated progress scrubber & timestamps leaf (260ms ticks never recompose FullPlayerOverlay)
+                FullPlayerProgressSection(
+                    trackId = track.id,
+                    isLocal = track.isLocal,
+                    isBuffering = playbackState.isBuffering,
+                    isPlaying = playbackState.isPlaying,
+                    currentQuality = currentQuality,
+                    audioCodecBadge = playbackState.audioCodecBadge,
+                    fallbackPositionMs = playbackState.positionMs,
+                    fallbackBufferedMs = playbackState.bufferedPositionMs,
+                    fallbackDurationMs = effectiveDurationMs,
+                    progressFlow = progressFlow,
                     wavePalette = wavePalette,
-                    onScrubStartOrMove = { f ->
-                        isScrubbing = true
-                        scrubFraction = f
-                    },
-                    onScrubFinish = { f ->
-                        scrubFraction = f
-                        if (effectiveDurationMs > 0L) {
-                            onSeekTo((f * effectiveDurationMs.toFloat()).toLong())
-                        }
-                        isScrubbing = false
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("player_seek_slider")
+                    onPlayerPrimary = onPlayerPrimary,
+                    onPlayerSecondary = onPlayerSecondary,
+                    onSeekTo = onSeekTo,
+                    onOpenQualitySheet = { showQualitySheet = true }
                 )
-
-                Spacer(Modifier.height(2.dp))
-
-                // Tabular Timestamps & Clean Quality Chip (Never displays streaming API/source!)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = formatMillis(displayPosMs),
-                        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
-                        color = onPlayerSecondary
-                    )
-
-                    val qualityText = if (playbackState.isBuffering && !playbackState.isPlaying) {
-                        "BUFFERING…"
-                    } else {
-                        buildString {
-                            append(currentQuality.badge)
-                            val codec = playbackState.audioCodecBadge.substringBefore("·").trim()
-                            if (codec.isNotBlank() && !codec.equals("LOCAL", ignoreCase = true)) {
-                                append(" · ")
-                                append(codec)
-                            } else if (track.isLocal) {
-                                append(" · HI-RES")
-                            }
-                        }
-                    }
-                    Surface(
-                        onClick = { showQualitySheet = true },
-                        color = com.example.ui.theme.ObsidianSurfaceContainerHigh.copy(alpha = 0.80f),
-                        contentColor = onPlayerPrimary,
-                        border = BorderStroke(0.8.dp, com.example.ui.theme.ObsidianSpecularBorder),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("player_quality_badge")
-                    ) {
-                        Text(
-                            text = qualityText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.sp
-                            ),
-                            color = Color.White.copy(alpha = 0.92f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                        )
-                    }
-
-                    Text(
-                        text = formatMillis(effectiveDurationMs),
-                        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
-                        color = onPlayerSecondary
-                    )
-                }
 
                 if (playbackState.sponsorSegments.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
@@ -1109,13 +1021,127 @@ fun FullPlayerOverlay(
     }
 
     if (showLyricsChaptersSheet) {
+        val sheetProgress = progressFlow?.collectAsStateWithLifecycle()?.value
         LyricsAndChaptersBottomSheet(
             lyrics = playbackState.lyrics,
             isLoadingLyrics = playbackState.isLoadingLyrics,
             chapters = playbackState.chapters,
-            positionMs = playbackState.positionMs,
+            positionMs = sheetProgress?.positionMs ?: playbackState.positionMs,
             onSeekTo = onSeekTo,
             onDismiss = { showLyricsChaptersSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun FullPlayerProgressSection(
+    trackId: String,
+    isLocal: Boolean,
+    isBuffering: Boolean,
+    isPlaying: Boolean,
+    currentQuality: AudioQualityPreference,
+    audioCodecBadge: String,
+    fallbackPositionMs: Long,
+    fallbackBufferedMs: Long,
+    fallbackDurationMs: Long,
+    progressFlow: StateFlow<PlaybackProgress>?,
+    wavePalette: MusicAdaptiveWavePalette,
+    onPlayerPrimary: Color,
+    onPlayerSecondary: Color,
+    onSeekTo: (Long) -> Unit,
+    onOpenQualitySheet: () -> Unit
+) {
+    val liveProgress = progressFlow?.collectAsStateWithLifecycle()?.value
+        ?: PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
+
+    var isScrubbing by remember(trackId) { mutableStateOf(false) }
+    var scrubFraction by remember(trackId) { mutableFloatStateOf(0f) }
+
+    val effectiveDurationMs = liveProgress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val durationFloat = effectiveDurationMs.coerceAtLeast(1L).toFloat()
+    val liveFraction = (liveProgress.positionMs.toFloat() / durationFloat).coerceIn(0f, 1f)
+    val bufferedFraction = (liveProgress.bufferedPositionMs.toFloat() / durationFloat).coerceIn(liveFraction, 1f)
+    val activeFraction = if (isScrubbing) scrubFraction else liveFraction
+    val displayPosMs = if (isScrubbing) (scrubFraction * durationFloat).toLong() else liveProgress.positionMs
+
+    SonoraAudioScrubber(
+        fraction = activeFraction,
+        bufferedFraction = bufferedFraction,
+        isScrubbing = isScrubbing,
+        wavePalette = wavePalette,
+        onScrubStartOrMove = { f ->
+            isScrubbing = true
+            scrubFraction = f
+        },
+        onScrubFinish = { f ->
+            scrubFraction = f
+            if (effectiveDurationMs > 0L) {
+                onSeekTo((f * effectiveDurationMs.toFloat()).toLong())
+            }
+            isScrubbing = false
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("player_seek_slider")
+    )
+
+    Spacer(Modifier.height(2.dp))
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = formatMillis(displayPosMs),
+            style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+            color = onPlayerSecondary
+        )
+
+        val qualityText = remember(isBuffering, isPlaying, currentQuality, audioCodecBadge, isLocal) {
+            if (isBuffering && !isPlaying) {
+                "BUFFERING…"
+            } else {
+                buildString {
+                    append(currentQuality.badge)
+                    val codec = audioCodecBadge.substringBefore("·").trim()
+                    if (codec.isNotBlank() && !codec.equals("LOCAL", ignoreCase = true)) {
+                        append(" · ")
+                        append(codec)
+                    } else if (isLocal) {
+                        append(" · HI-RES")
+                    }
+                }
+            }
+        }
+        Surface(
+            onClick = onOpenQualitySheet,
+            color = com.example.ui.theme.ObsidianSurfaceContainerHigh.copy(alpha = 0.80f),
+            contentColor = onPlayerPrimary,
+            border = BorderStroke(0.8.dp, com.example.ui.theme.ObsidianSpecularBorder),
+            shape = CircleShape,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("player_quality_badge")
+        ) {
+            Text(
+                text = qualityText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 1.sp
+                ),
+                color = Color.White.copy(alpha = 0.92f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
+
+        Text(
+            text = formatMillis(effectiveDurationMs),
+            style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+            color = onPlayerSecondary
         )
     }
 }
@@ -1150,6 +1176,17 @@ private fun SonoraAudioScrubber(
     var lastDragFraction by remember { mutableFloatStateOf(fraction) }
     val latestOnScrubStartOrMove by rememberUpdatedState(onScrubStartOrMove)
     val latestOnScrubFinish by rememberUpdatedState(onScrubFinish)
+
+    val progressBrush = remember(wavePalette) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                wavePalette.wavePrimary,
+                wavePalette.wavePrism,
+                wavePalette.waveSecondary,
+                Color.White
+            )
+        )
+    }
 
     Box(
         modifier = modifier
@@ -1212,14 +1249,7 @@ private fun SonoraAudioScrubber(
             val activeW = (size.width * fraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
             if (activeW > 0f) {
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            wavePalette.wavePrimary,
-                            wavePalette.wavePrism,
-                            wavePalette.waveSecondary,
-                            Color.White
-                        )
-                    ),
+                    brush = progressBrush,
                     topLeft = Offset(0f, cy - h / 2f),
                     size = Size(activeW, h),
                     cornerRadius = corner
@@ -1324,15 +1354,17 @@ private fun MinimalToolAction(
 private fun InlineLyricsStageCard(
     lyrics: TrackLyrics?,
     isLoadingLyrics: Boolean,
-    positionMs: Long,
+    progressFlow: StateFlow<PlaybackProgress>?,
+    fallbackPositionMs: Long,
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val livePosMs = progressFlow?.collectAsStateWithLifecycle()?.value?.positionMs ?: fallbackPositionMs
     val shape = RoundedCornerShape(22.dp)
     val listState = rememberLazyListState()
     val lines = lyrics?.syncedLines.orEmpty()
-    val activeIdx = remember(lines, positionMs, lyrics?.isSynced) {
-        if (lyrics?.isSynced == true) lines.indexOfLast { it.timeMs != null && it.timeMs <= positionMs }
+    val activeIdx = remember(lines, livePosMs, lyrics?.isSynced) {
+        if (lyrics?.isSynced == true) lines.indexOfLast { it.timeMs != null && it.timeMs <= livePosMs }
         else -1
     }
 

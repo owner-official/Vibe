@@ -2,9 +2,6 @@ package com.example.ui.theme
 
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -69,7 +66,6 @@ fun rememberAnimatedCoverPalette(
         }
     }
 
-    val perf = remember(context) { com.example.util.DevicePerformanceProfile.detect(context) }
     var targetPalette by remember(defaultPalette) { mutableStateOf(defaultPalette) }
 
     LaunchedEffect(artworkUrl, enabled, isDark) {
@@ -93,25 +89,7 @@ fun rememberAnimatedCoverPalette(
         targetPalette = extracted ?: defaultPalette
     }
 
-    if (perf.isLowRamDevice || !perf.enableAmbientAnimations) {
-        return targetPalette
-    }
-
-    val animSpec = tween<Color>(durationMillis = 320, easing = FastOutSlowInEasing)
-    val accent by animateColorAsState(targetPalette.accent, animSpec, label = "cover_accent")
-    val secondary by animateColorAsState(targetPalette.secondary, animSpec, label = "cover_secondary")
-    val deepBackdrop by animateColorAsState(targetPalette.deepBackdrop, animSpec, label = "cover_backdrop")
-    val midGlow by animateColorAsState(targetPalette.midGlow, animSpec, label = "cover_mid_glow")
-    val onAccent by animateColorAsState(targetPalette.onAccent, animSpec, label = "cover_on_accent")
-
-    return DynamicCoverPalette(
-        accent = accent,
-        secondary = secondary,
-        deepBackdrop = deepBackdrop,
-        midGlow = midGlow,
-        onAccent = onAccent,
-        isExtracted = targetPalette.isExtracted
-    )
+    return targetPalette
 }
 
 private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean): DynamicCoverPalette? {

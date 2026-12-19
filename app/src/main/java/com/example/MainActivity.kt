@@ -92,16 +92,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -114,8 +111,6 @@ import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.model.Track
 import com.example.ui.components.AddToPlaylistBottomSheet
 import com.example.ui.components.AppOpeningSplashScreen
@@ -222,10 +217,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SonoraAppRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
-    val perf = com.example.util.LocalPerformanceProfile.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
-    val activeArtworkUrl by viewModel.activeArtworkUrl.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
     val hasMiniPlayer by viewModel.hasActiveTrack.collectAsStateWithLifecycle()
     val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
@@ -355,56 +348,34 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
         )
 
-        // Dynamix-inspired blurred cover-art ambient wash across top of the app.
-        // Skip the blurred AsyncImage completely on Android < 12 and low-RAM phones (the lightweight
-        // drawBehind radial gradient below already renders the adaptive cover glow at near-zero cost!).
-        val activeArtModel = remember(activeArtworkUrl, perf.backdropBlurSourcePx) {
-            com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl, perf.backdropBlurSourcePx)
-        }
-        if (prefs.coverAdaptiveTheme && activeArtModel != null) {
-            if (perf.supportsCheapBlur && !prefs.auraModeEnabled) {
-                val bgRequest = remember(activeArtModel, context, perf.backdropBlurSourcePx) {
-                    ImageRequest.Builder(context)
-                        .data(activeArtModel)
-                        .crossfade(350)
-                        .size(perf.backdropBlurSourcePx)
-                        .build()
-                }
-                AsyncImage(
-                    model = bgRequest,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp)
-                        .blur(72.dp)
-                        .alpha(if (isDarkTheme) (if (prefs.amoledBlack) 0.08f else 0.12f) else 0.08f)
-                )
-            }
+        // Lightweight adaptive radial ambient wash behind the app (zero root-window RenderEffect blur)
+        if (prefs.coverAdaptiveTheme && activeTrackId != null) {
             val bgColor = MaterialTheme.colorScheme.background
+            val accentColor = coverPalette.accent
+            val accentAlpha = if (prefs.amoledBlack) 0.07f else 0.10f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    coverPalette.accent.copy(alpha = if (prefs.amoledBlack) 0.07f else 0.10f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.18f, size.height * 0.06f),
-                                radius = size.width * 0.85f
+                    .drawWithCache {
+                        val accentRadial = Brush.radialGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = accentAlpha),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.18f, size.height * 0.06f),
+                            radius = size.width * 0.85f
+                        )
+                        val verticalFade = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.28f to bgColor.copy(alpha = 0.72f),
+                                0.46f to bgColor
                             )
                         )
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.Transparent,
-                                    0.28f to bgColor.copy(alpha = 0.72f),
-                                    0.46f to bgColor
-                                )
-                            )
-                        )
+                        onDrawBehind {
+                            drawRect(brush = accentRadial)
+                            drawRect(brush = verticalFade)
+                        }
                     }
             )
         } else {
@@ -412,45 +383,46 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
-                                center = Offset(size.width * 0.16f, size.height * 0.06f),
-                                radius = size.width * 0.80f
-                            )
+                    .drawWithCache {
+                        val radialGlow = Brush.radialGradient(
+                            colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
+                            center = Offset(size.width * 0.16f, size.height * 0.06f),
+                            radius = size.width * 0.80f
                         )
+                        onDrawBehind {
+                            drawRect(brush = radialGlow)
+                        }
                     }
             )
         }
 
-        // Restrained Aura Mode sapphire atmospheric glow (clean Obsidian depth, zero rainbow clutter)
+        // Restrained Aura Mode sapphire atmospheric glow (cached Brushes, zero per-frame allocations)
         if (prefs.auraModeEnabled) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF66D9FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
-                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.04f else 0.02f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.16f, size.height * 0.04f),
-                                radius = size.width * 0.74f
-                            )
+                    .drawWithCache {
+                        val topAura = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF66D9FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
+                                Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.04f else 0.02f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.16f, size.height * 0.04f),
+                            radius = size.width * 0.74f
                         )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.07f else 0.03f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.50f, size.height * 0.96f),
-                                radius = size.width * 0.78f
-                            )
+                        val bottomAura = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.07f else 0.03f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.50f, size.height * 0.96f),
+                            radius = size.width * 0.78f
                         )
+                        onDrawBehind {
+                            drawRect(brush = topAura)
+                            drawRect(brush = bottomAura)
+                        }
                     }
             )
         }
@@ -945,20 +917,22 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
                 // Soft bottom scrim so floating MiniPlayer Island & Navigation Island pop cleanly
                 if (hasMiniPlayer || showFloatingNavDock) {
+                    val bottomScrimBg = MaterialTheme.colorScheme.background
+                    val bottomScrimBrush = remember(bottomScrimBg) {
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                bottomScrimBg.copy(alpha = 0.72f),
+                                bottomScrimBg.copy(alpha = 0.94f)
+                            )
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(if (hasMiniPlayer && showFloatingNavDock) 190.dp else 112.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.72f),
-                                        MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
-                                    )
-                                )
-                            )
+                            .background(bottomScrimBrush)
                     )
                 }
 
@@ -1019,12 +993,13 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 targetOffsetY = { it }
             ) + fadeOut(tween(180))
         ) {
-            val fullPlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val fullPlaybackState by viewModel.miniPlayerMetaState.collectAsStateWithLifecycle()
             val fullDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
             val fullActiveTrackId = fullPlaybackState.currentTrack?.id
             FullPlayerOverlay(
                 playbackEngine = viewModel.playbackEngine,
                 playbackState = fullPlaybackState,
+                progressFlow = viewModel.playbackProgressFlow,
                 currentQuality = prefs.audioQuality,
                 currentFormat = prefs.audioFormat,
                 radioAutoplayEnabled = prefs.radioAutoplayEnabled,
@@ -1202,15 +1177,16 @@ private fun FloatingNavigationIsland(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .drawBehind {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.06f else 0.18f),
-                                    0.35f to Color.Transparent
-                                )
+                    .drawWithCache {
+                        val sheenBrush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.06f else 0.18f),
+                                0.35f to Color.Transparent
                             )
                         )
+                        onDrawBehind {
+                            drawRect(brush = sheenBrush)
+                        }
                     }
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,

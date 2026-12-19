@@ -230,10 +230,11 @@ fun AnimatedSoundBars(
     modifier: Modifier = Modifier,
     barColor: Color = MaterialTheme.colorScheme.primary,
     barWidth: Dp = 3.dp,
-    maxBarHeight: Dp = 18.dp
+    maxBarHeight: Dp = 18.dp,
+    animated: Boolean = false
 ) {
     val perf = com.example.util.LocalPerformanceProfile.current
-    val transition = if (perf.enableAmbientAnimations) rememberInfiniteTransition(label = "sound_bars") else null
+    val transition = if (animated && perf.enableAmbientAnimations) rememberInfiniteTransition(label = "sound_bars") else null
     val bar1State = transition?.animateFloat(
         initialValue = 0.25f,
         targetValue = 1.0f,
