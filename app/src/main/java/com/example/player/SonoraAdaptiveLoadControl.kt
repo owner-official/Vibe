@@ -1,6 +1,7 @@
 package com.example.player
 
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -10,6 +11,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.upstream.Allocator
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Adaptive LoadControl for Owner's Vibe:
@@ -53,11 +56,15 @@ class SonoraAdaptiveLoadControl private constructor(
             .build()
     )
 
-    @Volatile
-    private var isAudioWindowLoading: Boolean = true
+    private val audioWindowLoadingByPlayer = ConcurrentHashMap<PlayerId, AtomicBoolean>()
+    private val lastVideoModeByPlayer = ConcurrentHashMap<PlayerId, Boolean>()
+
+    private fun loadingStateFor(playerId: PlayerId): AtomicBoolean =
+        audioWindowLoadingByPlayer.getOrPut(playerId) { AtomicBoolean(true) }
 
     override fun onPrepared(playerId: PlayerId) {
-        isAudioWindowLoading = true
+        loadingStateFor(playerId).set(true)
+        lastVideoModeByPlayer[playerId] = isVideoModeProvider()
         delegate.onPrepared(playerId)
     }
 
@@ -70,12 +77,13 @@ class SonoraAdaptiveLoadControl private constructor(
     }
 
     override fun onStopped(playerId: PlayerId) {
-        isAudioWindowLoading = true
+        loadingStateFor(playerId).set(true)
         delegate.onStopped(playerId)
     }
 
     override fun onReleased(playerId: PlayerId) {
-        isAudioWindowLoading = true
+        audioWindowLoadingByPlayer.remove(playerId)
+        lastVideoModeByPlayer.remove(playerId)
         delegate.onReleased(playerId)
     }
 
@@ -92,14 +100,30 @@ class SonoraAdaptiveLoadControl private constructor(
     }
 
     override fun shouldContinueLoading(parameters: LoadControl.Parameters): Boolean {
-        if (isVideoModeProvider()) {
+        val videoMode = isVideoModeProvider()
+        val prevVideo = lastVideoModeByPlayer.put(parameters.playerId, videoMode)
+        val loadingState = loadingStateFor(parameters.playerId)
+        if (prevVideo != null && prevVideo != videoMode) {
+            loadingState.set(true)
+        }
+        if (videoMode) {
             return delegate.shouldContinueLoading(parameters)
         }
+        val bufferedUs = parameters.bufferedDurationUs
+        if (bufferedUs == C.TIME_UNSET || bufferedUs < 0L) {
+            return true
+        }
+        if (bufferedUs > 5_000_000L &&
+            delegate.getAllocator(parameters.playerId).totalBytesAllocated >= MAX_AUDIO_ALLOCATOR_BYTES
+        ) {
+            loadingState.set(false)
+            return false
+        }
         val nextLoading = evaluateRollingAudioLoading(
-            bufferedDurationUs = parameters.bufferedDurationUs,
-            currentlyLoading = isAudioWindowLoading
+            bufferedDurationUs = bufferedUs,
+            currentlyLoading = loadingState.get()
         )
-        isAudioWindowLoading = nextLoading
+        loadingState.set(nextLoading)
         return nextLoading
     }
 
@@ -121,6 +145,7 @@ class SonoraAdaptiveLoadControl private constructor(
         const val AUDIO_MAX_BUFFER_MS = 60_000
         const val AUDIO_MIN_BUFFER_US = AUDIO_MIN_BUFFER_MS * 1_000L
         const val AUDIO_MAX_BUFFER_US = AUDIO_MAX_BUFFER_MS * 1_000L
+        private const val MAX_AUDIO_ALLOCATOR_BYTES = 24 * 1024 * 1024
         private const val BUFFER_FOR_PLAYBACK_MS = 650
         private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
 

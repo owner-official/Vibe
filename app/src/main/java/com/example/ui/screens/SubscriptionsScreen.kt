@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +62,9 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraEmptyState
 import com.example.ui.components.TextInputDialog
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.viewmodel.SubscriptionsFeedUiState
 
 @Composable
@@ -141,19 +145,20 @@ fun SubscriptionsScreen(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Delete group $groupName",
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .size(16.dp)
                                     .clickable { onDeleteGroup(groupName) }
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            containerColor = ObsidianSurfaceContainerLow,
                             selectedContainerColor = MaterialTheme.colorScheme.primary,
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            borderColor = ObsidianHairlineBorder
                         ),
                         shape = CircleShape
                     )
@@ -176,11 +181,11 @@ fun SubscriptionsScreen(
                 val stripShape = RoundedCornerShape(20.dp)
                 Surface(
                     shape = stripShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = ObsidianSurfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
-                        .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f), stripShape)
+                        .border(0.8.dp, ObsidianHairlineBorder, stripShape)
                 ) {
                     Column(modifier = Modifier.padding(vertical = 10.dp)) {
                         Row(
@@ -194,7 +199,7 @@ fun SubscriptionsScreen(
                                 text = "Following · ${filteredArtists.size}",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
-                            IconButton(onClick = onRefreshFeed, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = onRefreshFeed, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Rounded.Refresh,
                                     contentDescription = "Refresh feed",
@@ -268,8 +273,8 @@ fun SubscriptionsScreen(
                 Surface(
                     onClick = { onOpenArtist(artist) },
                     shape = cardShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                    color = ObsidianSurfaceContainerLow,
+                    border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -285,7 +290,7 @@ fun SubscriptionsScreen(
                             contentDescription = artist.name,
                             modifier = Modifier
                                 .size(52.dp)
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape),
+                                .border(0.8.dp, ObsidianSpecularBorder, CircleShape),
                             shape = CircleShape
                         )
                         Spacer(Modifier.width(12.dp))

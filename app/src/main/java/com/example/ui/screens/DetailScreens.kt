@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -68,6 +67,8 @@ import com.example.ui.components.ArtworkImage
 import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.SonoraEmptyState
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.viewmodel.ArtistDetailUiState
 import com.example.viewmodel.PlaylistDetailUiState
 
@@ -156,8 +157,7 @@ fun ArtistDetailScreen(
                         maxDecodePx = 280,
                         modifier = Modifier
                             .size(80.dp)
-                            .then(if (!perf.isLowRamDevice) Modifier.shadow(12.dp, CircleShape) else Modifier)
-                            .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), CircleShape),
+                            .border(1.dp, ObsidianSpecularBorder, CircleShape),
                         shape = CircleShape
                     )
                     Spacer(Modifier.width(14.dp))
@@ -218,7 +218,7 @@ fun ArtistDetailScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("artist_subscribe_button")
                             ) {
                                 Text(stringResource(R.string.action_subscribed), fontWeight = FontWeight.SemiBold)
@@ -227,7 +227,7 @@ fun ArtistDetailScreen(
                                 FilledTonalButton(
                                     onClick = { showGroupDialog = true },
                                     shape = CircleShape,
-                                    modifier = Modifier.height(46.dp)
+                                    modifier = Modifier.height(48.dp)
                                 ) {
                                     Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -240,7 +240,7 @@ fun ArtistDetailScreen(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(46.dp)
+                                    .height(48.dp)
                                     .testTag("artist_subscribe_button")
                             ) {
                                 Text(stringResource(R.string.action_subscribe), fontWeight = FontWeight.SemiBold)
@@ -461,36 +461,18 @@ fun PlaylistDetailScreen(
 
         // Elevated Playlist Hero Card
         item(key = "pl_header") {
-            val heroShape = RoundedCornerShape(24.dp)
+            val heroShape = RoundedCornerShape(22.dp)
             Surface(
                 shape = heroShape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = ObsidianSurfaceContainerLow,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .border(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
-                        ),
-                        heroShape
-                    )
+                    .border(0.8.dp, ObsidianSpecularBorder, heroShape)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.06f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
                         .padding(16.dp)
                 ) {
                     val detailPerf = com.example.util.LocalPerformanceProfile.current
@@ -504,9 +486,8 @@ fun PlaylistDetailScreen(
                             maxDecodePx = if (detailPerf.isLowRamDevice) 320 else 480,
                             modifier = Modifier
                                 .size(112.dp)
-                                .then(if (!detailPerf.isLowRamDevice) Modifier.shadow(12.dp, RoundedCornerShape(18.dp)) else Modifier)
-                                .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp)),
-                            shape = RoundedCornerShape(18.dp)
+                                .border(0.8.dp, ObsidianSpecularBorder, RoundedCornerShape(16.dp)),
+                            shape = RoundedCornerShape(16.dp)
                         )
                         Spacer(Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {

@@ -1,9 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
@@ -45,11 +42,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -66,6 +58,9 @@ import com.example.ui.components.RemotePlaylistCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraEmptyState
 import com.example.ui.components.TextInputDialog
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 
 @Composable
 fun LibraryScreen(
@@ -225,14 +220,13 @@ fun LibraryScreen(
             }
         } else {
             items(localPlaylists, key = { "loc_pl_${it.id}" }, contentType = { "local_playlist_row" }) { pl ->
-                val perf = com.example.util.LocalPerformanceProfile.current
-                val plShape = RoundedCornerShape(18.dp)
+                val plShape = RoundedCornerShape(16.dp)
                 Surface(
                     onClick = { onOpenLocalPlaylist(pl) },
                     shape = plShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f),
+                    color = ObsidianSurfaceContainerLow,
                     contentColor = MaterialTheme.colorScheme.onSurface,
-                    border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.08f)),
+                    border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -245,11 +239,9 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(13.dp),
-                            modifier = Modifier
-                                .size(54.dp)
-                                .then(if (!perf.isLowRamDevice) Modifier.shadow(6.dp, RoundedCornerShape(13.dp)) else Modifier)
+                            color = ObsidianSurfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.size(54.dp)
                         ) {
                             if (!pl.coverUrl.isNullOrBlank()) {
                                 ArtworkImage(url = pl.coverUrl, contentDescription = pl.name, maxDecodePx = 192, modifier = Modifier.fillMaxSize())
@@ -327,53 +319,25 @@ private fun LibraryHubCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Card(
         onClick = onClick,
         shape = shape,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)),
-        border = BorderStroke(
-            width = 0.85.dp,
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    accentColor.copy(alpha = 0.50f),
-                    Color.White.copy(alpha = 0.08f)
-                )
-            )
-        ),
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurfaceContainerLow),
+        border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
         modifier = modifier
-            .then(
-                if (!perf.isLowRamDevice) {
-                    Modifier.shadow(
-                        elevation = 8.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.34f),
-                        spotColor = Color.Black.copy(alpha = 0.44f)
-                    )
-                } else Modifier
-            )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(accentColor.copy(alpha = 0.22f), Color.Transparent),
-                            center = Offset(size.width * 0.16f, size.height * 0.18f),
-                            radius = size.width * 0.85f
-                        )
-                    )
-                }
                 .padding(15.dp)
         ) {
             Surface(
-                color = accentColor.copy(alpha = 0.20f),
-                shape = RoundedCornerShape(14.dp),
+                color = accentColor.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .size(44.dp)
-                    .border(0.75.dp, accentColor.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                    .border(0.8.dp, accentColor.copy(alpha = 0.36f), RoundedCornerShape(12.dp))
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))

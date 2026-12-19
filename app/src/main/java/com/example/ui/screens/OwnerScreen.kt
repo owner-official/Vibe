@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -55,20 +55,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.local.AppCacheManager
 import com.example.data.local.SubscribedArtistEntity
 import com.example.data.local.toArtist
@@ -80,7 +74,12 @@ import com.example.ui.components.OwnerRgbLogoOrb
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.ShimmeringBrandText
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.LocalCoverPalette
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 
 /**
  * Flagship "Owner" personal hub for Owner's Vibe:
@@ -117,7 +116,6 @@ fun OwnerScreen(
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val coverPalette = LocalCoverPalette.current
-    val perf = com.example.util.LocalPerformanceProfile.current
     var showEditDialog by remember { mutableStateOf(false) }
 
     val vibeTracks = remember(likedTracks, listenHistory) {
@@ -133,8 +131,8 @@ fun OwnerScreen(
     ) {
         // 1. Flagship Owner Identity Hero Card
         item(key = "owner_hero_card") {
-            val cardShape = RoundedCornerShape(26.dp)
-            val heroBg = lerp(Color(0xFF141620), coverPalette.deepBackdrop, 0.58f)
+            val cardShape = RoundedCornerShape(24.dp)
+            val heroBg = lerp(ObsidianSurfaceContainerLow, coverPalette.deepBackdrop, 0.08f)
             val accent = coverPalette.accent
 
             Surface(
@@ -144,49 +142,16 @@ fun OwnerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(
-                                elevation = 18.dp,
-                                shape = cardShape,
-                                ambientColor = accent.copy(alpha = 0.30f),
-                                spotColor = Color.Black.copy(alpha = 0.65f)
-                            )
-                        } else Modifier
-                    )
                     .clip(cardShape)
                     .border(
-                        width = 0.9.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF00F5FF).copy(alpha = 0.42f),
-                                Color.White.copy(alpha = 0.16f),
-                                Color(0xFFFF1770).copy(alpha = 0.28f),
-                                Color.White.copy(alpha = 0.05f)
-                            )
-                        ),
+                        width = 0.8.dp,
+                        color = ObsidianSpecularBorder,
                         shape = cardShape
                     )
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .drawBehind {
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(accent.copy(alpha = 0.34f), Color.Transparent),
-                                    center = Offset(size.width * 0.14f, size.height * 0.16f),
-                                    radius = size.width * 0.85f
-                                )
-                            )
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(coverPalette.secondary.copy(alpha = 0.20f), Color.Transparent),
-                                    center = Offset(size.width * 0.90f, size.height * 0.85f),
-                                    radius = size.width * 0.70f
-                                )
-                            )
-                        }
                         .padding(20.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -194,13 +159,12 @@ fun OwnerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Cosmic RGB Blurred Circle Logo Emblem with Expanding RGB Waves
                             OwnerRgbLogoOrb(
                                 size = 66.dp,
                                 isPlaying = isPlaying,
                                 accentColor = accent,
                                 showWaves = true,
-                                ringWidth = 2.2.dp
+                                ringWidth = 2.dp
                             )
 
                             Spacer(Modifier.width(16.dp))
@@ -212,7 +176,7 @@ fun OwnerScreen(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        letterSpacing = 1.6.sp
+                                        letterSpacing = 1.sp
                                     )
                                 )
                                 Spacer(Modifier.height(3.dp))
@@ -231,7 +195,7 @@ fun OwnerScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Verified,
                                         contentDescription = "Verified Owner",
-                                        tint = Color(0xFF00F5FF),
+                                        tint = MaterialTheme.colorScheme.secondary,
                                         modifier = Modifier.size(19.dp)
                                     )
                                 }
@@ -396,15 +360,15 @@ fun OwnerScreen(
 
         // 3. Sound Signature Quick Controls
         item(key = "owner_sound_signature") {
-            val shape = RoundedCornerShape(22.dp)
+            val shape = RoundedCornerShape(20.dp)
             Surface(
                 shape = shape,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = ObsidianSurfaceContainerLow,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
+                    .border(0.8.dp, ObsidianHairlineBorder, shape)
             ) {
                 Column(
                     modifier = Modifier
@@ -578,16 +542,13 @@ private fun OwnerStatCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(18.dp)
     Surface(
         onClick = onClick,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = ObsidianSurfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            0.7.dp,
-            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        ),
+        border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
         modifier = modifier
     ) {
         Column(
@@ -596,7 +557,7 @@ private fun OwnerStatCard(
                 .padding(14.dp)
         ) {
             Surface(
-                color = accent.copy(alpha = 0.15f),
+                color = accent.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(11.dp),
                 modifier = Modifier.size(36.dp)
             ) {
@@ -612,7 +573,11 @@ private fun OwnerStatCard(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontFamily = JetBrainsMonoFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
@@ -637,9 +602,10 @@ private fun SignatureBadgePill(
     Surface(
         onClick = onClick,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+        color = ObsidianSurfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = modifier
+        border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
+        modifier = modifier.defaultMinSize(minHeight = 48.dp)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

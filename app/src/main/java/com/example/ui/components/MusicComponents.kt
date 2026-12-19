@@ -1,14 +1,10 @@
 package com.example.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -17,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,7 +39,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -80,7 +74,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -88,7 +81,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -108,6 +100,11 @@ import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.formatCompactCount
 import com.example.model.formatDuration
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.util.ArtworkUrlHelper
 
 @Composable
@@ -176,88 +173,31 @@ fun SonoraPillChip(
     leadingIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     selectedContainerColor: Color = MaterialTheme.colorScheme.primary,
     selectedContentColor: Color = MaterialTheme.colorScheme.onPrimary,
-    unselectedContainerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.86f),
+    unselectedContainerColor: Color = ObsidianSurfaceContainerLow,
     unselectedContentColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
     val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val effectiveSelectedBg = if (auraMode) Color(0xFF102446) else selectedContainerColor
-    val effectiveSelectedContent = if (auraMode) Color(0xFF8EF1FF) else selectedContentColor
-    val effectiveUnselectedBg = if (auraMode) Color(0xFF0A101E).copy(alpha = 0.88f) else unselectedContainerColor
-
-    val interactionSource = remember { MutableInteractionSource() }
-    val scale = if (!perf.isLowRamDevice) {
-        val isPressed by interactionSource.collectIsPressedAsState()
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.93f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "pill_press_scale"
-        ).value
-    } else 1f
-    val targetBg = if (selected) effectiveSelectedBg else effectiveUnselectedBg
-    val targetText = if (selected) effectiveSelectedContent else unselectedContentColor
-    val targetBorder = when {
-        selected && auraMode -> Color(0xFF38E8FF).copy(alpha = 0.72f)
-        selected -> effectiveSelectedBg
-        auraMode -> Color(0xFF38E8FF).copy(alpha = 0.22f)
-        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+    val effectiveSelectedBg = if (auraMode) ObsidianSurfaceContainerHigh else selectedContainerColor
+    val effectiveSelectedContent = if (auraMode) MaterialTheme.colorScheme.primary else selectedContentColor
+    val bgColor = if (selected) effectiveSelectedBg else unselectedContainerColor
+    val textColor = if (selected) effectiveSelectedContent else unselectedContentColor
+    val borderColor = when {
+        selected && auraMode -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+        selected -> Color.Transparent
+        else -> ObsidianHairlineBorder
     }
-    val bgColor = if (!perf.isLowRamDevice) {
-        animateColorAsState(
-            targetValue = targetBg,
-            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-            label = "pill_bg_color"
-        ).value
-    } else targetBg
-    val textColor = if (!perf.isLowRamDevice) {
-        animateColorAsState(
-            targetValue = targetText,
-            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-            label = "pill_text_color"
-        ).value
-    } else targetText
-    val borderColor = if (!perf.isLowRamDevice) {
-        animateColorAsState(
-            targetValue = targetBorder,
-            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
-            label = "pill_border_color"
-        ).value
-    } else targetBorder
 
     val pillShape = RoundedCornerShape(50)
     Surface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = pillShape,
         color = bgColor,
         contentColor = textColor,
         border = BorderStroke(
-            width = if (selected) (if (auraMode) 1.15.dp else 0.dp) else 0.85.dp,
-            color = if (selected && !auraMode) Color.Transparent else borderColor
+            width = 0.8.dp,
+            color = borderColor
         ),
-        modifier = modifier
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
-            .then(
-                if (selected && !perf.isLowRamDevice) {
-                    Modifier.shadow(
-                        elevation = 8.dp,
-                        shape = pillShape,
-                        ambientColor = (if (auraMode) Color(0xFF38E8FF) else effectiveSelectedBg).copy(alpha = 0.45f),
-                        spotColor = (if (auraMode) Color(0xFF2979FF) else effectiveSelectedBg).copy(alpha = 0.55f)
-                    )
-                } else Modifier
-            )
-            .defaultMinSize(minWidth = minWidth, minHeight = 36.dp)
+        modifier = modifier.defaultMinSize(minWidth = minWidth, minHeight = 36.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -371,47 +311,14 @@ fun TrackListRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val titleColor = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-
-    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val rowShape = RoundedCornerShape(18.dp)
+    val rowShape = RoundedCornerShape(16.dp)
+    val primaryColor = MaterialTheme.colorScheme.primary
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
-            .background(
-                Brush.horizontalGradient(
-                    colors = if (auraMode) {
-                        listOf(
-                            Color(0xFF38E8FF).copy(alpha = 0.20f),
-                            Color(0xFF2979FF).copy(alpha = 0.14f),
-                            Color(0xFF8B5CF6).copy(alpha = 0.08f),
-                            Color.Transparent
-                        )
-                    } else {
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.10f),
-                            Color.Transparent
-                        )
-                    }
-                )
-            )
+            .background(ObsidianSurfaceContainerLow)
             .border(
-                width = 0.95.dp,
-                brush = Brush.horizontalGradient(
-                    colors = if (auraMode) {
-                        listOf(
-                            Color(0xFF38E8FF).copy(alpha = 0.64f),
-                            Color(0xFF8B5CF6).copy(alpha = 0.24f),
-                            Color.Transparent
-                        )
-                    } else {
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.56f),
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
-                            Color.Transparent
-                        )
-                    }
-                ),
+                width = 0.8.dp,
+                color = primaryColor.copy(alpha = 0.45f),
                 shape = rowShape
             )
     } else {
@@ -421,7 +328,7 @@ fun TrackListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 2.5.dp)
+            .padding(vertical = 2.dp)
             .clip(rowShape)
             .then(rowBgModifier)
             .clickable(
@@ -436,21 +343,10 @@ fun TrackListRow(
         if (isCurrentTrack && rank == null) {
             Box(
                 modifier = Modifier
-                    .width(3.5.dp)
-                    .height(28.dp)
+                    .width(3.dp)
+                    .height(26.dp)
                     .clip(CircleShape)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (auraMode) {
-                                listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
-                            } else {
-                                listOf(
-                                    MaterialTheme.colorScheme.primary,
-                                    MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        )
-                    )
+                    .background(primaryColor)
             )
             Spacer(Modifier.width(8.dp))
         }
@@ -463,15 +359,15 @@ fun TrackListRow(
             }
             if (rank <= 3) {
                 Surface(
-                    color = rankColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(9.dp),
-                    border = BorderStroke(0.75.dp, rankColor.copy(alpha = 0.42f)),
+                    color = rankColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(0.8.dp, rankColor.copy(alpha = 0.38f)),
                     modifier = Modifier.size(28.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = rank.toString(),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            style = NumericReadoutStyle.copy(fontWeight = FontWeight.Bold),
                             color = rankColor
                         )
                     }
@@ -479,7 +375,7 @@ fun TrackListRow(
             } else {
                 Text(
                     text = rank.toString(),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = NumericReadoutStyle.copy(fontWeight = FontWeight.SemiBold),
                     color = rankColor.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center,
                     modifier = Modifier.width(28.dp)
@@ -489,32 +385,17 @@ fun TrackListRow(
         }
 
         val artShape = RoundedCornerShape(12.dp)
-        Box(
-            modifier = Modifier
-                .size(54.dp)
-                .then(
-                    if (!perf.isLowRamDevice) {
-                        Modifier.shadow(
-                            elevation = if (isCurrentTrack) 10.dp else 5.dp,
-                            shape = artShape,
-                            ambientColor = Color.Black.copy(alpha = 0.40f),
-                            spotColor = Color.Black.copy(alpha = 0.50f)
-                        )
-                    } else Modifier
-                )
-        ) {
+        Box(modifier = Modifier.size(54.dp)) {
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = stringResource(R.string.cd_album_art),
                 maxDecodePx = 192,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(
-                        if (isCurrentTrack) {
-                            Modifier.border(1.4.dp, MaterialTheme.colorScheme.primary, artShape)
-                        } else {
-                            Modifier
-                        }
+                    .border(
+                        width = if (isCurrentTrack) 1.dp else 0.8.dp,
+                        color = if (isCurrentTrack) primaryColor else ObsidianHairlineBorder,
+                        shape = artShape
                     ),
                 shape = artShape
             )
@@ -527,9 +408,9 @@ fun TrackListRow(
                     contentAlignment = Alignment.Center
                 ) {
                     AnimatedSoundBars(
-                        barColor = MaterialTheme.colorScheme.primary,
-                        barWidth = 3.5.dp,
-                        maxBarHeight = 20.dp
+                        barColor = primaryColor,
+                        barWidth = 3.dp,
+                        maxBarHeight = 18.dp
                     )
                 }
             }
@@ -560,14 +441,14 @@ fun TrackListRow(
                 if (track.durationSeconds > 0) {
                     Text(
                         text = " · ${formatDuration(track.durationSeconds)}",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = NumericReadoutStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
                         maxLines = 1
                     )
                 } else if (track.playCount > 0L) {
                     Text(
                         text = " · ${formatCompactCount(track.playCount)}",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = NumericReadoutStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         maxLines = 1
                     )
@@ -597,7 +478,7 @@ fun TrackListRow(
             Icon(
                 imageVector = Icons.Filled.Favorite,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
+                tint = primaryColor,
                 modifier = Modifier
                     .padding(end = 4.dp)
                     .size(16.dp)
@@ -642,96 +523,28 @@ fun CompactTrackCard(
     onMoreClick: () -> Unit,
     cardWidth: Dp = 156.dp
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     val perf = com.example.util.LocalPerformanceProfile.current
-    val scale = if (!perf.isLowRamDevice) {
-        val isPressed by interactionSource.collectIsPressedAsState()
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.96f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "compact_card_scale"
-        ).value
-    } else 1f
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(18.dp)
+    val primaryColor = MaterialTheme.colorScheme.primary
     Surface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = cardShape,
-        color = when {
-            isCurrentTrack && auraMode -> Color(0xFF0E1D3B).copy(alpha = 0.94f)
-            isCurrentTrack -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-            auraMode -> Color(0xFF090F1D).copy(alpha = 0.94f)
-            else -> MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
-        },
+        color = if (isCurrentTrack) ObsidianSurfaceContainerHigh else ObsidianSurfaceContainerLow,
         border = BorderStroke(
-            width = if (isCurrentTrack) 1.3.dp else 0.85.dp,
-            brush = when {
-                isCurrentTrack && auraMode -> Brush.linearGradient(
-                    colors = listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
-                )
-                isCurrentTrack -> Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
-                    )
-                )
-                auraMode -> Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF38E8FF).copy(alpha = 0.28f),
-                        Color(0xFF2979FF).copy(alpha = 0.16f),
-                        Color(0xFF8B5CF6).copy(alpha = 0.24f)
-                    )
-                )
-                else -> Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.14f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                )
-            }
+            width = 0.8.dp,
+            color = if (isCurrentTrack) primaryColor.copy(alpha = 0.55f) else ObsidianHairlineBorder
         ),
         modifier = Modifier
             .width(cardWidth)
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
-            .then(
-                if (!perf.isLowRamDevice) {
-                    Modifier.shadow(
-                        elevation = if (isCurrentTrack) 10.dp else 6.dp,
-                        shape = cardShape,
-                        ambientColor = Color.Black.copy(alpha = 0.32f),
-                        spotColor = Color.Black.copy(alpha = 0.42f)
-                    )
-                } else Modifier
-            )
             .testTag("compact_track_${track.id}")
     ) {
         Column(modifier = Modifier.padding(9.dp)) {
-            val artShape = RoundedCornerShape(14.dp)
+            val artShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(
-                                elevation = 8.dp,
-                                shape = artShape,
-                                ambientColor = Color.Black.copy(alpha = 0.40f),
-                                spotColor = Color.Black.copy(alpha = 0.50f)
-                            )
-                        } else Modifier
-                    )
+                    .border(0.8.dp, ObsidianHairlineBorder, artShape)
             ) {
                 ArtworkImage(
                     url = track.artworkUrl,
@@ -760,36 +573,26 @@ fun CompactTrackCard(
                         contentAlignment = Alignment.Center
                     ) {
                         AnimatedSoundBars(
-                            barColor = MaterialTheme.colorScheme.primary,
+                            barColor = primaryColor,
                             barWidth = 4.dp,
-                            maxBarHeight = 24.dp
+                            maxBarHeight = 22.dp
                         )
                     }
                 } else {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.94f),
+                        color = primaryColor.copy(alpha = 0.94f),
                         shape = CircleShape,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(8.dp)
                             .size(32.dp)
-                            .then(
-                                if (!perf.isLowRamDevice) {
-                                    Modifier.shadow(
-                                        elevation = 8.dp,
-                                        shape = CircleShape,
-                                        ambientColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                        spotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                                    )
-                                } else Modifier
-                            )
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(19.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -804,20 +607,20 @@ fun CompactTrackCard(
                     ) {
                         Text(
                             text = formatDuration(track.durationSeconds),
-                            style = MaterialTheme.typography.labelSmall,
+                            style = NumericReadoutStyle,
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        color = if (isCurrentTrack) primaryColor else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -832,7 +635,7 @@ fun CompactTrackCard(
                 }
                 IconButton(
                     onClick = onMoreClick,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.MoreVert,
@@ -852,83 +655,24 @@ fun RemotePlaylistCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     val perf = com.example.util.LocalPerformanceProfile.current
-    val scale = if (!perf.isLowRamDevice) {
-        val isPressed by interactionSource.collectIsPressedAsState()
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.96f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "playlist_card_scale"
-        ).value
-    } else 1f
-    val cardShape = RoundedCornerShape(20.dp)
+    val cardShape = RoundedCornerShape(18.dp)
     Surface(
         onClick = onClick,
-        interactionSource = interactionSource,
         shape = cardShape,
-        color = if (auraMode) Color(0xFF090F1D).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f),
-        border = BorderStroke(
-            width = if (auraMode) 0.9.dp else 0.75.dp,
-            brush = if (auraMode) {
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF38E8FF).copy(alpha = 0.30f),
-                        Color(0xFF2979FF).copy(alpha = 0.18f),
-                        Color(0xFF8B5CF6).copy(alpha = 0.26f)
-                    )
-                )
-            } else {
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.14f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                    )
-                )
-            }
-        ),
+        color = ObsidianSurfaceContainerLow,
+        border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
         modifier = modifier
             .width(168.dp)
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
-            .then(
-                if (!perf.isLowRamDevice) {
-                    Modifier.shadow(
-                        elevation = 7.dp,
-                        shape = cardShape,
-                        ambientColor = Color.Black.copy(alpha = 0.34f),
-                        spotColor = Color.Black.copy(alpha = 0.44f)
-                    )
-                } else Modifier
-            )
             .testTag("playlist_card_${playlist.id}")
     ) {
         Column(modifier = Modifier.padding(9.dp)) {
-            val artShape = RoundedCornerShape(14.dp)
+            val artShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(
-                                elevation = 8.dp,
-                                shape = artShape,
-                                ambientColor = Color.Black.copy(alpha = 0.42f),
-                                spotColor = Color.Black.copy(alpha = 0.50f)
-                            )
-                        } else Modifier
-                    )
+                    .border(0.8.dp, ObsidianHairlineBorder, artShape)
             ) {
                 ArtworkImage(
                     url = playlist.artworkUrl,
@@ -943,13 +687,13 @@ fun RemotePlaylistCard(
                         .clip(artShape)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
                                 startY = 170f
                             )
                         )
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                    color = ObsidianSurfaceContainerHigh.copy(alpha = 0.90f),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -968,7 +712,7 @@ fun RemotePlaylistCard(
                         Spacer(Modifier.width(3.dp))
                         Text(
                             text = if (playlist.isAlbum) "Album" else if (playlist.trackCount > 0) "${playlist.trackCount} tracks" else "Playlist",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = if (playlist.trackCount > 0 && !playlist.isAlbum) NumericReadoutStyle else MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -1001,29 +745,9 @@ fun ArtistAvatarItem(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val scale = if (!perf.isLowRamDevice) {
-        val isPressed by interactionSource.collectIsPressedAsState()
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.94f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "artist_avatar_scale"
-        ).value
-    } else 1f
     Column(
         modifier = modifier
             .width(88.dp)
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
@@ -1034,7 +758,6 @@ fun ArtistAvatarItem(
             .testTag("artist_avatar_${artist.id}"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
         Box {
             ArtworkImage(
                 url = artist.avatarUrl,
@@ -1042,26 +765,10 @@ fun ArtistAvatarItem(
                 maxDecodePx = 200,
                 modifier = Modifier
                     .size(68.dp)
-                    .then(
-                        if (auraMode) {
-                            Modifier.border(
-                                width = 1.6.dp,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color(0xFF38E8FF).copy(alpha = 0.85f),
-                                        Color(0xFF2979FF).copy(alpha = 0.75f),
-                                        Color(0xFF8B5CF6).copy(alpha = 0.85f)
-                                    )
-                                ),
-                                shape = CircleShape
-                            )
-                        } else {
-                            Modifier.border(
-                                width = 1.4.dp,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                                shape = CircleShape
-                            )
-                        }
+                    .border(
+                        width = 0.8.dp,
+                        color = ObsidianSpecularBorder,
+                        shape = CircleShape
                     ),
                 shape = CircleShape
             )
@@ -1097,7 +804,6 @@ fun SectionHeader(
     actionLabel: String? = null,
     onActionClick: (() -> Unit)? = null
 ) {
-    val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -1111,21 +817,10 @@ fun SectionHeader(
         ) {
             Box(
                 modifier = Modifier
-                    .width(4.dp)
-                    .height(if (subtitle.isNullOrBlank()) 20.dp else 28.dp)
+                    .width(3.dp)
+                    .height(if (subtitle.isNullOrBlank()) 18.dp else 26.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (auraMode) {
-                                listOf(Color(0xFF38E8FF), Color(0xFF2979FF), Color(0xFF8B5CF6))
-                            } else {
-                                listOf(
-                                    MaterialTheme.colorScheme.primary,
-                                    MaterialTheme.colorScheme.secondary
-                                )
-                            }
-                        )
-                    )
+                    .background(MaterialTheme.colorScheme.primary)
             )
             Spacer(Modifier.width(10.dp))
             Column {
@@ -1151,11 +846,11 @@ fun SectionHeader(
             Surface(
                 onClick = onActionClick,
                 shape = RoundedCornerShape(50),
-                color = if (auraMode) Color(0xFF0C1830).copy(alpha = 0.90f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                color = ObsidianSurfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.primary,
                 border = BorderStroke(
                     width = 0.8.dp,
-                    color = if (auraMode) Color(0xFF38E8FF).copy(alpha = 0.42f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                    color = ObsidianSpecularBorder
                 )
             ) {
                 Text(

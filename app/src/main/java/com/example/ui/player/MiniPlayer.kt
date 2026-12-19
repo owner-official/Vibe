@@ -2,7 +2,6 @@ package com.example.ui.player
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -55,13 +54,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -72,21 +69,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.PlaybackState
 import com.example.ui.components.ArtworkImage
+import com.example.ui.theme.IvoryText
 import com.example.ui.theme.LocalAuraModeEnabled
 import com.example.ui.theme.LocalCoverPalette
+import com.example.ui.theme.MutedSilver
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.viewmodel.PlaybackProgress
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 
 /**
- * Dual-Mode MiniPlayer Pill:
- * - **Normal Mode (Default)**: Clean floating obsidian pill using a simple crisp color palette
- *   (or dynamic cover-art tint if the user enables Dynamic Cover Theme).
- * - **Aura Mode (Toggled via top-left profile orb)**: Activates [GeminiWavePill] with a real-time
- *   audio-reactive center-rising liquid-silk wave and soft blurred upper aurora rainbow mist.
+ * Dual-Mode Flagship Obsidian Luxury MiniPlayer Pill:
+ * - **Normal Mode (Default)**: Deep `#111318` Obsidian pill with `0.8.dp` hairline specular border
+ *   and isolated `2.dp` playback progress filament.
+ * - **Aura Mode (Toggled via top-left profile orb)**: Activates [GeminiWavePill] with 60 FPS
+ *   real-time audio-reactive liquid-silk wave and soft blurred halo.
  */
 @Composable
 fun MiniPlayerBar(
@@ -99,25 +100,28 @@ fun MiniPlayerBar(
     audioSessionId: Int = 0,
     auraModeEnabled: Boolean = LocalAuraModeEnabled.current,
     coverAdaptiveTheme: Boolean = true,
+    isWavePaused: Boolean = false,
     progressFlow: StateFlow<PlaybackProgress>? = null,
     modifier: Modifier = Modifier
 ) {
     val track = playbackState.currentTrack ?: return
     val coverPalette = LocalCoverPalette.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
-    val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
+    val wavePalette = if (auraModeEnabled) {
+        rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
+    } else null
 
     val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
     val perf = com.example.util.LocalPerformanceProfile.current
 
     var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
     var swipeOffsetY by remember(track.id) { mutableFloatStateOf(0f) }
-    val animatedOffsetX by animateFloatAsState(
+    val animatedOffsetXState = animateFloatAsState(
         targetValue = swipeOffsetX,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "mini_drag_x"
     )
-    val animatedOffsetY by animateFloatAsState(
+    val animatedOffsetYState = animateFloatAsState(
         targetValue = swipeOffsetY,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "mini_drag_y"
@@ -126,14 +130,10 @@ fun MiniPlayerBar(
     val sharedPillModifier = modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
-        .then(
-            if (animatedOffsetX != 0f || animatedOffsetY != 0f) {
-                Modifier.graphicsLayer {
-                    translationX = animatedOffsetX * 0.32f
-                    translationY = animatedOffsetY * 0.28f
-                }
-            } else Modifier
-        )
+        .graphicsLayer {
+            translationX = animatedOffsetXState.value * 0.32f
+            translationY = animatedOffsetYState.value * 0.28f
+        }
         .testTag("mini_player_bar")
 
     val innerContent: @Composable BoxScope.() -> Unit = {
@@ -176,12 +176,12 @@ fun MiniPlayerBar(
         ) {
             val useDynamicColors = coverAdaptiveTheme && coverPalette.isExtracted
             val controlAccent = when {
-                auraModeEnabled -> wavePalette.wavePrimary
+                auraModeEnabled && wavePalette != null -> wavePalette.wavePrimary
                 useDynamicColors -> coverPalette.accent
                 else -> MaterialTheme.colorScheme.primary
             }
             val controlRim = when {
-                auraModeEnabled -> wavePalette.crystalRim
+                auraModeEnabled && wavePalette != null -> wavePalette.crystalRim
                 useDynamicColors -> coverPalette.secondary
                 else -> Color.White.copy(alpha = 0.65f)
             }
@@ -193,34 +193,18 @@ fun MiniPlayerBar(
                         .padding(
                             start = 10.dp,
                             end = 6.dp,
-                            top = if (auraModeEnabled) 10.dp else 10.dp,
+                            top = 10.dp,
                             bottom = if (auraModeEnabled) 10.dp else 8.dp
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val artShape = RoundedCornerShape(15.dp)
+                    val artShape = RoundedCornerShape(14.dp)
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .then(
-                                if (!perf.isLowRamDevice) {
-                                    Modifier.shadow(
-                                        elevation = 10.dp,
-                                        shape = artShape,
-                                        ambientColor = controlAccent.copy(alpha = 0.55f),
-                                        spotColor = Color.Black.copy(alpha = 0.70f)
-                                    )
-                                } else Modifier
-                            )
                             .border(
-                                width = 1.dp,
-                                brush = Brush.linearGradient(
-                                    colors = listOf(
-                                        Color.White.copy(alpha = 0.52f),
-                                        controlRim.copy(alpha = 0.48f),
-                                        controlAccent.copy(alpha = 0.42f)
-                                    )
-                                ),
+                                width = 0.8.dp,
+                                color = ObsidianSpecularBorder,
                                 shape = artShape
                             )
                     ) {
@@ -245,18 +229,11 @@ fun MiniPlayerBar(
                             Text(
                                 text = active.title,
                                 style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 14.5.sp,
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.15).sp,
-                                    shadow = if (!perf.isLowRamDevice) {
-                                        Shadow(
-                                            color = Color.Black.copy(alpha = 0.45f),
-                                            offset = Offset(0f, 1.5f),
-                                            blurRadius = 5f
-                                        )
-                                    } else null
+                                    letterSpacing = 0.sp
                                 ),
-                                color = Color.White,
+                                color = IvoryText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = if (!perf.isLowRamDevice) {
@@ -267,9 +244,9 @@ fun MiniPlayerBar(
                                     )
                                 } else Modifier
                             )
-                            Spacer(Modifier.height(2.5.dp))
+                            Spacer(Modifier.height(2.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (auraModeEnabled && isActivelyPlaying) {
+                                if (auraModeEnabled && isActivelyPlaying && wavePalette != null) {
                                     LiquidBreathingOrb(
                                         primaryColor = wavePalette.waveSecondary,
                                         haloColor = wavePalette.wavePrimary
@@ -283,20 +260,13 @@ fun MiniPlayerBar(
                                         else -> active.artistName
                                     },
                                     style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        shadow = if (!perf.isLowRamDevice) {
-                                            Shadow(
-                                                color = Color.Black.copy(alpha = 0.42f),
-                                                offset = Offset(0f, 1.2f),
-                                                blurRadius = 4f
-                                            )
-                                        } else null
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
                                     ),
                                     color = when {
                                         playbackState.errorMessage != null -> Color(0xFFFF9DB0)
                                         playbackState.isBuffering -> controlRim
-                                        else -> Color.White.copy(alpha = 0.88f)
+                                        else -> MutedSilver
                                     },
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -318,46 +288,34 @@ fun MiniPlayerBar(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    brush = Brush.linearGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.24f),
-                                            controlAccent.copy(alpha = 0.44f)
-                                        )
-                                    )
-                                )
+                                .background(Color.White.copy(alpha = 0.10f))
                                 .border(
-                                    width = 1.0.dp,
-                                    brush = Brush.verticalGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = 0.56f),
-                                            controlRim.copy(alpha = 0.36f)
-                                        )
-                                    ),
+                                    width = 0.8.dp,
+                                    color = ObsidianSpecularBorder,
                                     shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             if (playbackState.isBuffering) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(19.dp),
-                                    strokeWidth = 2.2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
                                     color = controlRim
                                 )
                             } else {
                                 AnimatedContent(
                                     targetState = playbackState.isPlaying,
                                     transitionSpec = {
-                                        (fadeIn(tween(120)) + scaleIn(initialScale = 0.78f)) togetherWith
-                                            (fadeOut(tween(100)) + scaleOut(targetScale = 0.78f))
+                                        (fadeIn(tween(120)) + scaleIn(initialScale = 0.82f)) togetherWith
+                                            (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f))
                                     },
                                     label = "mini_play_morph"
                                 ) { playing ->
                                     Icon(
                                         imageVector = if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                         contentDescription = stringResource(R.string.cd_play_pause),
-                                        tint = Color.White,
-                                        modifier = Modifier.size(24.dp)
+                                        tint = IvoryText,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
@@ -374,13 +332,13 @@ fun MiniPlayerBar(
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = stringResource(R.string.cd_next_track),
-                            tint = Color.White.copy(alpha = 0.94f),
-                            modifier = Modifier.size(26.dp)
+                            tint = IvoryText.copy(alpha = 0.90f),
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
 
-                // Song progress filament shown ONLY in Normal Mode; Aura Mode keeps the bottom wave & corners 100% pure
+                // Song progress filament shown ONLY in Normal Mode; Aura Mode keeps the bottom wave pure
                 if (!auraModeEnabled) {
                     MiniPlayerProgressFilament(
                         progressFlow = progressFlow,
@@ -396,15 +354,13 @@ fun MiniPlayerBar(
     }
 
     if (auraModeEnabled) {
-        // Rich blurred aurora rainbow mist blended smoothly with song vibe in Aura Mode;
-        // GeminiWavePill tracks SonoraAudioMeter + beat fallback internally with ZERO parent recompositions!
         val targetAuroraMix = remember(coverPalette, isActivelyPlaying, coverAdaptiveTheme) {
             if (!isActivelyPlaying) {
-                0.45f
+                0.38f
             } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
-                0.86f
+                0.76f
             } else {
-                0.92f
+                0.82f
             }
         }
         GeminiWavePill(
@@ -412,81 +368,57 @@ fun MiniPlayerBar(
             bassEnergy = if (isActivelyPlaying) 0.50f else 0.04f,
             isPlaying = isActivelyPlaying,
             auroraMix = targetAuroraMix,
-            outerGlowAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) wavePalette.wavePrimary else GeminiVividBlue,
+            outerGlowAccent = if (coverAdaptiveTheme && coverPalette.isExtracted && wavePalette != null) {
+                wavePalette.wavePrimary
+            } else GeminiVividBlue,
             cornerRadius = 28.dp,
             useRealtimeAudioMeter = true,
             trackSeedKey = track.id,
+            paused = isWavePaused,
             modifier = sharedPillModifier,
             content = innerContent
         )
     } else {
-        // Normal Mode: Simple obsidian palette or clean static Dynamic cover palette when enabled
+        // Normal Mode: Restrained Obsidian luxury pill with 6–8% cover accent whisper & crisp hairline border
         val pillShape = RoundedCornerShape(28.dp)
         val isDynamic = coverAdaptiveTheme && coverPalette.isExtracted
         val containerBg = if (isDynamic) {
-            lerp(Color(0xFF0B0F19), coverPalette.deepBackdrop, 0.56f)
+            lerp(ObsidianSurfaceContainerLow, coverPalette.deepBackdrop, 0.10f)
         } else {
-            Color(0xFF0C1018)
+            ObsidianSurfaceContainerLow
         }
         val accentTint = if (isDynamic) coverPalette.accent else MaterialTheme.colorScheme.primary
-        val secondaryTint = if (isDynamic) coverPalette.secondary else Color(0xFF66D9FF)
 
         Box(
             modifier = sharedPillModifier
-                .then(
-                    if (!perf.isLowRamDevice) {
-                        Modifier.shadow(
-                            elevation = 16.dp,
-                            shape = pillShape,
-                            ambientColor = accentTint.copy(alpha = if (isDynamic) 0.34f else 0.18f),
-                            spotColor = Color.Black.copy(alpha = 0.70f)
-                        )
-                    } else Modifier
-                )
                 .clip(pillShape)
                 .background(containerBg)
                 .drawBehind {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.05f),
+                                Color.Transparent
+                            )
+                        )
+                    )
                     if (isDynamic) {
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    accentTint.copy(alpha = 0.24f),
+                                    accentTint.copy(alpha = 0.09f),
                                     Color.Transparent
                                 ),
-                                center = Offset(size.width * 0.22f, size.height * 0.50f),
-                                radius = size.width * 0.58f
-                            )
-                        )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    secondaryTint.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.85f, size.height * 0.78f),
-                                radius = size.width * 0.45f
-                            )
-                        )
-                    } else {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.06f),
-                                    Color.Transparent
-                                )
+                                center = Offset(size.width * 0.18f, size.height * 0.50f),
+                                radius = size.width * 0.52f
                             )
                         )
                     }
                 }
                 .border(
                     border = BorderStroke(
-                        width = 1.0.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f),
-                                accentTint.copy(alpha = if (isDynamic) 0.36f else 0.22f)
-                            )
-                        )
+                        width = 0.8.dp,
+                        color = ObsidianSpecularBorder
                     ),
                     shape = pillShape
                 ),
@@ -495,9 +427,6 @@ fun MiniPlayerBar(
     }
 }
 
-/**
- * Soft glowing radial orb next to the artist name while playing in Aura Mode.
- */
 @Composable
 private fun LiquidBreathingOrb(
     primaryColor: Color,
@@ -515,23 +444,16 @@ private fun LiquidBreathingOrb(
             ),
             label = "orb_pulse"
         )
-    } else {
-        null
-    }
+    } else null
+
     Canvas(modifier = Modifier.size(10.dp)) {
         val pulse = pulseState?.value ?: 0.85f
         val c = Offset(size.width / 2f, size.height / 2f)
+        // Zero per-frame Brush allocation: layered translucent circles
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    haloColor.copy(alpha = 0.55f * pulse),
-                    Color.Transparent
-                ),
-                center = c,
-                radius = size.minDimension * 0.58f
-            ),
+            color = haloColor.copy(alpha = 0.30f * pulse),
             center = c,
-            radius = size.minDimension * 0.58f
+            radius = size.minDimension * 0.54f
         )
         drawCircle(
             color = primaryColor,
@@ -550,6 +472,7 @@ private fun MiniPlayerProgressFilament(
     controlAccent: Color,
     controlRim: Color
 ) {
+    // Isolated leaf composable — collects 260ms progress ticks without recomposing MiniPlayerBar!
     val liveProgress = if (progressFlow != null) {
         progressFlow.collectAsStateWithLifecycle().value
     } else {
@@ -562,24 +485,13 @@ private fun MiniPlayerProgressFilament(
         (liveProgress.bufferedPositionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(rawProgress, 1f)
     } else 0f
 
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val progressFrac = if (perf.isLowRamDevice) {
-        rawProgress
-    } else {
-        animateFloatAsState(
-            targetValue = rawProgress,
-            animationSpec = tween(durationMillis = 260, easing = LinearEasing),
-            label = "mini_progress"
-        ).value
-    }
-    val bufferedFrac = if (perf.isLowRamDevice) {
-        rawBuffered
-    } else {
-        animateFloatAsState(
-            targetValue = rawBuffered,
-            animationSpec = tween(durationMillis = 320, easing = LinearEasing),
-            label = "mini_buffered"
-        ).value
+    val fillBrush = remember(controlAccent) {
+        Brush.horizontalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.85f),
+                controlAccent
+            )
+        )
     }
 
     Canvas(
@@ -596,24 +508,19 @@ private fun MiniPlayerProgressFilament(
             size = size,
             cornerRadius = radius
         )
-        val bufferedW = (size.width * bufferedFrac).coerceIn(0f, size.width)
+        val bufferedW = (size.width * rawBuffered).coerceIn(0f, size.width)
         if (bufferedW > 0f) {
             drawRoundRect(
-                color = controlRim.copy(alpha = 0.30f),
+                color = controlRim.copy(alpha = 0.28f),
                 topLeft = Offset.Zero,
                 size = Size(bufferedW, h),
                 cornerRadius = radius
             )
         }
-        val fillW = (size.width * progressFrac).coerceIn(0f, size.width)
+        val fillW = (size.width * rawProgress).coerceIn(0f, size.width)
         if (fillW > 0f) {
             drawRoundRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.85f),
-                        controlAccent
-                    )
-                ),
+                brush = fillBrush,
                 topLeft = Offset.Zero,
                 size = Size(fillW, h),
                 cornerRadius = radius

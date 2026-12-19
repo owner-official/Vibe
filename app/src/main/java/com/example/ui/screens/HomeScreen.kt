@@ -1,20 +1,9 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,18 +40,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -87,6 +71,12 @@ import com.example.ui.components.RemotePlaylistCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.util.ArtworkUrlHelper
 import com.example.viewmodel.HomeUiState
 
@@ -123,52 +113,19 @@ fun HomeScreen(
             .testTag("home_screen"),
         contentPadding = bottomContentPadding
     ) {
-        // 1. Sleek Quick Search Capsule Trigger with tactile spring press
+        // 1. Sleek Quick Search Capsule Trigger (Obsidian surface + 0.8dp hairline)
         item(key = "home_quick_search") {
-            val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
-            val perf = com.example.util.LocalPerformanceProfile.current
             val pillShape = RoundedCornerShape(50)
-            val searchInteraction = remember { MutableInteractionSource() }
-            val searchPressed by searchInteraction.collectIsPressedAsState()
-            val searchScale by animateFloatAsState(
-                targetValue = if (searchPressed) 0.975f else 1f,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                label = "home_search_scale"
-            )
             Surface(
                 onClick = onOpenSearch,
-                interactionSource = searchInteraction,
                 shape = pillShape,
-                color = if (auraMode) Color(0xFF090F1D).copy(alpha = 0.92f) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.74f),
+                color = ObsidianSurfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(
-                    width = 1.0.dp,
-                    brush = if (auraMode) {
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFF38E8FF).copy(alpha = 0.56f),
-                                Color(0xFF2979FF).copy(alpha = 0.44f),
-                                Color(0xFF8B5CF6).copy(alpha = 0.48f)
-                            )
-                        )
-                    } else {
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFF38E2FF).copy(alpha = 0.42f),
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
-                                Color.White.copy(alpha = 0.22f)
-                            )
-                        )
-                    }
-                ),
+                border = BorderStroke(0.8.dp, ObsidianSpecularBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(48.dp)
-                    .graphicsLayer {
-                        scaleX = searchScale
-                        scaleY = searchScale
-                    }
                     .testTag("home_quick_search_bar")
             ) {
                 Row(
@@ -233,11 +190,10 @@ fun HomeScreen(
             }
         }
 
-        // 3. Flagship Editorial Hero Banner (Top Charts + Dynamic Spotlight Cover)
+        // 3. Flagship Editorial Hero Banner (Restrained Obsidian Luxury Spotlight)
         item(key = "hero_banner", contentType = "hero") {
-            val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
             val perf = com.example.util.LocalPerformanceProfile.current
-            val heroShape = RoundedCornerShape(26.dp)
+            val heroShape = RoundedCornerShape(24.dp)
             val spotlightTrack = state.trendingTracks.firstOrNull()
             val primaryColor = MaterialTheme.colorScheme.primary
 
@@ -246,38 +202,11 @@ fun HomeScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(216.dp)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(
-                                elevation = 16.dp,
-                                shape = heroShape,
-                                ambientColor = if (auraMode) Color(0xFF2979FF).copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.48f),
-                                spotColor = Color.Black.copy(alpha = 0.58f)
-                            )
-                        } else Modifier
-                    )
                     .clip(heroShape)
+                    .background(ObsidianSurfaceContainerLow)
                     .border(
-                        width = 1.05.dp,
-                        brush = if (auraMode) {
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFF38E8FF).copy(alpha = 0.62f),
-                                    Color(0xFF2979FF).copy(alpha = 0.46f),
-                                    Color(0xFF8B5CF6).copy(alpha = 0.50f),
-                                    Color(0xFFFF4D6D).copy(alpha = 0.34f)
-                                )
-                            )
-                        } else {
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.White.copy(alpha = 0.34f),
-                                    Color(0xFF38E2FF).copy(alpha = 0.24f),
-                                    primaryColor.copy(alpha = 0.18f),
-                                    Color.White.copy(alpha = 0.06f)
-                                )
-                            )
-                        },
+                        width = 0.8.dp,
+                        color = ObsidianSpecularBorder,
                         shape = heroShape
                     )
             ) {
@@ -312,77 +241,19 @@ fun HomeScreen(
                     )
                 }
 
-                val secondaryColor = MaterialTheme.colorScheme.secondary
-                val heroGlowPulseState = if (perf.enableAmbientAnimations) {
-                    val heroPulseAnim = rememberInfiniteTransition(label = "hero_glow_pulse")
-                    heroPulseAnim.animateFloat(
-                        initialValue = 0.82f,
-                        targetValue = 1.15f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(4200, easing = FastOutSlowInEasing),
-                            repeatMode = RepeatMode.Reverse
-                        ),
-                        label = "hero_glow_alpha"
-                    )
-                } else {
-                    null
-                }
-                // Cinematic multi-stop readability scrim + subtle breathing dual-tone cosmic glow (read in drawBehind)
+                // Clean static Obsidian readability scrim (zero per-frame gradient allocations)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
                             Brush.horizontalGradient(
-                                colorStops = if (auraMode) {
-                                    arrayOf(
-                                        0.0f to Color(0xF5060911),
-                                        0.58f to Color(0xCC060911),
-                                        1.0f to Color(0x78060911)
-                                    )
-                                } else {
-                                    arrayOf(
-                                        0.0f to Color(0xF2060810),
-                                        0.58f to Color(0xC6080B14),
-                                        1.0f to Color(0x6E070912)
-                                    )
-                                }
+                                colorStops = arrayOf(
+                                    0.0f to ObsidianBg.copy(alpha = 0.94f),
+                                    0.58f to ObsidianBg.copy(alpha = 0.78f),
+                                    1.0f to ObsidianBg.copy(alpha = 0.44f)
+                                )
                             )
                         )
-                        .drawBehind {
-                            val heroGlowPulse = heroGlowPulseState?.value ?: 0.96f
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        (if (auraMode) Color(0xFF38E8FF) else primaryColor).copy(alpha = (0.32f * heroGlowPulse).coerceIn(0f, 0.45f)),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.12f, size.height * 0.15f),
-                                    radius = size.width * 0.74f
-                                )
-                            )
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        (if (auraMode) Color(0xFF8B5CF6) else secondaryColor).copy(alpha = (0.22f * heroGlowPulse).coerceIn(0f, 0.32f)),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.88f, size.height * 0.86f),
-                                    radius = size.width * 0.60f
-                                )
-                            )
-                            if (auraMode) {
-                                drawRect(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color(0xFF2979FF).copy(alpha = (0.22f * heroGlowPulse).coerceIn(0f, 0.30f)),
-                                            Color.Transparent
-                                        ),
-                                        center = Offset(size.width * 0.50f, size.height * 0.98f),
-                                        radius = size.width * 0.68f
-                                    )
-                                )
-                            }
-                        }
                 )
 
                 Column(
@@ -397,14 +268,14 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.92f),
+                            color = primaryColor.copy(alpha = 0.92f),
                             shape = CircleShape
                         ) {
                             Text(
                                 text = if (state.selectedGenre == "All") "FEATURED · TOP CHARTS" else "${state.selectedGenre.uppercase()} · SPOTLIGHT",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.7.sp
+                                    letterSpacing = 1.sp
                                 ),
                                 color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -413,9 +284,9 @@ fun HomeScreen(
 
                         Surface(
                             onClick = onOpenSettings,
-                            color = Color.Black.copy(alpha = 0.54f),
+                            color = Color.Black.copy(alpha = 0.56f),
                             shape = RoundedCornerShape(50),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f))
+                            border = BorderStroke(0.8.dp, ObsidianSpecularBorder)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
@@ -430,7 +301,7 @@ fun HomeScreen(
                                 Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = activeQuality.badge,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = NumericReadoutStyle.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                             }
@@ -470,21 +341,10 @@ fun HomeScreen(
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        containerColor = primaryColor,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    modifier = Modifier
-                                        .then(
-                                            if (!perf.isLowRamDevice) {
-                                                Modifier.shadow(
-                                                    elevation = 10.dp,
-                                                    shape = CircleShape,
-                                                    ambientColor = primaryColor.copy(alpha = 0.45f),
-                                                    spotColor = primaryColor.copy(alpha = 0.55f)
-                                                )
-                                            } else Modifier
-                                        )
-                                        .testTag("hero_play_all_button")
+                                    modifier = Modifier.testTag("hero_play_all_button")
                                 ) {
                                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -501,7 +361,7 @@ fun HomeScreen(
                                     shape = CircleShape,
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                     colors = ButtonDefaults.filledTonalButtonColors(
-                                        containerColor = Color.White.copy(alpha = 0.16f),
+                                        containerColor = Color.White.copy(alpha = 0.14f),
                                         contentColor = Color.White
                                     ),
                                     modifier = Modifier.testTag("hero_shuffle_button")
@@ -516,18 +376,15 @@ fun HomeScreen(
                         val spotlightArt = spotlightTrack?.artworkUrl
                         if (!spotlightArt.isNullOrBlank()) {
                             Spacer(Modifier.width(12.dp))
-                            val thumbShape = RoundedCornerShape(16.dp)
+                            val thumbShape = RoundedCornerShape(14.dp)
                             ArtworkImage(
                                 url = spotlightArt,
                                 contentDescription = spotlightTrack.title,
                                 modifier = Modifier
                                     .size(82.dp)
-                                    .then(
-                                        if (!perf.isLowRamDevice) Modifier.shadow(12.dp, thumbShape) else Modifier
-                                    )
                                     .border(
-                                        width = 1.dp,
-                                        color = if (auraMode) Color(0xFF38E8FF).copy(alpha = 0.45f) else Color.White.copy(alpha = 0.25f),
+                                        width = 0.8.dp,
+                                        color = ObsidianSpecularBorder,
                                         shape = thumbShape
                                     ),
                                 shape = thumbShape
@@ -562,7 +419,6 @@ fun HomeScreen(
         // 6. Instant 2x2 Quick-Play Grid (Fast Resume & Top Cuts)
         if (quickPickTracks.size >= 2) {
             item(key = "quick_play_grid", contentType = "quick_picks") {
-                val perf = com.example.util.LocalPerformanceProfile.current
                 Spacer(Modifier.height(10.dp))
                 Column(
                     modifier = Modifier
@@ -578,49 +434,24 @@ fun HomeScreen(
                             rowItems.forEach { track ->
                                 val isPlaying = track.id == currentTrackId
                                 val tileShape = RoundedCornerShape(14.dp)
-                                val tileInteraction = remember { MutableInteractionSource() }
-                                val tileScale = if (!perf.isLowRamDevice) {
-                                    val tilePressed by tileInteraction.collectIsPressedAsState()
-                                    animateFloatAsState(
-                                        targetValue = if (tilePressed) 0.955f else 1f,
-                                        animationSpec = spring(
-                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                            stiffness = Spring.StiffnessMedium
-                                        ),
-                                        label = "quick_pick_scale"
-                                    ).value
-                                } else 1f
                                 Surface(
                                     onClick = {
                                         val idx = quickPickTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
                                         onPlayTrackList(quickPickTracks, idx, "Quick Picks", false)
                                     },
-                                    interactionSource = tileInteraction,
                                     shape = tileShape,
-                                    color = if (isPlaying) {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.90f)
-                                    },
+                                    color = if (isPlaying) ObsidianSurfaceContainerHigh else ObsidianSurfaceContainerLow,
                                     border = BorderStroke(
-                                        width = if (isPlaying) 1.1.dp else 0.65.dp,
+                                        width = 0.8.dp,
                                         color = if (isPlaying) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
                                         } else {
-                                            Color.White.copy(alpha = 0.08f)
+                                            ObsidianHairlineBorder
                                         }
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(58.dp)
-                                        .then(
-                                            if (tileScale != 1f) {
-                                                Modifier.graphicsLayer {
-                                                    scaleX = tileScale
-                                                    scaleY = tileScale
-                                                }
-                                            } else Modifier
-                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
@@ -645,7 +476,7 @@ fun HomeScreen(
                                                 ) {
                                                     AnimatedSoundBars(
                                                         barColor = MaterialTheme.colorScheme.primary,
-                                                        barWidth = 2.8.dp,
+                                                        barWidth = 3.dp,
                                                         maxBarHeight = 16.dp
                                                     )
                                                 }
@@ -853,22 +684,14 @@ fun HomeScreen(
         // 12. Offline / Local Audio Card
         item(key = "local_import_card") {
             Spacer(Modifier.height(20.dp))
-            val cardShape = RoundedCornerShape(22.dp)
+            val cardShape = RoundedCornerShape(20.dp)
             Card(
                 onClick = onImportLocalAudio,
                 shape = cardShape,
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f)
+                    containerColor = ObsidianSurfaceContainerLow
                 ),
-                border = BorderStroke(
-                    width = 0.85.dp,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f),
-                            Color.White.copy(alpha = 0.08f)
-                        )
-                    )
-                ),
+                border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
@@ -877,14 +700,6 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

@@ -49,6 +49,7 @@ import com.example.model.TrackLyrics
 import com.example.model.TrackSource
 import com.example.model.VideoQualityPreference
 import com.example.model.YouTubeVideoItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -106,15 +107,34 @@ class MusicRepository(
 
     // --- Public Piped Instances Registry ---
     suspend fun fetchPublicPipedInstances(): Result<List<PipedInstanceInfo>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             pipedApi.getPublicInstances()
                 .mapNotNull { it.toDomain() }
                 .sortedByDescending { it.uptime24h }
         }
     }
 
-    private val ytmContinuationTokens = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val ytmTopResultIdsCache = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
+    private fun <V> createBoundedLruMap(maxEntries: Int = 32): MutableMap<String, V> =
+        java.util.Collections.synchronizedMap(
+            object : LinkedHashMap<String, V>(16, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean {
+                    return size > maxEntries
+                }
+            }
+        )
+
+    private inline fun <T> runSuspendCatching(block: () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    private val ytmContinuationTokens = createBoundedLruMap<String>(32)
+    private val ytmTopResultIdsCache = createBoundedLruMap<Set<String>>(32)
 
     // --- Live Personalized Suggestions (YouTube Music Primary + 1-2 Studio Extras) ---
     suspend fun fetchSearchSuggestions(
@@ -132,12 +152,12 @@ class MusicRepository(
             val fetched = coroutineScope {
                 val ytJob = async {
                     withTimeoutOrNull(2_200L) {
-                        runCatching { YouTubeMusicInnerTubeClient.fetchSearchSuggestions(query) }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.fetchSearchSuggestions(query) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val catalogJob = async {
                     withTimeoutOrNull(2_000L) {
-                        runCatching { MusicCatalogSearchClient.fetchFastCatalogSuggestions(query) }.getOrDefault(emptyList())
+                        runSuspendCatching { MusicCatalogSearchClient.fetchFastCatalogSuggestions(query) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val yt = ytJob.await()
@@ -187,17 +207,17 @@ class MusicRepository(
                         val videoId = BotBypassAudioResolver.extractVideoId(seed)
                         when {
                             seed.source == TrackSource.CATALOG_HD && seed.artistId.startsWith("dz_artist_") -> {
-                                runCatching {
+                                runSuspendCatching {
                                     MusicCatalogSearchClient.fetchDeezerRelatedTracks(seed.artistId, seed.title)
                                 }.getOrDefault(emptyList())
                             }
                             videoId.isNotBlank() -> {
-                                runCatching { YouTubeMusicInnerTubeClient.fetchRelatedTracks(videoId) }.getOrDefault(emptyList())
+                                runSuspendCatching { YouTubeMusicInnerTubeClient.fetchRelatedTracks(videoId) }.getOrDefault(emptyList())
                             }
                             else -> {
                                 val artistQuery = BotBypassAudioResolver.cleanArtistName(seed.artistName)
                                     .ifBlank { seed.title }
-                                runCatching { MusicCatalogSearchClient.searchDeezerTracks(artistQuery, page = 1, limit = 12) }
+                                runSuspendCatching { MusicCatalogSearchClient.searchDeezerTracks(artistQuery, page = 1, limit = 12) }
                                     .getOrDefault(emptyList())
                             }
                         }
@@ -219,30 +239,30 @@ class MusicRepository(
         genre: String? = null,
         time: String? = "week"
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cacheKey = "trend|${genre ?: "All"}|${time ?: "week"}"
-            AppCacheManager.getTrending(cacheKey)?.let { return@runCatching it }
+            AppCacheManager.getTrending(cacheKey)?.let { return@runSuspendCatching it }
 
             val result = coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { YouTubeMusicInnerTubeClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val saavnJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
+                        runSuspendCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val audiusJob = async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
-                        runCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
+                        runSuspendCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
 
                 val ytm = ytmJob.await()
                 val saavn = if (ytm.size >= 8) {
-                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty().also { saavnJob.cancel() }
                 } else {
                     saavnJob.await()
                 }
@@ -259,7 +279,7 @@ class MusicRepository(
                 if (primaryMix.isNotEmpty()) {
                     primaryMix.take(36)
                 } else {
-                    val localFallback = runCatching {
+                    val localFallback = runSuspendCatching {
                         LibreTubeLocalExtractor.fetchTrendingTracks(genre, time)
                     }.getOrDefault(emptyList())
                     dedupeTracks(localFallback).take(30)
@@ -271,24 +291,24 @@ class MusicRepository(
     }
 
     suspend fun fetchUndergroundTracks(sourceMode: StreamSourceMode): Result<List<Track>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cacheKey = "underground_all"
-            AppCacheManager.getUnderground(cacheKey)?.let { return@runCatching it }
+            AppCacheManager.getUnderground(cacheKey)?.let { return@runSuspendCatching it }
 
             val result = coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { YouTubeMusicInnerTubeClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val saavnJob = async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
-                        runCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                        runSuspendCatching { SaavnApiClient.fetchUndergroundTracks() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val audiusJob = async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
-                        runCatching {
+                        runSuspendCatching {
                             val host = audiusHost()
                             audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 16)
                                 .data.orEmpty().mapNotNull { it.toDomain(host) }
@@ -299,7 +319,7 @@ class MusicRepository(
 
                 val ytm = ytmJob.await()
                 val saavn = if (ytm.size >= 8) {
-                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty().also { saavnJob.cancel() }
                 } else {
                     saavnJob.await()
                 }
@@ -311,7 +331,7 @@ class MusicRepository(
 
                 val blended = interleaveAndDedupeTracks(listOf(ytm, saavn, audius))
                 blended.ifEmpty {
-                    runCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }.getOrDefault(emptyList())
+                    runSuspendCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }.getOrDefault(emptyList())
                 }.take(24)
             }
             AppCacheManager.putUnderground(cacheKey, result)
@@ -320,24 +340,24 @@ class MusicRepository(
     }
 
     suspend fun fetchTrendingPlaylists(sourceMode: StreamSourceMode, time: String = "week"): Result<List<RemotePlaylist>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cacheKey = "pl_feed|$time"
-            AppCacheManager.getPlaylistsFeed(cacheKey)?.let { return@runCatching it }
+            AppCacheManager.getPlaylistsFeed(cacheKey)?.let { return@runSuspendCatching it }
 
             val result = coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { YouTubeMusicInnerTubeClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val saavnJob = async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
-                        runCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                        runSuspendCatching { SaavnApiClient.fetchTrendingPlaylists() }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val audiusJob = async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
-                        runCatching {
+                        runSuspendCatching {
                             val host = audiusHost()
                             audiusApi.getTrendingPlaylists("$host/v1/playlists/trending", time = time, limit = 12)
                                 .data.orEmpty().mapNotNull { it.toDomain() }
@@ -347,7 +367,7 @@ class MusicRepository(
 
                 val ytm = ytmJob.await()
                 val saavn = if (ytm.size >= 6) {
-                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                    withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty().also { saavnJob.cancel() }
                 } else {
                     saavnJob.await()
                 }
@@ -359,7 +379,7 @@ class MusicRepository(
 
                 val blended = interleaveAndDedupePlaylists(listOf(ytm, saavn, audius))
                 blended.ifEmpty {
-                    runCatching { LibreTubeLocalExtractor.fetchTrendingPlaylists() }.getOrDefault(emptyList())
+                    runSuspendCatching { LibreTubeLocalExtractor.fetchTrendingPlaylists() }.getOrDefault(emptyList())
                 }.take(18)
             }
             AppCacheManager.putPlaylistsFeed(cacheKey, result)
@@ -388,9 +408,9 @@ class MusicRepository(
         page: Int = 1,
         tasteProfile: SearchTasteProfile = SearchTasteProfile()
     ): Result<RankedSearchResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cleanQuery = query.trim()
-            if (cleanQuery.isBlank()) return@runCatching RankedSearchResult(emptyList(), emptySet())
+            if (cleanQuery.isBlank()) return@runSuspendCatching RankedSearchResult(emptyList(), emptySet())
 
             val region = YouTubeMusicInnerTubeClient.activeRegionCode()
             val normQueryKey = cleanQuery.lowercase()
@@ -410,12 +430,12 @@ class MusicRepository(
                                 // Run YouTube Music's EXACT Top Search (Top Result card + Songs shelf + Videos shelf)
                                 // AND official Songs tab (PARAM_SONGS + continuation pagination) in parallel!
                                 val exactTopJob = async {
-                                    runCatching {
+                                    runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchExactYouTubeMusic(cleanQuery)
                                     }.getOrNull()
                                 }
                                 val songsPageJob = async {
-                                    runCatching {
+                                    runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchTracksPage(
                                             query = cleanQuery,
                                             requireFullLength = false,
@@ -429,7 +449,7 @@ class MusicRepository(
 
                                 // If hardcoded Songs param returned empty, retry with YouTube Music's live Songs chip param!
                                 if (songsRes?.tracks.isNullOrEmpty() && !exactTop?.songsChipParams.isNullOrBlank()) {
-                                    songsRes = runCatching {
+                                    songsRes = runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchTracksPage(
                                             query = cleanQuery,
                                             requireFullLength = false,
@@ -461,7 +481,7 @@ class MusicRepository(
                                 )
 
                                 if (exactOrdered.size < 6) {
-                                    val videoFallback = runCatching {
+                                    val videoFallback = runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchVideoTracks(
                                             query = cleanQuery,
                                             customParams = exactTop?.videosChipParams
@@ -474,7 +494,7 @@ class MusicRepository(
                             } else {
                                 val token = ytmContinuationTokens["$normQueryKey|p$page"]
                                 val nextRes = if (!token.isNullOrBlank()) {
-                                    runCatching {
+                                    runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchTracksPage(
                                             query = cleanQuery,
                                             requireFullLength = false,
@@ -487,7 +507,7 @@ class MusicRepository(
                                         3 -> "$cleanQuery official audio"
                                         else -> "$cleanQuery music"
                                     }
-                                    runCatching {
+                                    runSuspendCatching {
                                         YouTubeMusicInnerTubeClient.searchTracksPage(
                                             query = expandedQuery,
                                             requireFullLength = false,
@@ -507,7 +527,7 @@ class MusicRepository(
                     val otherJob = async {
                         withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                             val saavnJob = async {
-                                runCatching {
+                                runSuspendCatching {
                                     SaavnApiClient.searchTracks(
                                         query = cleanQuery,
                                         requireFullLength = true,
@@ -518,13 +538,13 @@ class MusicRepository(
                             }
                             val itunesJob = async {
                                 if (page == 1) {
-                                    runCatching {
+                                    runSuspendCatching {
                                         MusicCatalogSearchClient.searchItunesTracks(cleanQuery, limit = 6, country = region)
                                     }.getOrDefault(emptyList())
                                 } else emptyList()
                             }
                             val dzJob = async {
-                                runCatching {
+                                runSuspendCatching {
                                     MusicCatalogSearchClient.searchDeezerTracks(cleanQuery, page = page, limit = 6)
                                 }.getOrDefault(emptyList())
                             }
@@ -564,7 +584,7 @@ class MusicRepository(
 
             // Graceful fallback ONLY if YouTube Music returned empty on a blocked network
             if (ytmPool.isEmpty()) {
-                return@runCatching rankedOther
+                return@runSuspendCatching rankedOther
             }
 
             // Keep YouTube Music's EXACT same-to-same order (ZERO scrambling!), and gently tag tracks
@@ -616,29 +636,29 @@ class MusicRepository(
         pipedBaseUrl: String,
         tasteProfile: SearchTasteProfile = SearchTasteProfile()
     ): Result<List<Artist>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cleanQuery = query.trim()
-            if (cleanQuery.isBlank()) return@runCatching emptyList()
+            if (cleanQuery.isBlank()) return@runSuspendCatching emptyList()
 
             val region = YouTubeMusicInnerTubeClient.activeRegionCode()
             val cacheKey = "ytm_artists_v5|$region|${cleanQuery.lowercase()}"
             val cached = AppCacheManager.getSearchArtists(cacheKey)
-            if (cached != null) return@runCatching cached.take(24)
+            if (cached != null) return@runSuspendCatching cached.take(24)
 
             val (ytmArtists, extraArtists) = coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { YouTubeMusicInnerTubeClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val saavnJob = async {
                     withTimeoutOrNull(4_500L) {
-                        runCatching { SaavnApiClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
+                        runSuspendCatching { SaavnApiClient.searchArtists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val deezerJob = async {
                     withTimeoutOrNull(4_500L) {
-                        runCatching { MusicCatalogSearchClient.searchDeezerArtists(cleanQuery, limit = 4) }
+                        runSuspendCatching { MusicCatalogSearchClient.searchDeezerArtists(cleanQuery, limit = 4) }
                             .getOrDefault(emptyList())
                     }.orEmpty()
                 }
@@ -663,29 +683,29 @@ class MusicRepository(
         pipedBaseUrl: String,
         tasteProfile: SearchTasteProfile = SearchTasteProfile()
     ): Result<List<RemotePlaylist>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val cleanQuery = query.trim()
-            if (cleanQuery.isBlank()) return@runCatching emptyList()
+            if (cleanQuery.isBlank()) return@runSuspendCatching emptyList()
 
             val region = YouTubeMusicInnerTubeClient.activeRegionCode()
             val cacheKey = "ytm_playlists_v5|$region|${cleanQuery.lowercase()}"
             val cached = AppCacheManager.getSearchPlaylists(cacheKey)
-            if (cached != null) return@runCatching cached.take(24)
+            if (cached != null) return@runSuspendCatching cached.take(24)
 
             val (ytmPl, extraPl) = coroutineScope {
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
-                        runCatching { YouTubeMusicInnerTubeClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val saavnJob = async {
                     withTimeoutOrNull(4_500L) {
-                        runCatching { SaavnApiClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
+                        runSuspendCatching { SaavnApiClient.searchPlaylists(cleanQuery) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
                 val deezerJob = async {
                     withTimeoutOrNull(4_500L) {
-                        runCatching { MusicCatalogSearchClient.searchDeezerPlaylistsAndAlbums(cleanQuery, limit = 4) }
+                        runSuspendCatching { MusicCatalogSearchClient.searchDeezerPlaylistsAndAlbums(cleanQuery, limit = 4) }
                             .getOrDefault(emptyList())
                     }.orEmpty()
                 }
@@ -862,21 +882,21 @@ class MusicRepository(
         pipedBaseUrl: String,
         fallbackName: String = ""
     ): Result<Pair<Artist, List<Track>>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val primaryResult = runCatching {
+        runSuspendCatching {
+            val primaryResult = runSuspendCatching {
                 when (source) {
                     TrackSource.CATALOG_HD -> {
                         MusicCatalogSearchClient.fetchDeezerArtistDetail(artistId, fallbackName)
                     }
                     TrackSource.YOUTUBE_MUSIC -> {
-                        runCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
+                        runSuspendCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
                             .getOrElse { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
                     }
                     TrackSource.SAAVN_HD -> SaavnApiClient.fetchArtistDetail(artistId)
                     TrackSource.LIBRETUBE_LOCAL -> {
-                        runCatching { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
+                        runSuspendCatching { LibreTubeLocalExtractor.fetchArtistDetail(artistId) }
                             .getOrElse {
-                                runCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
+                                runSuspendCatching { YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName) }
                                     .getOrElse {
                                         val cleanId = artistId.trimEnd('/').substringAfterLast("/").substringBefore("?")
                                         val base = pipedBaseUrl.trimEnd('/')
@@ -898,7 +918,7 @@ class MusicRepository(
                     }
                     TrackSource.PIPED -> {
                         val base = pipedBaseUrl.trimEnd('/')
-                        runCatching {
+                        runSuspendCatching {
                             val channel = pipedApi.getChannel("$base/channel/$artistId")
                             val artist = Artist(
                                 id = artistId,
@@ -928,7 +948,7 @@ class MusicRepository(
             }.getOrNull()
 
             if (primaryResult != null && primaryResult.second.isNotEmpty()) {
-                return@runCatching primaryResult
+                return@runSuspendCatching primaryResult
             }
 
             // Cross-API resilience: if primary artist tracks came back empty, search by artist name
@@ -953,7 +973,7 @@ class MusicRepository(
         source: TrackSource,
         pipedBaseUrl: String
     ): Result<List<Track>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             when (source) {
                 TrackSource.CATALOG_HD -> {
                     when {
@@ -963,19 +983,19 @@ class MusicRepository(
                     }
                 }
                 TrackSource.YOUTUBE_MUSIC -> {
-                    runCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }
+                    runSuspendCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }
                         .getOrDefault(emptyList())
-                        .ifEmpty { runCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
+                        .ifEmpty { runSuspendCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
                 }
                 TrackSource.SAAVN_HD -> SaavnApiClient.fetchPlaylistTracks(playlistId)
                 TrackSource.LIBRETUBE_LOCAL -> {
-                    runCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }
+                    runSuspendCatching { LibreTubeLocalExtractor.fetchPlaylistTracks(playlistId) }
                         .getOrDefault(emptyList())
-                        .ifEmpty { runCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
+                        .ifEmpty { runSuspendCatching { YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId) }.getOrDefault(emptyList()) }
                 }
                 TrackSource.PIPED -> {
                     val base = pipedBaseUrl.trimEnd('/')
-                    runCatching {
+                    runSuspendCatching {
                         pipedApi.getPlaylist("$base/playlists/$playlistId")
                             .relatedStreams.orEmpty().mapNotNull { it.toPipedTrack() }
                     }.getOrElse {
@@ -1077,11 +1097,11 @@ class MusicRepository(
         audioFormat: AudioFormatPreference,
         proxyPipedStreams: Boolean
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val existing = downloadManager.getVerifiedLocalFile(track.id)
             if (existing != null) {
                 downloadManager.ensureCoverArtCached(track)
-                return@runCatching
+                return@runSuspendCatching
             }
 
             downloadManager.downloadTrackResilient(
@@ -1150,7 +1170,7 @@ class MusicRepository(
         query: String,
         pipedBaseUrl: String
     ): Result<List<YouTubeVideoItem>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             YouTubeVideoClient.searchVideosOnly(
                 query = query,
                 pipedApi = pipedApi,
@@ -1200,7 +1220,7 @@ class MusicRepository(
     }
 
     suspend fun testPipedInstance(pipedBaseUrl: String): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        runSuspendCatching {
             val base = pipedBaseUrl.trim().trimEnd('/')
             require(base.startsWith("https://")) { "Piped instance URL must use HTTPS." }
             pipedApi.getTrending("$base/trending").size
@@ -1218,7 +1238,7 @@ class MusicRepository(
 
     suspend fun recordListenHistory(track: Track, pauseHistory: Boolean) {
         if (pauseHistory) return
-        dao.insertHistory(track.toHistoryEntity())
+        dao.insertHistoryAndPrune(track.toHistoryEntity())
     }
 
     suspend fun clearListenHistory() = dao.clearListenHistory()
@@ -1232,8 +1252,7 @@ class MusicRepository(
     }
 
     suspend fun deletePlaylist(playlistId: Long) {
-        dao.deleteAllTracksFromPlaylist(playlistId)
-        dao.deleteLocalPlaylist(playlistId)
+        dao.deletePlaylistAndTracks(playlistId)
     }
 
     suspend fun addTrackToPlaylist(playlistId: Long, track: Track) {
@@ -1267,8 +1286,7 @@ class MusicRepository(
     }
 
     suspend fun deleteSubscriptionGroup(name: String) {
-        dao.clearGroupFromArtists(name)
-        dao.deleteSubscriptionGroup(name)
+        dao.deleteSubscriptionGroupAndClearArtists(name)
     }
 
     suspend fun toggleBookmarkPlaylist(playlist: RemotePlaylist, currentlyBookmarked: Boolean) {
@@ -1282,7 +1300,7 @@ class MusicRepository(
     suspend fun saveSearchQuery(query: String, pauseHistory: Boolean) {
         val clean = query.trim()
         if (!pauseHistory && clean.isNotBlank()) {
-            dao.insertSearchQuery(SearchHistoryEntity(query = clean))
+            dao.insertSearchQueryAndPrune(SearchHistoryEntity(query = clean))
         }
     }
 
@@ -1292,7 +1310,7 @@ class MusicRepository(
     suspend fun importLocalAudioUris(uris: List<Uri>): Int = withContext(Dispatchers.IO) {
         val imported = mutableListOf<LocalAudioTrackEntity>()
         for (uri in uris) {
-            runCatching {
+            runSuspendCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -1303,7 +1321,7 @@ class MusicRepository(
             var durationSec = 0
 
             val retriever = MediaMetadataRetriever()
-            runCatching {
+            runSuspendCatching {
                 retriever.setDataSource(context, uri)
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }?.let { title = it }
@@ -1312,7 +1330,7 @@ class MusicRepository(
                 retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     ?.toLongOrNull()?.let { durationSec = (it / 1000L).toInt() }
             }
-            runCatching { retriever.release() }
+            runSuspendCatching { retriever.release() }
 
             imported.add(
                 LocalAudioTrackEntity(
@@ -1332,7 +1350,7 @@ class MusicRepository(
     suspend fun removeLocalAudioTrack(uriString: String) = dao.deleteLocalAudioTrack(uriString)
 
     private fun queryDisplayName(uri: Uri): String? {
-        return runCatching {
+        return runSuspendCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }

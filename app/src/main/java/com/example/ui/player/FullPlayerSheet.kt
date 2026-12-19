@@ -203,12 +203,12 @@ fun FullPlayerOverlay(
 
     val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
     val deepBackdrop = if (auraModeEnabled) {
-        lerp(Color(0xFF060911), coverPalette.deepBackdrop, 0.45f)
+        lerp(com.example.ui.theme.ObsidianBg, coverPalette.deepBackdrop, 0.25f)
     } else {
-        lerp(Color(0xFF070C1A), coverPalette.deepBackdrop, 0.78f)
+        lerp(com.example.ui.theme.ObsidianBg, coverPalette.deepBackdrop, 0.48f)
     }
-    val accentGlow = if (auraModeEnabled) lerp(coverPalette.accent, Color(0xFF38E8FF), 0.38f) else coverPalette.accent
-    val secondaryGlow = if (auraModeEnabled) lerp(coverPalette.secondary, Color(0xFF8B5CF6), 0.35f) else coverPalette.secondary
+    val accentGlow = if (auraModeEnabled) lerp(coverPalette.accent, com.example.ui.theme.ElectricCyan, 0.32f) else coverPalette.accent
+    val secondaryGlow = if (auraModeEnabled) lerp(coverPalette.secondary, Color(0xFF3B82F6), 0.30f) else coverPalette.secondary
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = true)
 
     val perf = com.example.util.LocalPerformanceProfile.current
@@ -342,17 +342,16 @@ fun FullPlayerOverlay(
                         )
                     )
                     if (auraModeEnabled) {
-                        val liveBoost = (0.35f + 0.65f * com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.25f)) * effectivePulse
+                        val liveBoost = (0.32f + 0.58f * com.example.player.SonoraAudioMeter.currentAmplitude(playbackState.isPlaying).coerceAtLeast(0.22f)) * effectivePulse
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF38E8FF).copy(alpha = 0.22f * liveBoost),
-                                    Color(0xFF2979FF).copy(alpha = 0.14f * liveBoost),
-                                    Color(0xFF8B5CF6).copy(alpha = 0.08f * liveBoost),
+                                    com.example.ui.theme.ElectricCyan.copy(alpha = 0.16f * liveBoost),
+                                    Color(0xFF2979FF).copy(alpha = 0.10f * liveBoost),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width * 0.50f, size.height * 0.98f),
-                                radius = size.width * 0.92f
+                                radius = size.width * 0.88f
                             )
                         )
                     }
@@ -450,7 +449,7 @@ fun FullPlayerOverlay(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.4.sp
+                                letterSpacing = 1.sp
                             ),
                             color = if (playbackState.repeatMode != RepeatMode.OFF && !showInlineLyrics) {
                                 accentGlow.copy(alpha = 0.92f)
@@ -463,7 +462,7 @@ fun FullPlayerOverlay(
                         Text(
                             text = playbackState.playbackSourceLabel.ifBlank { "Owner's Vibe" },
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.5.sp,
+                                fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium
                             ),
                             color = onPlayerPrimary.copy(alpha = 0.88f),
@@ -577,17 +576,6 @@ fun FullPlayerOverlay(
                                                 }
                                             )
                                         }
-                                        .then(
-                                            if (!perf.isLowRamDevice) {
-                                                Modifier.shadow(
-                                                    elevation = 32.dp,
-                                                    shape = coverShape,
-                                                    ambientColor = accentGlow.copy(alpha = 0.48f),
-                                                    spotColor = Color.Black.copy(alpha = 0.88f),
-                                                    clip = false
-                                                )
-                                            } else Modifier
-                                        )
                                 ) {
                                     ArtworkImage(
                                         url = track.artworkUrl,
@@ -596,15 +584,8 @@ fun FullPlayerOverlay(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .border(
-                                                width = 1.dp,
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        Color.White.copy(alpha = 0.40f),
-                                                        wavePalette.crystalRim.copy(alpha = 0.30f),
-                                                        wavePalette.wavePrimary.copy(alpha = 0.26f),
-                                                        Color.White.copy(alpha = 0.08f)
-                                                    )
-                                                ),
+                                                width = 0.8.dp,
+                                                color = com.example.ui.theme.ObsidianSpecularBorder,
                                                 shape = coverShape
                                             ),
                                         shape = coverShape
@@ -649,7 +630,7 @@ fun FullPlayerOverlay(
                             Text(
                                 text = active.artistName,
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 15.5.sp,
+                                    fontSize = 16.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
                                 color = onPlayerSecondary,
@@ -682,7 +663,7 @@ fun FullPlayerOverlay(
                             Icon(
                                 imageVector = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 contentDescription = stringResource(R.string.cd_like_track),
-                                tint = if (isLiked) Color(0xFFFF4D6D) else onPlayerPrimary.copy(alpha = 0.90f),
+                                tint = if (isLiked) com.example.ui.theme.CoralCrimson else onPlayerPrimary.copy(alpha = 0.90f),
                                 modifier = Modifier.size(21.dp)
                             )
                         }
@@ -813,11 +794,7 @@ fun FullPlayerOverlay(
                 ) {
                     Text(
                         text = formatMillis(displayPosMs),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        ),
+                        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
                         color = onPlayerSecondary
                     )
 
@@ -837,17 +814,9 @@ fun FullPlayerOverlay(
                     }
                     Surface(
                         onClick = { showQualitySheet = true },
-                        color = wavePalette.glassMidGlow.copy(alpha = 0.46f),
+                        color = com.example.ui.theme.ObsidianSurfaceContainerHigh.copy(alpha = 0.80f),
                         contentColor = onPlayerPrimary,
-                        border = BorderStroke(
-                            0.9.dp,
-                            Brush.horizontalGradient(
-                                listOf(
-                                    wavePalette.crystalRim.copy(alpha = 0.56f),
-                                    wavePalette.wavePrimary.copy(alpha = 0.48f)
-                                )
-                            )
-                        ),
+                        border = BorderStroke(0.8.dp, com.example.ui.theme.ObsidianSpecularBorder),
                         shape = CircleShape,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
@@ -858,22 +827,18 @@ fun FullPlayerOverlay(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.6.sp
+                                letterSpacing = 1.sp
                             ),
-                            color = Color.White.copy(alpha = 0.94f),
+                            color = Color.White.copy(alpha = 0.92f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.5.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
 
                     Text(
                         text = formatMillis(effectiveDurationMs),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        ),
+                        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
                         color = onPlayerSecondary
                     )
                 }
@@ -963,12 +928,6 @@ fun FullPlayerOverlay(
                         modifier = Modifier
                             .size(72.dp)
                             .scale(playScale)
-                            .shadow(
-                                elevation = 18.dp,
-                                shape = CircleShape,
-                                ambientColor = accentGlow.copy(alpha = 0.45f),
-                                spotColor = Color.Black.copy(alpha = 0.65f)
-                            )
                             .testTag("player_play_pause_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1343,7 +1302,7 @@ private fun MinimalToolAction(
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
             ),
             color = tint,

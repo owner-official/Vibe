@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadedTrackEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class SonoraDatabase : RoomDatabase() {
     abstract fun sonoraDao(): SonoraDao
@@ -64,7 +64,6 @@ abstract class SonoraDatabase : RoomDatabase() {
                     SonoraDatabase::class.java,
                     "sonora_music_db"
                 ).addMigrations(MIGRATION_1_2)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also { INSTANCE = it }
             }

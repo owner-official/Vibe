@@ -3,15 +3,11 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -23,7 +19,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,7 +27,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -57,13 +51,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.CircularProgressIndicator
@@ -87,16 +78,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -121,6 +107,11 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraEmptyState
 import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.viewmodel.SearchFilter
 import com.example.viewmodel.SearchUiState
 
@@ -181,23 +172,16 @@ fun SearchScreen(
         }
     }
 
-    val barBorderColor by animateColorAsState(
-        targetValue = when {
-            state.query.isNotBlank() || isInputFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.62f)
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-        },
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "search_bar_border"
-    )
-    val barIconColor by animateColorAsState(
-        targetValue = if (state.query.isNotBlank() || isInputFocused) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = tween(200),
-        label = "search_bar_icon_tint"
-    )
+    val barBorderColor = if (state.query.isNotBlank() || isInputFocused) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+    } else {
+        ObsidianSpecularBorder
+    }
+    val barIconColor = if (state.query.isNotBlank() || isInputFocused) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Column(
         modifier = Modifier
@@ -303,7 +287,7 @@ fun SearchScreen(
                                     runCatching { focusRequester.requestFocus() }
                                     keyboard?.show()
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Close,
@@ -312,26 +296,30 @@ fun SearchScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(Modifier.width(2.dp))
-                            Box(
-                                contentAlignment = Alignment.Center,
+                            IconButton(
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                    onSearch(state.query)
+                                },
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        keyboard?.hide()
-                                        onSearch(state.query)
-                                    }
+                                    .size(48.dp)
                                     .testTag("search_submit_button")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Search,
-                                    contentDescription = "Submit search",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Search,
+                                        contentDescription = "Submit search",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -474,7 +462,7 @@ fun SearchScreen(
                                 }
                                 IconButton(
                                     onClick = { onQueryChange(suggestion.text) },
-                                    modifier = Modifier.size(40.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.NorthWest,
@@ -637,71 +625,32 @@ fun SearchScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             rowTiles.forEach { (title, searchQuery, accent) ->
-                                                val perf = com.example.util.LocalPerformanceProfile.current
                                                 val tileShape = RoundedCornerShape(16.dp)
-                                                val interactionSource = remember { MutableInteractionSource() }
-                                                val tileScale = if (!perf.isLowRamDevice) {
-                                                    val isPressed by interactionSource.collectIsPressedAsState()
-                                                    animateFloatAsState(
-                                                        targetValue = if (isPressed) 0.96f else 1f,
-                                                        animationSpec = spring(
-                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                            stiffness = Spring.StiffnessMedium
-                                                        ),
-                                                        label = "mood_tile_scale"
-                                                    ).value
-                                                } else 1f
                                                 Surface(
                                                     onClick = {
                                                         focusManager.clearFocus()
                                                         keyboard?.hide()
                                                         onSearch(searchQuery)
                                                     },
-                                                    interactionSource = interactionSource,
                                                     shape = tileShape,
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                                    color = ObsidianSurfaceContainerLow,
                                                     contentColor = MaterialTheme.colorScheme.onSurface,
-                                                    border = BorderStroke(
-                                                        width = 0.8.dp,
-                                                        brush = Brush.horizontalGradient(
-                                                            colors = listOf(
-                                                                accent.copy(alpha = 0.45f),
-                                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                                                            )
-                                                        )
-                                                    ),
+                                                    border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
                                                     modifier = Modifier
                                                         .weight(1f)
-                                                        .height(62.dp)
-                                                        .then(
-                                                            if (tileScale != 1f) {
-                                                                Modifier.graphicsLayer {
-                                                                    scaleX = tileScale
-                                                                    scaleY = tileScale
-                                                                }
-                                                            } else Modifier
-                                                        )
+                                                        .height(60.dp)
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxSize()
-                                                            .drawBehind {
-                                                                drawRect(
-                                                                    brush = Brush.radialGradient(
-                                                                        colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
-                                                                        center = Offset(size.width * 0.14f, size.height * 0.5f),
-                                                                        radius = size.width * 0.72f
-                                                                    )
-                                                                )
-                                                            }
                                                             .padding(horizontal = 14.dp),
                                                         contentAlignment = Alignment.CenterStart
                                                     ) {
                                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                                             Box(
                                                                 modifier = Modifier
-                                                                    .width(4.dp)
-                                                                    .height(26.dp)
+                                                                    .width(3.dp)
+                                                                    .height(24.dp)
                                                                     .clip(CircleShape)
                                                                     .background(accent)
                                                             )
@@ -781,7 +730,7 @@ fun SearchScreen(
                                     )
                                     IconButton(
                                         onClick = { onDeleteHistoryItem(item) },
-                                        modifier = Modifier.size(40.dp)
+                                        modifier = Modifier.size(48.dp)
                                     ) {
                                         Icon(
                                             Icons.Rounded.Close,
@@ -1118,12 +1067,12 @@ fun SearchScreen(
                                                     }
                                                     if (pl.trackCount > 0) {
                                                         Surface(
-                                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                            color = ObsidianSurfaceContainerHigh,
                                                             shape = RoundedCornerShape(50)
                                                         ) {
                                                             Text(
                                                                 text = "${pl.trackCount}",
-                                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                                style = NumericReadoutStyle.copy(fontWeight = FontWeight.SemiBold),
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                                 modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                                             )
@@ -1276,72 +1225,26 @@ private fun TopResultCard(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val scale = if (!perf.isLowRamDevice) {
-        val isPressed by interactionSource.collectIsPressedAsState()
-        animateFloatAsState(
-            targetValue = if (isPressed) 0.975f else 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioMediumBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
-            label = "top_result_scale"
-        ).value
-    } else 1f
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
-    val artShape = RoundedCornerShape(15.dp)
+    val artShape = RoundedCornerShape(14.dp)
 
     Surface(
         onClick = onPlay,
-        interactionSource = interactionSource,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+        color = ObsidianSurfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(
-            width = if (isPersonalized) 1.0.dp else 0.75.dp,
-            brush = Brush.horizontalGradient(
-                colors = listOf(
-                    primaryColor.copy(alpha = if (isPersonalized) 0.58f else 0.34f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
-                )
-            )
+            width = 0.8.dp,
+            color = if (isPersonalized) primaryColor.copy(alpha = 0.45f) else ObsidianSpecularBorder
         ),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .then(
-                if (scale != 1f) {
-                    Modifier.graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
-                } else Modifier
-            )
-            .then(
-                if (!perf.isLowRamDevice) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = shape,
-                        ambientColor = Color.Black.copy(alpha = 0.36f),
-                        spotColor = Color.Black.copy(alpha = 0.48f)
-                    )
-                } else Modifier
-            )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(primaryColor.copy(alpha = 0.18f), Color.Transparent),
-                            center = Offset(size.width * 0.16f, size.height * 0.5f),
-                            radius = size.width * 0.65f
-                        )
-                    )
-                }
                 .padding(start = 14.dp, end = 6.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1349,9 +1252,7 @@ private fun TopResultCard(
                 url = track.artworkUrl,
                 contentDescription = track.title,
                 maxDecodePx = 220,
-                modifier = Modifier
-                    .size(76.dp)
-                    .then(if (!perf.isLowRamDevice) Modifier.shadow(8.dp, artShape) else Modifier),
+                modifier = Modifier.size(76.dp),
                 shape = artShape
             )
             Spacer(Modifier.width(14.dp))
@@ -1361,7 +1262,7 @@ private fun TopResultCard(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = primaryColor,
                             modifier = Modifier.size(12.dp)
                         )
                         Spacer(Modifier.width(4.dp))
@@ -1371,9 +1272,9 @@ private fun TopResultCard(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp
+                            letterSpacing = 1.sp
                         ),
-                        color = MaterialTheme.colorScheme.primary
+                        color = primaryColor
                     )
                     if (isDownloaded) {
                         Spacer(Modifier.width(6.dp))
@@ -1394,16 +1295,24 @@ private fun TopResultCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = buildString {
-                        append(track.artistName)
-                        if (track.durationSeconds > 0) append(" · ${formatDuration(track.durationSeconds)}")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = track.artistName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (track.durationSeconds > 0) {
+                        Text(
+                            text = " · ${formatDuration(track.durationSeconds)}",
+                            style = NumericReadoutStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
             Spacer(Modifier.width(6.dp))
             Box(
@@ -1411,13 +1320,8 @@ private fun TopResultCard(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .size(44.dp)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
-                        } else Modifier
-                    )
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary)
+                    .background(primaryColor)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = ripple(bounded = true),
@@ -1433,7 +1337,7 @@ private fun TopResultCard(
             }
             IconButton(
                 onClick = onMoreClick,
-                modifier = Modifier.size(42.dp)
+                modifier = Modifier.size(48.dp)
             ) {
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,

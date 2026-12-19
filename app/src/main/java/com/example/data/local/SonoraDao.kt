@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 data class LocalPlaylistWithCount(
@@ -37,6 +38,22 @@ interface SonoraDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(entry: ListenHistoryEntity)
 
+    @Query(
+        """
+        DELETE FROM listen_history
+        WHERE trackId NOT IN (
+            SELECT trackId FROM listen_history ORDER BY playedAt DESC LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun pruneListenHistory(keepCount: Int = 100)
+
+    @Transaction
+    suspend fun insertHistoryAndPrune(entry: ListenHistoryEntity, keepCount: Int = 100) {
+        insertHistory(entry)
+        pruneListenHistory(keepCount)
+    }
+
     @Query("DELETE FROM listen_history WHERE trackId = :trackId")
     suspend fun deleteHistoryTrack(trackId: String)
 
@@ -47,8 +64,10 @@ interface SonoraDao {
     @Query(
         """
         SELECT p.id, p.name, p.description, p.coverUrl, p.createdAt,
-               (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlistId = p.id) AS trackCount
+               COUNT(pt.trackId) AS trackCount
         FROM local_playlists p
+        LEFT JOIN playlist_tracks pt ON pt.playlistId = p.id
+        GROUP BY p.id
         ORDER BY p.createdAt DESC
         """
     )
@@ -68,6 +87,12 @@ interface SonoraDao {
 
     @Query("DELETE FROM playlist_tracks WHERE playlistId = :playlistId")
     suspend fun deleteAllTracksFromPlaylist(playlistId: Long)
+
+    @Transaction
+    suspend fun deletePlaylistAndTracks(playlistId: Long) {
+        deleteAllTracksFromPlaylist(playlistId)
+        deleteLocalPlaylist(playlistId)
+    }
 
     @Query("SELECT * FROM playlist_tracks WHERE playlistId = :playlistId ORDER BY addedAt ASC")
     fun observeTracksForPlaylist(playlistId: Long): Flow<List<PlaylistTrackEntity>>
@@ -103,6 +128,12 @@ interface SonoraDao {
     @Query("UPDATE subscribed_artists SET groupName = '' WHERE groupName = :groupName")
     suspend fun clearGroupFromArtists(groupName: String)
 
+    @Transaction
+    suspend fun deleteSubscriptionGroupAndClearArtists(name: String) {
+        clearGroupFromArtists(name)
+        deleteSubscriptionGroup(name)
+    }
+
     // Bookmarked Remote Playlists
     @Query("SELECT * FROM bookmarked_playlists ORDER BY savedAt DESC")
     fun observeBookmarkedPlaylists(): Flow<List<BookmarkedPlaylistEntity>>
@@ -129,6 +160,22 @@ interface SonoraDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSearchQuery(entry: SearchHistoryEntity)
+
+    @Query(
+        """
+        DELETE FROM search_history
+        WHERE `query` NOT IN (
+            SELECT `query` FROM search_history ORDER BY searchedAt DESC LIMIT :keepCount
+        )
+        """
+    )
+    suspend fun pruneSearchHistory(keepCount: Int = 20)
+
+    @Transaction
+    suspend fun insertSearchQueryAndPrune(entry: SearchHistoryEntity, keepCount: Int = 20) {
+        insertSearchQuery(entry)
+        pruneSearchHistory(keepCount)
+    }
 
     @Query("DELETE FROM search_history WHERE `query` = :query")
     suspend fun deleteSearchQuery(query: String)

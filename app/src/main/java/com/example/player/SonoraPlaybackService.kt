@@ -10,6 +10,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -28,10 +29,13 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.example.MainActivity
 import com.example.R
+import com.example.model.RepeatMode
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import java.util.Collections
+import java.util.concurrent.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -57,7 +61,7 @@ internal class NotificationDismissTracker(
     private var lastDismissTimestampMs: Long = 0L
 
     @Synchronized
-    fun onNotificationDismissed(nowMs: Long = System.currentTimeMillis()): Outcome {
+    fun onNotificationDismissed(nowMs: Long = SystemClock.elapsedRealtime()): Outcome {
         if (dismissCount > 0 && (nowMs - lastDismissTimestampMs) > doubleDismissWindowMs) {
             dismissCount = 0
         }
@@ -103,6 +107,7 @@ class SonoraPlaybackService : MediaSessionService() {
     private var closedByUserInService: Boolean = false
     private val dismissTracker = NotificationDismissTracker()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingBitmapFutures = Collections.synchronizedSet(mutableSetOf<SettableFuture<Bitmap>>())
     private val closeSessionCommand = SessionCommand(ACTION_CLOSE_APP, Bundle.EMPTY)
 
     // Cross (X) button next to Next Song in notification: 1 click immediately stops song & closes!
@@ -156,7 +161,12 @@ class SonoraPlaybackService : MediaSessionService() {
                 }
             }
 
-            override fun hasNextMediaItem(): Boolean = engine.state.value.queue.size > 1
+            override fun hasNextMediaItem(): Boolean {
+                val s = engine.state.value
+                return s.queue.isNotEmpty() &&
+                    (s.repeatMode == RepeatMode.ALL || (s.currentIndex + 1) in s.queue.indices)
+            }
+
             override fun hasPreviousMediaItem(): Boolean = engine.state.value.queue.isNotEmpty()
 
             override fun seekToNext() {
@@ -206,12 +216,20 @@ class SonoraPlaybackService : MediaSessionService() {
 
             override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
                 val future = SettableFuture.create<Bitmap>()
+                pendingBitmapFutures.add(future)
                 serviceScope.launch {
-                    val bmp = runCatching { BitmapFactory.decodeByteArray(data, 0, data.size) }.getOrNull()
-                    if (bmp != null) {
-                        future.set(bmp)
-                    } else {
-                        future.setException(IllegalStateException("Could not decode cover bitmap"))
+                    try {
+                        if (future.isCancelled) return@launch
+                        val bmp = runCatching { decodeSampledBitmapFromBytes(data, 512) }.getOrNull()
+                        if (!future.isDone) {
+                            if (bmp != null) {
+                                future.set(bmp)
+                            } else {
+                                future.setException(IllegalStateException("Could not decode cover bitmap"))
+                            }
+                        }
+                    } finally {
+                        pendingBitmapFutures.remove(future)
                     }
                 }
                 return future
@@ -219,37 +237,45 @@ class SonoraPlaybackService : MediaSessionService() {
 
             override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
                 val future = SettableFuture.create<Bitmap>()
+                pendingBitmapFutures.add(future)
                 serviceScope.launch {
-                    val localBmp = if (uri.scheme.equals("file", ignoreCase = true)) {
-                        runCatching {
-                            uri.path?.let { path ->
-                                val file = java.io.File(path)
-                                if (file.exists() && file.length() > 0L) BitmapFactory.decodeFile(path) else null
+                    try {
+                        if (future.isCancelled) return@launch
+                        val localBmp = if (uri.scheme.equals("file", ignoreCase = true)) {
+                            runCatching {
+                                uri.path?.let { path ->
+                                    val file = java.io.File(path)
+                                    if (file.exists() && file.length() > 0L) decodeSampledBitmapFromFile(file, 512) else null
+                                }
+                            }.getOrNull()
+                        } else null
+
+                        val bmp = localBmp ?: runCatching {
+                            val model: Any = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                                java.io.File(uri.path!!)
+                            } else {
+                                uri
                             }
+                            val req = ImageRequest.Builder(applicationContext)
+                                .data(model)
+                                .size(512, 512)
+                                .allowHardware(false)
+                                .build()
+                            val res = applicationContext.imageLoader.execute(req)
+                            ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
                         }.getOrNull()
-                    } else null
 
-                    val bmp = localBmp ?: runCatching {
-                        val model: Any = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
-                            java.io.File(uri.path!!)
-                        } else {
-                            uri
+                        if (!future.isDone) {
+                            if (bmp != null) {
+                                future.set(bmp)
+                            } else {
+                                val fallback = BitmapFactory.decodeResource(resources, R.drawable.img_default_album_art)
+                                if (fallback != null) future.set(fallback)
+                                else future.setException(IllegalStateException("Could not load cover artwork"))
+                            }
                         }
-                        val req = ImageRequest.Builder(applicationContext)
-                            .data(model)
-                            .size(512, 512)
-                            .allowHardware(false)
-                            .build()
-                        val res = applicationContext.imageLoader.execute(req)
-                        ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                    }.getOrNull()
-
-                    if (bmp != null) {
-                        future.set(bmp)
-                    } else {
-                        val fallback = BitmapFactory.decodeResource(resources, R.drawable.img_default_album_art)
-                        if (fallback != null) future.set(fallback)
-                        else future.setException(IllegalStateException("Could not load cover artwork"))
+                    } finally {
+                        pendingBitmapFutures.remove(future)
                     }
                 }
                 return future
@@ -380,12 +406,19 @@ class SonoraPlaybackService : MediaSessionService() {
         closedByUserInService = false
         val result = super.onStartCommand(intent, flags, startId)
         val hasActiveTrack = engine.state.value.currentTrack != null
-        if (hasActiveTrack && (engine.isTransitioningTrack || engine.exoPlayer.playWhenReady || engine.state.value.isBuffering)) {
+        val playerPlayWhenReady = engine.isPlayerInitialized && engine.exoPlayer.playWhenReady
+        if (hasActiveTrack && (engine.isTransitioningTrack || playerPlayWhenReady || engine.state.value.isBuffering)) {
             mediaSession?.let { session ->
                 onUpdateNotification(session, true)
             }
         }
-        return if (result == START_NOT_STICKY) START_STICKY else result
+        return if (!hasActiveTrack) {
+            START_NOT_STICKY
+        } else if (result == START_NOT_STICKY) {
+            START_STICKY
+        } else {
+            result
+        }
     }
 
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
@@ -395,8 +428,9 @@ class SonoraPlaybackService : MediaSessionService() {
             return
         }
         val hasActiveTrack = engine.state.value.currentTrack != null
+        val playerPlayWhenReady = engine.isPlayerInitialized && engine.exoPlayer.playWhenReady
         val keepInForeground = startInForegroundRequired ||
-            (hasActiveTrack && (engine.isTransitioningTrack || engine.exoPlayer.playWhenReady || engine.state.value.isBuffering || engine.state.value.isPlaying))
+            (hasActiveTrack && (engine.isTransitioningTrack || playerPlayWhenReady || engine.state.value.isBuffering || engine.state.value.isPlaying))
         super.onUpdateNotification(session, keepInForeground)
     }
 
@@ -507,10 +541,51 @@ class SonoraPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun decodeSampledBitmapFromFile(file: java.io.File, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeFile(file.absolutePath, opts)
+    }
+
+    private fun decodeSampledBitmapFromBytes(data: ByteArray, maxDim: Int): Bitmap? {
+        if (data.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(data, 0, data.size, opts)
+    }
+
+    private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var sample = 1
+        while (width / (sample * 2) >= maxDim && height / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        return sample
+    }
+
     override fun onDestroy() {
-        runCatching {
-            SonoraPlaybackEngine.getInstance(applicationContext)
-                .exoPlayer.removeListener(dismissResetPlayerListener)
+        val engine = SonoraPlaybackEngine.getInstance(applicationContext)
+        if (engine.isPlayerInitialized) {
+            runCatching {
+                engine.exoPlayer.removeListener(dismissResetPlayerListener)
+            }
+        }
+        synchronized(pendingBitmapFutures) {
+            pendingBitmapFutures.forEach { future ->
+                if (!future.isDone) {
+                    future.setException(CancellationException("Playback service destroyed"))
+                }
+            }
+            pendingBitmapFutures.clear()
         }
         stopForegroundAndCancelNotification()
         serviceScope.cancel()

@@ -1,7 +1,6 @@
 package com.example.data.remote
 
 import com.squareup.moshi.Moshi
-import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -28,6 +27,7 @@ object NetworkModule {
         }
     }
 
+    @Synchronized
     fun initHttpCache(cacheDir: File, maxSizeBytes: Long = 40L * 1024L * 1024L) {
         if (httpCache == null) {
             runCatching {
@@ -108,9 +108,7 @@ object NetworkModule {
     }
 
     private val moshi: Moshi by lazy {
-        Moshi.Builder()
-            .addLast(KotlinJsonAdapterFactory())
-            .build()
+        Moshi.Builder().build()
     }
 
     val audiusApi: AudiusApiService by lazy {

@@ -1,6 +1,7 @@
 package com.example.player
 
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -10,6 +11,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.IOException
+import java.io.InterruptedIOException
 import kotlin.math.min
 
 /**
@@ -156,7 +158,7 @@ class YouTubeChunkedDataSource(
                             lastSingleErr = e
                         }
                         closeUpstreamQuietly()
-                        if (attempt < 2) runCatching { Thread.sleep(150L * (attempt + 1)) }
+                        if (attempt < 2) sleepInterruptibly(150L * (attempt + 1))
                     }
                     Log.w(TAG, "YouTube single-shot query-range I/O retries exhausted (${lastSingleErr?.message}); trying standard HTTP Range")
                 }
@@ -375,7 +377,7 @@ class YouTubeChunkedDataSource(
             }
             closeUpstreamQuietly()
             if (attempt < MAX_CHUNK_RETRIES - 1) {
-                runCatching { Thread.sleep(180L * (attempt + 1)) }
+                sleepInterruptibly(180L * (attempt + 1))
             }
         }
         throw lastError ?: IOException("Failed to open progressive audio stream at offset ${spec.position}")
@@ -440,7 +442,7 @@ class YouTubeChunkedDataSource(
             }
             closeUpstreamQuietly()
             if (attempt < MAX_CHUNK_RETRIES - 1) {
-                runCatching { Thread.sleep(200L * (attempt + 1)) }
+                sleepInterruptibly(200L * (attempt + 1))
             }
         }
         throw lastError ?: IOException("Failed to open YouTube audio chunk at offset $nextOffset")
@@ -484,7 +486,7 @@ class YouTubeChunkedDataSource(
 
         currentChunkPlanned = chunkLen
         currentChunkRead = 0L
-        activeChunkStartedMs = System.currentTimeMillis()
+        activeChunkStartedMs = SystemClock.elapsedRealtime()
         activeChunkThroughputBytes = 0L
 
         val len = upstream.open(chunkSpec)
@@ -670,7 +672,7 @@ class YouTubeChunkedDataSource(
             }
             closeUpstreamQuietly()
             if (attempt < MAX_CHUNK_RETRIES - 1) {
-                runCatching { Thread.sleep(160L * (attempt + 1)) }
+                sleepInterruptibly(160L * (attempt + 1))
             }
         }
         throw lastError ?: IOException("Failed to reconnect DASH segment remainder at $nextOffset")
@@ -696,11 +698,18 @@ class YouTubeChunkedDataSource(
 
     @Throws(IOException::class)
     private fun readBoundedSingleShot(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (remainingBytes == 0L) return C.RESULT_END_OF_INPUT
         var lastError: IOException? = null
         var emptyEofsSinceProgress = 0
         for (attempt in 0 until MAX_MID_READ_RECONNECTS) {
+            val toRead = if (remainingBytes > 0L) {
+                min(length.toLong(), remainingBytes).toInt()
+            } else {
+                length
+            }
+            if (toRead <= 0) return C.RESULT_END_OF_INPUT
             val readCount = try {
-                upstream.read(buffer, offset, length)
+                upstream.read(buffer, offset, toRead)
             } catch (e: IOException) {
                 lastError = e
                 Log.w(TAG, "Bounded segment read error at $nextOffset (remaining=$remainingBytes): ${e.message}")
@@ -812,7 +821,7 @@ class YouTubeChunkedDataSource(
                 // so playback fails over cleanly to HLS/AAC instead of hanging indefinitely in buffer!
                 if (activeChunkStartedMs > 0L) {
                     activeChunkThroughputBytes += readCount
-                    val elapsedMs = System.currentTimeMillis() - activeChunkStartedMs
+                    val elapsedMs = SystemClock.elapsedRealtime() - activeChunkStartedMs
                     if (elapsedMs >= THROTTLE_DETECT_WINDOW_MS) {
                         val bytesPerSec = (activeChunkThroughputBytes * 1000L) / elapsedMs.coerceAtLeast(1L)
                         if (bytesPerSec < MIN_M4A_HEALTHY_BYTES_PER_SEC && !isVideoStream) {
@@ -820,7 +829,7 @@ class YouTubeChunkedDataSource(
                             closeUpstreamQuietly()
                             throw IOException("M4A stream throttled ($bytesPerSec B/s)")
                         }
-                        activeChunkStartedMs = System.currentTimeMillis()
+                        activeChunkStartedMs = SystemClock.elapsedRealtime()
                         activeChunkThroughputBytes = 0L
                     }
                 }
@@ -880,7 +889,7 @@ class YouTubeChunkedDataSource(
 
     private fun recordThroughputBytes(readCount: Int) {
         if (readCount <= 0) return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (throughputWindowStartMs == 0L) {
             throughputWindowStartMs = now
         }
@@ -899,7 +908,7 @@ class YouTubeChunkedDataSource(
 
     @Throws(IOException::class)
     override fun close() {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         if (throughputWindowStartMs > 0L && throughputWindowBytes >= 16L * 1024L) {
             com.example.util.NetworkQualityMonitor.recordTransferSample(
                 throughputWindowBytes,
@@ -923,6 +932,15 @@ class YouTubeChunkedDataSource(
         currentChunkRead = 0L
         currentUri = null
         upstream.close()
+    }
+
+    private fun sleepInterruptibly(delayMs: Long) {
+        try {
+            Thread.sleep(delayMs)
+        } catch (ie: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException("Stream retry interrupted").apply { initCause(ie) }
+        }
     }
 
     private fun closeUpstreamQuietly() {
@@ -981,6 +999,9 @@ class YouTubeChunkedDataSource(
         private const val NO_MORE_CHUNKS = -2L
 
         private val videoItagRegex = Regex("""[?&]itag=(18|22|133|134|135|136|137|160|242|243|244|247|248|271|278|298|299|302|303|394|395|396|397|398|399|400|401)\b""")
+        private val clenQueryRegex = Regex("""[?&]clen=(\d+)""")
+        private val rangeQueryRegex = Regex("""([?&])range=[^&]*""")
+        private val dupAmpRegex = Regex("""&&+""")
 
         fun isVideoStreamUrl(url: String): Boolean {
             val lower = url.lowercase()
@@ -995,16 +1016,12 @@ class YouTubeChunkedDataSource(
                 raw.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
             }
             val urlStr = uri.toString()
-            val match = Regex("""[?&]clen=(\d+)""").find(urlStr)
+            val match = clenQueryRegex.find(urlStr)
             return match?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
         }
 
         fun withRangeQueryParam(uri: Uri, startByte: Long, endByte: Long): Uri {
-            val raw = uri.toString()
-            val cleaned = raw.replace(Regex("""([?&])range=[^&]*&?""")) { m ->
-                val prefix = m.groupValues[1]
-                if (prefix == "?") "?" else "&"
-            }.trimEnd('&', '?')
+            val cleaned = stripRangeQueryParam(uri.toString())
             val sep = if (cleaned.contains("?")) "&" else "?"
             return Uri.parse("${cleaned}${sep}range=${startByte}-${endByte}")
         }
@@ -1036,10 +1053,10 @@ class YouTubeChunkedDataSource(
         }
 
         fun stripRangeQueryParam(url: String): String {
-            return url.replace(Regex("""([?&])range=[^&]*&?""")) { m ->
-                val prefix = m.groupValues[1]
-                if (prefix == "?") "?" else "&"
-            }.trimEnd('&', '?')
+            return url.replace(rangeQueryRegex, "$1")
+                .replace("?&", "?")
+                .replace(dupAmpRegex, "&")
+                .trimEnd('&', '?')
         }
 
         fun withRangeQueryParam(url: String, startByte: Long, endByte: Long): String {

@@ -51,7 +51,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -65,6 +64,10 @@ import com.example.model.AudioFormatPreference
 import com.example.model.AudioQualityPreference
 import com.example.model.EqualizerPreset
 import com.example.model.UserPreferences
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.ObsidianHairlineBorder
+import com.example.ui.theme.ObsidianSurfaceContainerHigh
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -190,7 +193,7 @@ fun SettingsScreen(
                                     color = if (selected) {
                                         MaterialTheme.colorScheme.primary
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                        ObsidianSurfaceContainerHigh
                                     },
                                     shape = RoundedCornerShape(9.dp),
                                     modifier = Modifier.width(52.dp)
@@ -201,7 +204,7 @@ fun SettingsScreen(
                                     ) {
                                         Text(
                                             text = quality.badge,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            style = NumericReadoutStyle.copy(fontWeight = FontWeight.Bold),
                                             color = if (selected) {
                                                 MaterialTheme.colorScheme.onPrimary
                                             } else {
@@ -231,7 +234,7 @@ fun SettingsScreen(
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(
                                         text = quality.dataUsageLabel,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = NumericReadoutStyle,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     if (selected) {
@@ -580,32 +583,26 @@ private fun SettingsSectionCard(
     subtitle: String? = null,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Card(
         shape = shape,
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = ObsidianSurfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onSurface
         ),
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), shape)
+            .border(0.8.dp, ObsidianHairlineBorder, shape)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                                )
-                            )
-                        ),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianSurfaceContainerHigh)
+                        .border(0.8.dp, ObsidianHairlineBorder, RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(

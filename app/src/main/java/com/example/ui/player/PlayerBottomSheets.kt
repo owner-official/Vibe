@@ -64,6 +64,7 @@ import com.example.model.TrackChapter
 import com.example.model.TrackLyrics
 import com.example.model.formatMillis
 import com.example.ui.components.ArtworkImage
+import com.example.ui.theme.NumericReadoutStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,7 +158,7 @@ internal fun QueueBottomSheet(
                         }
                         IconButton(
                             onClick = { onRemoveIndex(index) },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 Icons.Rounded.Close,
@@ -376,7 +377,7 @@ internal fun EqualizerBottomSheet(
                     )
                     Text(
                         text = String.format("%+.0fdB", gain),
-                        style = MaterialTheme.typography.labelSmall,
+                        style = NumericReadoutStyle,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.width(44.dp)
@@ -452,7 +453,7 @@ internal fun LyricsAndChaptersBottomSheet(
                         ) {
                             Text(
                                 text = formatMillis(ch.startMs),
-                                style = MaterialTheme.typography.labelMedium,
+                                style = NumericReadoutStyle,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.width(56.dp)
                             )
@@ -652,7 +653,7 @@ internal fun QuickQualityBottomSheet(
                             ) {
                                 Text(
                                     text = quality.badge,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = NumericReadoutStyle.copy(fontWeight = FontWeight.Bold),
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.secondary
                                 )
                             }

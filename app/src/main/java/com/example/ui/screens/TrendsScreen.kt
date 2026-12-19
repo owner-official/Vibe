@@ -37,8 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -55,6 +53,9 @@ import com.example.ui.components.ErrorBannerCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SonoraPillChip
 import com.example.ui.components.TrackListRow
+import com.example.ui.theme.NumericReadoutStyle
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import com.example.viewmodel.TrendsUiState
 
 @Composable
@@ -76,8 +77,6 @@ fun TrendsScreen(
         "month" to "This Month",
         "allTime" to "All Time"
     )
-    val perf = com.example.util.LocalPerformanceProfile.current
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -86,39 +85,16 @@ fun TrendsScreen(
     ) {
         // Editorial Live Top Charts Banner
         item(key = "trends_banner") {
-            val shape = RoundedCornerShape(24.dp)
+            val shape = RoundedCornerShape(22.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
-                    .then(
-                        if (!perf.isLowRamDevice) {
-                            Modifier.shadow(
-                                elevation = 12.dp,
-                                shape = shape,
-                                ambientColor = Color.Black.copy(alpha = 0.42f),
-                                spotColor = Color.Black.copy(alpha = 0.52f)
-                            )
-                        } else Modifier
-                    )
                     .clip(shape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                                MaterialTheme.colorScheme.surfaceContainerLow,
-                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                            )
-                        )
-                    )
+                    .background(ObsidianSurfaceContainerLow)
                     .border(
-                        width = 0.85.dp,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.20f),
-                                Color.White.copy(alpha = 0.04f)
-                            )
-                        ),
+                        width = 0.8.dp,
+                        color = ObsidianSpecularBorder,
                         shape = shape
                     )
                     .padding(18.dp)
@@ -128,11 +104,11 @@ fun TrendsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .size(52.dp)
-                            .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -150,7 +126,7 @@ fun TrendsScreen(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.1.sp
+                                letterSpacing = 1.sp
                             ),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -295,23 +271,21 @@ fun TrendsScreen(
                                 else -> Color(0xFFE08E5A)
                             }
                             val isPlaying = track.id == currentTrackId
-                            val cardShape = RoundedCornerShape(20.dp)
+                            val cardShape = RoundedCornerShape(18.dp)
                             Surface(
                                 onClick = {
                                     onPlayTrackList(state.tracks, idx, "Top Charts · ${state.selectedGenre}", false)
                                 },
                                 shape = cardShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.92f),
+                                color = ObsidianSurfaceContainerLow,
                                 border = BorderStroke(
-                                    width = if (isPlaying) 1.5.dp else 0.9.dp,
-                                    color = if (isPlaying) MaterialTheme.colorScheme.primary else medalColor.copy(alpha = 0.45f)
+                                    width = if (isPlaying) 1.dp else 0.8.dp,
+                                    color = if (isPlaying) MaterialTheme.colorScheme.primary else medalColor.copy(alpha = 0.42f)
                                 ),
-                                modifier = Modifier
-                                    .width(154.dp)
-                                    .then(if (!perf.isLowRamDevice) Modifier.shadow(8.dp, cardShape) else Modifier)
+                                modifier = Modifier.width(154.dp)
                             ) {
                                 Column(modifier = Modifier.padding(9.dp)) {
-                                    val artShape = RoundedCornerShape(14.dp)
+                                    val artShape = RoundedCornerShape(12.dp)
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -333,8 +307,8 @@ fun TrendsScreen(
                                             ) {
                                                 AnimatedSoundBars(
                                                     barColor = MaterialTheme.colorScheme.primary,
-                                                    barWidth = 3.5.dp,
-                                                    maxBarHeight = 22.dp
+                                                    barWidth = 3.dp,
+                                                    maxBarHeight = 20.dp
                                                 )
                                             }
                                         }
@@ -347,7 +321,7 @@ fun TrendsScreen(
                                         ) {
                                             Text(
                                                 text = "#$rank",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                style = NumericReadoutStyle.copy(fontWeight = FontWeight.ExtraBold),
                                                 color = Color(0xFF14120C),
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                             )

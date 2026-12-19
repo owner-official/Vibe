@@ -14,6 +14,7 @@ import com.example.model.ResolvedAudioStream
 import com.example.model.Track
 import com.example.player.YouTubeChunkedDataSource
 import com.example.util.ArtworkUrlHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,9 +22,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 private const val DL_TAG = "OfflineDownloadMgr"
 
@@ -49,12 +53,29 @@ class OfflineDownloadManager(
     private val artDir: File
         get() = File(context.filesDir, "offline_covers").apply { if (!exists()) mkdirs() }
 
+    private class RetryWithRangeHeaderException(message: String) : IOException(message)
+
+    private val activeDownloads = ConcurrentHashMap<String, Boolean>()
+
     private val _downloadProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
     val downloadProgress: StateFlow<Map<String, Float>> = _downloadProgress.asStateFlow()
 
     private fun safeFileName(trackId: String): String {
-        val cleaned = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        return if (cleaned.isBlank()) "track_${trackId.hashCode()}" else cleaned.take(64)
+        val hashSuffix = shortSha256Hex(trackId)
+        val cleaned = trackId.replace(SAFE_NAME_REGEX, "_")
+            .trim('_')
+            .take(55)
+        return if (cleaned.isBlank()) "track_$hashSuffix" else "${cleaned}_$hashSuffix"
+    }
+
+    private fun shortSha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(8)
+        for (i in 0 until 4) {
+            val b = digest[i].toInt() and 0xFF
+            sb.append(HEX_CHARS[b ushr 4]).append(HEX_CHARS[b and 0x0F])
+        }
+        return sb.toString()
     }
 
     suspend fun downloadTrack(
@@ -79,7 +100,7 @@ class OfflineDownloadManager(
         resolveCandidates: suspend () -> List<ResolvedAudioStream>,
         resolveFallbackCandidates: (suspend () -> List<ResolvedAudioStream>)? = null
     ): Result<DownloadedTrackEntity> = withContext(Dispatchers.IO) {
-        if (_downloadProgress.value.containsKey(track.id)) {
+        if (activeDownloads.putIfAbsent(track.id, true) != null) {
             return@withContext Result.failure(IllegalStateException("Already downloading"))
         }
 
@@ -114,9 +135,14 @@ class OfflineDownloadManager(
                     val finalFile = File(audioDir, "$safeName.$ext")
                     runCatching { if (partFile.exists()) partFile.delete() }
 
-                    val attemptResult = runCatching {
+                    val attemptResult = try {
                         downloadSingleCandidate(track.id, stream, partFile)
                         verifyDownloadedAudioFile(partFile)
+                        Result.success(Unit)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure<Unit>(e)
                     }
 
                     if (attemptResult.isSuccess) {
@@ -174,6 +200,7 @@ class OfflineDownloadManager(
 
             Result.failure(lastError ?: IllegalStateException("Download failed. Please try again."))
         } finally {
+            activeDownloads.remove(track.id)
             _downloadProgress.update { it - track.id }
         }
     }
@@ -276,7 +303,7 @@ class OfflineDownloadManager(
                             }
                             if ((response.code == 403 || response.code == 400) && useQueryRange) {
                                 useQueryRange = false
-                                throw IOException("Query range rejected (HTTP ${response.code}); switching to Range header")
+                                throw RetryWithRangeHeaderException("Query range rejected (HTTP ${response.code}); switching to Range header")
                             }
                             if (!response.isSuccessful && response.code != 206) {
                                 throw IOException("Download failed (HTTP ${response.code})")
@@ -327,7 +354,12 @@ class OfflineDownloadManager(
                             chunkSucceeded = true
                         }
                         if (chunkSucceeded) break
-                    } catch (e: Throwable) {
+                    } catch (e: RetryWithRangeHeaderException) {
+                        lastChunkError = e
+                        continue
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
                         lastChunkError = e
                         val msg = e.message.orEmpty()
                         if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410")) {
@@ -338,7 +370,12 @@ class OfflineDownloadManager(
                             break
                         }
                         if (attempt < 2) {
-                            runCatching { Thread.sleep(300L * (attempt + 1)) }
+                            try {
+                                Thread.sleep(300L * (attempt + 1))
+                            } catch (ie: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                                throw IOException("Download interrupted", ie)
+                            }
                         }
                     }
                 }
@@ -429,12 +466,19 @@ class OfflineDownloadManager(
                 if (totalBytes <= 0L || copied >= (totalBytes * 95L / 100L)) {
                     return
                 }
-            } catch (e: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 val msg = e.message.orEmpty()
                 if (msg.contains("HTTP 403") || msg.contains("HTTP 404") || msg.contains("HTTP 410") || attempt == 2) {
                     throw e
                 }
-                runCatching { Thread.sleep(350L * (attempt + 1)) }
+                try {
+                    Thread.sleep(350L * (attempt + 1))
+                } catch (ie: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Download interrupted", ie)
+                }
             }
         }
     }
@@ -496,18 +540,43 @@ class OfflineDownloadManager(
                     .build()
                 NetworkModule.downloadHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@runCatching null
-                    val bytes = resp.body?.bytes() ?: return@runCatching null
+                    val body = resp.body ?: return@runCatching null
+                    val declaredLen = body.contentLength()
+                    if (declaredLen > MAX_ARTWORK_BYTES) return@runCatching null
+
+                    val bytes = body.byteStream().use { input ->
+                        val out = ByteArrayOutputStream(8192)
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > MAX_ARTWORK_BYTES) return@use null
+                            out.write(buf, 0, n)
+                        }
+                        out.toByteArray()
+                    } ?: return@runCatching null
                     if (bytes.size < 512) return@runCatching null
+
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                     if (bounds.outWidth < 16 || bounds.outHeight < 16) return@runCatching null
 
-                    // Re-encode WebP/PNG/JPEG cleanly to high-quality JPEG so BitmapFactory & Coil
-                    // load it reliably across all Android versions & MediaSession notifications
-                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    var sampleSize = 1
+                    while ((bounds.outWidth / sampleSize) > MAX_ARTWORK_DIMENSION_PX ||
+                        (bounds.outHeight / sampleSize) > MAX_ARTWORK_DIMENSION_PX
+                    ) {
+                        sampleSize *= 2
+                    }
+                    val decodeOpts = BitmapFactory.Options().apply {
+                        inSampleSize = sampleSize
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                     if (decoded != null) {
                         FileOutputStream(partFile).use { fos ->
-                            decoded.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                            decoded.compress(Bitmap.CompressFormat.JPEG, 90, fos)
                             fos.flush()
                         }
                         decoded.recycle()
@@ -623,5 +692,9 @@ class OfflineDownloadManager(
 
     companion object {
         private const val MIN_VALID_AUDIO_BYTES = 24L * 1024L
+        private const val MAX_ARTWORK_BYTES = 2L * 1024L * 1024L
+        private const val MAX_ARTWORK_DIMENSION_PX = 512
+        private val SAFE_NAME_REGEX = Regex("[^a-zA-Z0-9_-]")
+        private const val HEX_CHARS = "0123456789abcdef"
     }
 }

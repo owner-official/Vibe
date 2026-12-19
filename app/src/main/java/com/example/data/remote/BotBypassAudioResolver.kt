@@ -20,6 +20,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
@@ -54,10 +55,8 @@ object BotBypassAudioResolver {
     private const val STREAM_CACHE_TTL_MS = 12 * 60 * 1000L
     private val bgRefreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    @Volatile
-    private var isRefreshingPiped = false
-    @Volatile
-    private var isRefreshingInvidious = false
+    private val isRefreshingPiped = AtomicBoolean(false)
+    private val isRefreshingInvidious = AtomicBoolean(false)
 
     private data class CachedStreamEntry(
         val stream: ResolvedAudioStream,
@@ -107,8 +106,9 @@ object BotBypassAudioResolver {
 
     fun reportEngineSuccess(engine: HybridAudioEngine) {
         hybridEngineFailStreak[engine] = 0
-        val newScore = ((hybridEngineScore[engine] ?: 0) + 2).coerceAtMost(20)
-        hybridEngineScore[engine] = newScore
+        val newScore = hybridEngineScore.compute(engine) { _, prev ->
+            ((prev ?: 0) + 2).coerceAtMost(20)
+        } ?: 2
         val currentPreferred = preferredHybridEngine
         val currentScore = hybridEngineScore[currentPreferred] ?: 0
         if (engine == currentPreferred || newScore >= currentScore || (hybridEngineFailStreak[currentPreferred] ?: 0) > 0) {
@@ -123,10 +123,10 @@ object BotBypassAudioResolver {
     }
 
     fun reportEngineFailure(engine: HybridAudioEngine) {
-        val streak = (hybridEngineFailStreak[engine] ?: 0) + 1
-        hybridEngineFailStreak[engine] = streak
-        val reducedScore = ((hybridEngineScore[engine] ?: 0) - 3).coerceAtLeast(-10)
-        hybridEngineScore[engine] = reducedScore
+        val streak = hybridEngineFailStreak.merge(engine, 1) { old, inc -> old + inc } ?: 1
+        hybridEngineScore.compute(engine) { _, prev ->
+            ((prev ?: 0) - 3).coerceAtLeast(-10)
+        }
         if (preferredHybridEngine == engine) {
             // Immediately switch sticky API to the healthiest alternate engine!
             val fallbackOrder = listOf(
@@ -183,7 +183,8 @@ object BotBypassAudioResolver {
     ): Boolean {
         if (track.source == TrackSource.LOCAL) return true
         if (track.streamUrl.startsWith("https://") && track.streamUrl.contains("saavncdn", ignoreCase = true)) return true
-        val key = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val effectiveAudioQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+        val key = "v2|${track.id}|${effectiveAudioQuality.name}|${audioFormat.name}"
         val cached = resolvedStreamCache[key] ?: return false
         return (System.currentTimeMillis() - cached.cachedAtMs) < STREAM_CACHE_TTL_MS
     }
@@ -201,8 +202,9 @@ object BotBypassAudioResolver {
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true
     ) {
-        if (isStreamCached(track, audioQuality, audioFormat)) return
-        val key = "v2|${track.id}|${audioQuality.name}|${audioFormat.name}"
+        val effectiveAudioQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
+        if (isStreamCached(track, effectiveAudioQuality, audioFormat)) return
+        val key = "v2|${track.id}|${effectiveAudioQuality.name}|${audioFormat.name}"
         if (inFlightStreamResolutions.containsKey(key)) return
         bgRefreshScope.launch {
             runCatching {
@@ -302,9 +304,8 @@ object BotBypassAudioResolver {
         val now = System.currentTimeMillis()
         if (pipedApi != null &&
             (cachedPipedUrls.isEmpty() || now - cachedPipedAtMs > CACHE_TTL_MS) &&
-            !isRefreshingPiped
+            isRefreshingPiped.compareAndSet(false, true)
         ) {
-            isRefreshingPiped = true
             bgRefreshScope.launch {
                 try {
                     val fresh = runCatching {
@@ -320,7 +321,7 @@ object BotBypassAudioResolver {
                         cachedPipedAtMs = System.currentTimeMillis()
                     }
                 } finally {
-                    isRefreshingPiped = false
+                    isRefreshingPiped.set(false)
                 }
             }
         }
@@ -335,9 +336,8 @@ object BotBypassAudioResolver {
     fun getCachedOrDefaultInvidiousHosts(): List<String> {
         val now = System.currentTimeMillis()
         if ((cachedInvidiousUrls.isEmpty() || now - cachedInvidiousAtMs > CACHE_TTL_MS) &&
-            !isRefreshingInvidious
+            isRefreshingInvidious.compareAndSet(false, true)
         ) {
-            isRefreshingInvidious = true
             bgRefreshScope.launch {
                 try {
                     val client = NetworkModule.fastProbeHttpClient
@@ -367,7 +367,7 @@ object BotBypassAudioResolver {
                         cachedInvidiousAtMs = System.currentTimeMillis()
                     }
                 } finally {
-                    isRefreshingInvidious = false
+                    isRefreshingInvidious.set(false)
                 }
             }
         }
@@ -451,6 +451,9 @@ object BotBypassAudioResolver {
             val prefix = "v2|${track.id}|"
             resolvedStreamCache.keys.filter { it.startsWith(prefix) }.forEach {
                 resolvedStreamCache.remove(it)
+            }
+            inFlightStreamResolutions.keys.filter { it.startsWith(prefix) }.forEach { k ->
+                inFlightStreamResolutions.remove(k)?.cancel()
             }
         }
 
@@ -559,9 +562,9 @@ object BotBypassAudioResolver {
                 }
                 Pair(null, ytLookupJob.await())
             }
-            if (resolvedPair.first != null) {
+            resolvedPair.first?.let { hit ->
                 Log.i(BYPASS_TAG, "Catalog fast-resolved '${track.title}' via verified 320kbps studio match")
-                return resolvedPair.first!!
+                return hit
             }
             if (resolvedPair.second.isNotBlank()) {
                 videoId = resolvedPair.second
@@ -579,7 +582,7 @@ object BotBypassAudioResolver {
                 (audioFormat != AudioFormatPreference.OPUS || cachedVideoAudio.audioCodecLabel.contains("Opus", ignoreCase = true)) &&
                 !YouTubeMusicInnerTubeClient.isStreamDurationTruncated(cachedVideoAudio.durationMs, track.durationSeconds)
             ) {
-                resolvedStreamCache[streamCacheKey] = CachedStreamEntry(cachedVideoAudio, System.currentTimeMillis())
+                putResolvedStreamCache(streamCacheKey, cachedVideoAudio)
                 Log.i(BYPASS_TAG, "Reusing verified Video-Audio stream for '${track.title}' (${cachedVideoAudio.audioCodecLabel})")
                 return cachedVideoAudio
             }
@@ -803,7 +806,7 @@ object BotBypassAudioResolver {
             if (parallelHit != null) {
                 val (winningEngine, winningStream) = parallelHit
                 reportEngineSuccess(winningEngine)
-                resolvedStreamCache[streamCacheKey] = CachedStreamEntry(winningStream, System.currentTimeMillis())
+                putResolvedStreamCache(streamCacheKey, winningStream)
                 if (winningStream.url.contains("saavncdn", ignoreCase = true)) {
                     lastVerifiedSaavnUrlByTrack[track.id] = winningStream.url
                 }

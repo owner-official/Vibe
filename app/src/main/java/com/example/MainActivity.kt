@@ -9,21 +9,15 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -36,7 +30,6 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -45,7 +38,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -63,13 +55,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Whatshot
-import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Person
@@ -96,23 +86,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -245,11 +231,27 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
     val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
 
-    var activeTab by remember { mutableStateOf(MainTab.HOME) }
-    val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.RootTabs) }
+    var activeTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
+    val backStack = rememberSaveable(
+        saver = listSaver(
+            save = { list -> list.map { it.javaClass.simpleName } },
+            restore = { saved ->
+                saved.mapNotNull { name ->
+                    when (name) {
+                        "RootTabs" -> AppScreen.RootTabs
+                        "Search" -> AppScreen.Search
+                        "Settings" -> AppScreen.Settings
+                        "ArtistDetail" -> AppScreen.ArtistDetail
+                        "PlaylistDetail" -> AppScreen.PlaylistDetail
+                        else -> null
+                    }
+                }.ifEmpty { listOf(AppScreen.RootTabs) }.toMutableStateList()
+            }
+        )
+    ) { mutableStateListOf<AppScreen>(AppScreen.RootTabs) }
     val currentScreen = backStack.lastOrNull() ?: AppScreen.RootTabs
 
-    var isFullPlayerExpanded by remember { mutableStateOf(false) }
+    var isFullPlayerExpanded by rememberSaveable { mutableStateOf(false) }
     var showOpeningSplash by rememberSaveable { mutableStateOf(true) }
     var optionsTrack by remember { mutableStateOf<Track?>(null) }
     var addToPlaylistTrack by remember { mutableStateOf<Track?>(null) }
@@ -304,6 +306,14 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         }
     }
 
+    BackHandler(enabled = !showOpeningSplash && (isFullPlayerExpanded || backStack.size > 1 || activeTab != MainTab.HOME)) {
+        when {
+            isFullPlayerExpanded -> isFullPlayerExpanded = false
+            backStack.size > 1 -> popScreen()
+            activeTab != MainTab.HOME -> activeTab = MainTab.HOME
+        }
+    }
+
     fun shareTrack(track: Track) {
         val shareText = "Listening to \"${track.title}\" by ${track.artistName} on Owner's Vibe"
         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -352,7 +362,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl, perf.backdropBlurSourcePx)
         }
         if (prefs.coverAdaptiveTheme && activeArtModel != null) {
-            // Skip expensive RenderEffect blur on low-RAM phones AND in Aura Mode (which uses fast GPU obsidian aurora gradients)
             if (perf.supportsCheapBlur && !prefs.auraModeEnabled) {
                 val bgRequest = remember(activeArtModel, context, perf.backdropBlurSourcePx) {
                     ImageRequest.Builder(context)
@@ -367,12 +376,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(340.dp)
+                        .height(300.dp)
                         .blur(72.dp)
-                        .alpha(if (isDarkTheme) (if (prefs.amoledBlack) 0.22f else 0.30f) else 0.16f)
+                        .alpha(if (isDarkTheme) (if (prefs.amoledBlack) 0.08f else 0.12f) else 0.08f)
                 )
             }
-            // Soft radial & vertical scrim blending cover blur seamlessly into the theme canvas
             val bgColor = MaterialTheme.colorScheme.background
             Box(
                 modifier = Modifier
@@ -381,29 +389,19 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    coverPalette.accent.copy(alpha = if (prefs.amoledBlack) 0.16f else 0.22f),
+                                    coverPalette.accent.copy(alpha = if (prefs.amoledBlack) 0.07f else 0.10f),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width * 0.18f, size.height * 0.06f),
-                                radius = size.width * 0.95f
-                            )
-                        )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    coverPalette.secondary.copy(alpha = if (prefs.amoledBlack) 0.11f else 0.15f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.88f, size.height * 0.15f),
-                                radius = size.width * 0.80f
+                                radius = size.width * 0.85f
                             )
                         )
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colorStops = arrayOf(
                                     0.0f to Color.Transparent,
-                                    0.26f to bgColor.copy(alpha = 0.65f),
-                                    0.44f to bgColor
+                                    0.28f to bgColor.copy(alpha = 0.72f),
+                                    0.46f to bgColor
                                 )
                             )
                         )
@@ -411,30 +409,22 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             )
         } else {
             val primaryGlow = MaterialTheme.colorScheme.primary
-            val secondaryGlow = MaterialTheme.colorScheme.secondary
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
                         drawRect(
                             brush = Brush.radialGradient(
-                                colors = listOf(primaryGlow.copy(alpha = 0.12f), Color.Transparent),
-                                center = Offset(size.width * 0.15f, size.height * 0.05f),
-                                radius = size.width * 0.85f
-                            )
-                        )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(secondaryGlow.copy(alpha = 0.08f), Color.Transparent),
-                                center = Offset(size.width * 0.90f, size.height * 0.12f),
-                                radius = size.width * 0.70f
+                                colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
+                                center = Offset(size.width * 0.16f, size.height * 0.06f),
+                                radius = size.width * 0.80f
                             )
                         )
                     }
             )
         }
 
-        // Whole-UI Aura Mode ambient atmospheric mist (subtle blurred aurora wash across top & bottom)
+        // Restrained Aura Mode sapphire atmospheric glow (clean Obsidian depth, zero rainbow clutter)
         if (prefs.auraModeEnabled) {
             Box(
                 modifier = Modifier
@@ -443,34 +433,22 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF38E8FF).copy(alpha = if (isDarkTheme) 0.14f else 0.08f),
-                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
+                                    Color(0xFF66D9FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
+                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.04f else 0.02f),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width * 0.16f, size.height * 0.04f),
-                                radius = size.width * 0.78f
+                                radius = size.width * 0.74f
                             )
                         )
                         drawRect(
                             brush = Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF8B5CF6).copy(alpha = if (isDarkTheme) 0.11f else 0.06f),
-                                    Color(0xFFFF4D6D).copy(alpha = if (isDarkTheme) 0.06f else 0.03f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width * 0.86f, size.height * 0.14f),
-                                radius = size.width * 0.72f
-                            )
-                        )
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.12f else 0.05f),
-                                    Color(0xFF2EE6A8).copy(alpha = if (isDarkTheme) 0.06f else 0.02f),
+                                    Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.07f else 0.03f),
                                     Color.Transparent
                                 ),
                                 center = Offset(size.width * 0.50f, size.height * 0.96f),
-                                radius = size.width * 0.85f
+                                radius = size.width * 0.78f
                             )
                         )
                     }
@@ -480,8 +458,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         Row(modifier = Modifier.fillMaxSize()) {
             if (useNavRail && currentScreen == AppScreen.RootTabs) {
                 NavigationRail(
-                    containerColor = if (prefs.auraModeEnabled && isDarkTheme) {
-                        Color(0xFF060911)
+                    containerColor = if (isDarkTheme) {
+                        com.example.ui.theme.ObsidianSurfaceContainerLow
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerLow
                     },
@@ -563,83 +541,60 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     )
                                 },
                                 actions = {
-                                    val actionBorderBrush = if (prefs.auraModeEnabled) {
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                Color(0xFF38E8FF).copy(alpha = 0.62f),
-                                                Color(0xFF2979FF).copy(alpha = 0.45f),
-                                                Color(0xFF8B5CF6).copy(alpha = 0.50f)
-                                            )
-                                        )
+                                    val actionBg = if (isDarkTheme) {
+                                        com.example.ui.theme.ObsidianSurfaceContainerLow
                                     } else {
-                                        Brush.verticalGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.24f),
-                                                coverPalette.accent.copy(alpha = 0.16f)
-                                            )
-                                        )
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
                                     }
-                                    val actionBg = if (prefs.auraModeEnabled && isDarkTheme) {
-                                        Color(0xFF0A101E).copy(alpha = 0.90f)
+                                    val actionBorder = if (isDarkTheme) {
+                                        com.example.ui.theme.ObsidianSpecularBorder
                                     } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                                     }
-                                    val actionIconTint = if (prefs.auraModeEnabled && isDarkTheme) {
-                                        Color(0xFFE6F7FF)
-                                    } else {
-                                        MaterialTheme.colorScheme.onBackground
-                                    }
-                                    Box(
+                                    val actionIconTint = MaterialTheme.colorScheme.onBackground
+                                    IconButton(
+                                        onClick = { pushScreen(AppScreen.Search) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("top_search_button"),
-                                        contentAlignment = Alignment.Center
+                                            .testTag("top_search_button")
                                     ) {
-                                        Surface(
-                                            onClick = { pushScreen(AppScreen.Search) },
-                                            shape = CircleShape,
-                                            color = actionBg,
-                                            contentColor = actionIconTint,
-                                            border = if (isDarkTheme || prefs.auraModeEnabled) {
-                                                BorderStroke(0.95.dp, actionBorderBrush)
-                                            } else null,
-                                            modifier = Modifier.size(40.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(actionBg)
+                                                .border(0.8.dp, actionBorder, CircleShape),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Search,
-                                                    contentDescription = stringResource(R.string.action_search),
-                                                    tint = actionIconTint,
-                                                    modifier = Modifier.size(21.dp)
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.Search,
+                                                contentDescription = stringResource(R.string.action_search),
+                                                tint = actionIconTint,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
-                                    Box(
+                                    IconButton(
+                                        onClick = { pushScreen(AppScreen.Settings) },
                                         modifier = Modifier
                                             .padding(end = 6.dp)
                                             .size(48.dp)
-                                            .testTag("top_settings_button"),
-                                        contentAlignment = Alignment.Center
+                                            .testTag("top_settings_button")
                                     ) {
-                                        Surface(
-                                            onClick = { pushScreen(AppScreen.Settings) },
-                                            shape = CircleShape,
-                                            color = actionBg,
-                                            contentColor = actionIconTint,
-                                            border = if (isDarkTheme || prefs.auraModeEnabled) {
-                                                BorderStroke(0.95.dp, actionBorderBrush)
-                                            } else null,
-                                            modifier = Modifier.size(40.dp)
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(actionBg)
+                                                .border(0.8.dp, actionBorder, CircleShape),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Settings,
-                                                    contentDescription = stringResource(R.string.action_settings),
-                                                    tint = actionIconTint,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
+                                            Icon(
+                                                imageVector = Icons.Rounded.Settings,
+                                                contentDescription = stringResource(R.string.action_settings),
+                                                tint = actionIconTint,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1033,6 +988,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                             audioSessionId = miniPlaybackState.audioSessionId,
                             auraModeEnabled = prefs.auraModeEnabled,
                             coverAdaptiveTheme = prefs.coverAdaptiveTheme,
+                            isWavePaused = isFullPlayerExpanded,
                             progressFlow = viewModel.playbackProgressFlow
                         )
                     }
@@ -1041,8 +997,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         FloatingNavigationIsland(
                             activeTab = activeTab,
                             isDarkTheme = isDarkTheme,
-                            activeArtworkUrl = activeArtworkUrl,
-                            activeTrackId = activeTrackId.orEmpty(),
                             onSelectTab = { tab -> activeTab = tab }
                         )
                     }
@@ -1186,45 +1140,49 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 }
 
 /**
- * Sleek centered floating Capsule navigation bar (`CircleShape`) pairing effortlessly
- * below the floating MiniPlayerBar with matching heavy-blurred music-theme frosted glass.
+ * Restrained Flagship Obsidian Capsule Navigation Dock (`CircleShape`) pairing effortlessly
+ * below the floating MiniPlayerBar with `0.8.dp` hairline specular borders and zero per-tab animation overhead.
  */
 @Composable
 private fun FloatingNavigationIsland(
     activeTab: MainTab,
     isDarkTheme: Boolean,
-    activeArtworkUrl: String?,
-    activeTrackId: String,
     onSelectTab: (MainTab) -> Unit
 ) {
     val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
-    val perf = com.example.util.LocalPerformanceProfile.current
-    val coverPalette = LocalCoverPalette.current
-    val wavePalette = com.example.ui.player.rememberMusicAdaptiveWavePalette(
-        coverPalette = coverPalette,
-        isDarkTheme = isDarkTheme
-    )
     val capsuleShape = CircleShape
-    val borderBrush = if (auraModeEnabled) {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color(0xFF38E8FF).copy(alpha = 0.56f),
-                Color(0xFF2979FF).copy(alpha = 0.52f),
-                Color(0xFF8B5CF6).copy(alpha = 0.52f),
-                Color(0xFFFF4D6D).copy(alpha = 0.44f)
-            )
-        )
+    val containerColor = if (isDarkTheme) {
+        com.example.ui.theme.ObsidianSurfaceContainerLow.copy(alpha = 0.96f)
     } else {
-        Brush.verticalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.28f),
-                wavePalette.wavePrimary.copy(alpha = 0.24f),
-                Color.White.copy(alpha = 0.08f)
-            )
-        )
+        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f)
     }
-    val selectedColor = if (auraModeEnabled) Color(0xFF9BF3FF) else Color.White
-    val unselectedColor = Color.White.copy(alpha = if (auraModeEnabled) 0.66f else 0.62f)
+    val outerBorderColor = if (auraModeEnabled && isDarkTheme) {
+        Color(0xFF66D9FF).copy(alpha = 0.24f)
+    } else if (isDarkTheme) {
+        com.example.ui.theme.ObsidianSpecularBorder
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    }
+    val selectedColor = if (isDarkTheme) {
+        if (auraModeEnabled) Color(0xFF66D9FF) else com.example.ui.theme.IvoryText
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val unselectedColor = if (isDarkTheme) {
+        com.example.ui.theme.MutedSilver
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val selectedPillBg = if (isDarkTheme) {
+        if (auraModeEnabled) Color(0xFF152236) else com.example.ui.theme.ObsidianSurfaceContainerHigh
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    }
+    val selectedPillBorder = if (isDarkTheme) {
+        if (auraModeEnabled) Color(0xFF66D9FF).copy(alpha = 0.34f) else com.example.ui.theme.ObsidianSpecularBorder
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+    }
 
     Box(
         modifier = Modifier
@@ -1235,179 +1193,71 @@ private fun FloatingNavigationIsland(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (!perf.isLowRamDevice) {
-                        Modifier.shadow(
-                            elevation = if (auraModeEnabled) 22.dp else 14.dp,
-                            shape = capsuleShape,
-                            ambientColor = if (auraModeEnabled) {
-                                Color(0xFF2979FF).copy(alpha = 0.55f)
-                            } else {
-                                wavePalette.outerShadowGlow.copy(alpha = 0.28f)
-                            },
-                            spotColor = Color.Black.copy(alpha = 0.72f)
-                        )
-                    } else Modifier
-                )
                 .clip(capsuleShape)
-                .border(1.0.dp, borderBrush, capsuleShape),
-            color = if (auraModeEnabled) Color(0xFF060911).copy(alpha = 0.96f) else Color(0xFF0B0F18).copy(alpha = 0.94f),
-            contentColor = Color.White,
+                .border(0.8.dp, outerBorderColor, capsuleShape),
+            color = containerColor,
+            contentColor = selectedColor,
             shape = capsuleShape
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .drawBehind {
-                        if (auraModeEnabled) {
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFF38E8FF).copy(alpha = 0.20f),
-                                        Color(0xFF2979FF).copy(alpha = 0.14f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.28f, size.height * 0.96f),
-                                    radius = size.width * 0.55f
-                                )
-                            )
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        Color(0xFF8B5CF6).copy(alpha = 0.18f),
-                                        Color(0xFFFF4D6D).copy(alpha = 0.10f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.74f, size.height * 0.96f),
-                                    radius = size.width * 0.55f
-                                )
-                            )
-                        } else {
-                            drawRect(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(
-                                        wavePalette.wavePrimary.copy(alpha = 0.14f),
-                                        Color.Transparent
-                                    ),
-                                    center = Offset(size.width * 0.5f, size.height * 0.9f),
-                                    radius = size.width * 0.75f
-                                )
-                            )
-                        }
                         drawRect(
                             brush = Brush.verticalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to Color.White.copy(alpha = 0.12f),
-                                    0.28f to Color.White.copy(alpha = 0.03f),
-                                    1.0f to Color.Transparent
+                                    0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.06f else 0.18f),
+                                    0.35f to Color.Transparent
                                 )
                             )
                         )
                     }
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MainTab.entries.forEach { tab ->
-                        val selected = activeTab == tab
-                        val label = stringResource(tab.labelRes)
-                        val targetPillBg = when {
-                            selected && auraModeEnabled -> Color(0xFF2979FF).copy(alpha = 0.34f)
-                            selected -> wavePalette.wavePrimary.copy(alpha = 0.42f)
-                            else -> Color.Transparent
-                        }
-                        val targetTint = if (selected) selectedColor else unselectedColor
-                        val pillBg = if (perf.isLowRamDevice) {
-                            targetPillBg
-                        } else {
-                            animateColorAsState(
-                                targetValue = targetPillBg,
-                                animationSpec = tween(220),
-                                label = "nav_pill_bg"
-                            ).value
-                        }
-                        val iconTint = if (perf.isLowRamDevice) {
-                            targetTint
-                        } else {
-                            animateColorAsState(
-                                targetValue = targetTint,
-                                animationSpec = tween(200),
-                                label = "nav_icon_tint"
-                            ).value
-                        }
-                        val iconScale = if (perf.isLowRamDevice) {
-                            if (selected) 1.06f else 1.0f
-                        } else {
-                            animateFloatAsState(
-                                targetValue = if (selected) 1.10f else 0.95f,
-                                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                                label = "nav_icon_scale"
-                            ).value
-                        }
+                MainTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    val label = stringResource(tab.labelRes)
+                    val iconTint = if (selected) selectedColor else unselectedColor
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(CircleShape)
-                                .background(pillBg)
-                                .then(
-                                    if (selected) {
-                                        Modifier.border(
-                                            width = 0.9.dp,
-                                            brush = if (auraModeEnabled) {
-                                                Brush.horizontalGradient(
-                                                    listOf(
-                                                        Color(0xFF38E8FF).copy(alpha = 0.75f),
-                                                        Color(0xFF2979FF).copy(alpha = 0.62f),
-                                                        Color(0xFF8B5CF6).copy(alpha = 0.65f)
-                                                    )
-                                                )
-                                            } else {
-                                                Brush.verticalGradient(
-                                                    listOf(
-                                                        Color.White.copy(alpha = 0.48f),
-                                                        wavePalette.crystalRim.copy(alpha = 0.40f)
-                                                    )
-                                                )
-                                            },
-                                            shape = CircleShape
-                                        )
-                                    } else Modifier
-                                )
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                    onClick = { onSelectTab(tab) }
-                                )
-                                .padding(vertical = 7.dp, horizontal = 4.dp)
-                                .testTag("nav_bar_${tab.name.lowercase()}"),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = label,
-                                tint = iconTint,
-                                modifier = Modifier
-                                    .size(21.dp)
-                                    .then(if (iconScale != 1f) Modifier.scale(iconScale) else Modifier)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) selectedPillBg else Color.Transparent)
+                            .then(
+                                if (selected) {
+                                    Modifier.border(0.8.dp, selectedPillBorder, CircleShape)
+                                } else Modifier
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = iconTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectTab(tab) }
                             )
-                        }
+                            .padding(vertical = 7.dp, horizontal = 4.dp)
+                            .testTag("nav_bar_${tab.name.lowercase()}"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = label,
+                            tint = iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = iconTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

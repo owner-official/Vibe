@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import android.util.Base64
 import android.util.Log
 import com.example.model.Artist
 import com.example.model.AudioQualityPreference
@@ -10,7 +11,6 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 
@@ -31,6 +31,13 @@ object SaavnApiClient {
     private const val DES_KEY = "38346591"
     private const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
+
+    private val BITRATE_SUFFIX_REGEX = Regex("_(320|160|96|48)\\.mp4$")
+    private val PLAYLIST_SONG_COUNT_REGEX = Regex("(\\d+)\\s*(?:song|track)s?", RegexOption.IGNORE_CASE)
+    private val desKeySpec by lazy { SecretKeySpec(DES_KEY.toByteArray(Charsets.UTF_8), "DES") }
+    private val desCipherThreadLocal = object : ThreadLocal<Cipher>() {
+        override fun initialValue(): Cipher = Cipher.getInstance("DES/ECB/PKCS5Padding")
+    }
 
     private fun getRaw(queryParams: String): String? {
         return runCatching {
@@ -78,10 +85,9 @@ object SaavnApiClient {
     ): Pair<String, Int>? {
         if (encryptedUrl.isBlank()) return null
         return runCatching {
-            val cipher = Cipher.getInstance("DES/ECB/PKCS5Padding")
-            val keySpec = SecretKeySpec(DES_KEY.toByteArray(Charsets.UTF_8), "DES")
-            cipher.init(Cipher.DECRYPT_MODE, keySpec)
-            val decoded = Base64.getDecoder().decode(encryptedUrl.trim())
+            val cipher = desCipherThreadLocal.get() ?: Cipher.getInstance("DES/ECB/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, desKeySpec)
+            val decoded = Base64.decode(encryptedUrl.trim(), Base64.DEFAULT)
             val rawUrl = String(cipher.doFinal(decoded), Charsets.UTF_8)
                 .trim()
                 .replace("http://", "https://")
@@ -98,7 +104,7 @@ object SaavnApiClient {
                 AudioQualityPreference.ULTRA_LOW -> "_48.mp4" to 48
             }
 
-            val finalUrl = rawUrl.replace(Regex("_(320|160|96|48)\\.mp4$"), suffix)
+            val finalUrl = rawUrl.replace(BITRATE_SUFFIX_REGEX, suffix)
             finalUrl to kbps
         }.onFailure {
             Log.w(SAAVN_TAG, "Decrypt error: ${it.message}")
@@ -111,7 +117,7 @@ object SaavnApiClient {
      * do not have a `_320.mp4` asset on CDN) so playback never hits HTTP 404.
      */
     fun adjustBitrateUrl(url: String, quality: AudioQualityPreference, fallbackStep: Int = 0): Pair<String, Int> {
-        val existingKbps = Regex("""_(320|160|96|48)\.mp4$""")
+        val existingKbps = BITRATE_SUFFIX_REGEX
             .find(url)
             ?.groupValues
             ?.getOrNull(1)
@@ -131,7 +137,7 @@ object SaavnApiClient {
         }
         val effectiveKbps = desiredKbps.coerceAtMost(existingKbps)
         val suffix = "_${effectiveKbps}.mp4"
-        val updated = url.replace(Regex("_(320|160|96|48)\\.mp4$"), suffix)
+        val updated = url.replace(BITRATE_SUFFIX_REGEX, suffix)
         return updated to effectiveKbps
     }
 
@@ -262,7 +268,7 @@ object SaavnApiClient {
             val name = decodeHtml(obj.optString("title").ifBlank { obj.optString("name") }).ifBlank { "Playlist" }
             val art = upgradeImageResolution(obj.optString("image"))
             val subtitle = decodeHtml(obj.optString("subtitle"))
-            val count = subtitle.filter { it.isDigit() }.toIntOrNull()
+            val count = PLAYLIST_SONG_COUNT_REGEX.find(subtitle)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: obj.optJSONObject("more_info")?.optInt("song_count", 0)
                 ?: 0
             out.add(

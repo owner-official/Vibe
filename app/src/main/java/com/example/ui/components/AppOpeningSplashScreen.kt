@@ -45,7 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -63,6 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.ObsidianSpecularBorder
+import com.example.ui.theme.ObsidianSurfaceContainerLow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
@@ -89,12 +91,11 @@ private val SplashStarSpecs = listOf(
 )
 
 private val RoyalHaloSpectrum = listOf(
-    Color(0xFF00F0FF), // Crystal Cyan
+    Color(0xFF66D9FF), // Ice Cyan
     Color(0xFF3B82F6), // Royal Sapphire
-    Color(0xFF8B5CF6), // Nebula Violet
-    Color(0xFFE0ECFF), // Platinum Silver Highlight
-    Color(0xFF2563EB), // Deep Cobalt
-    Color(0xFF00F0FF)  // Seamless wrap
+    Color(0xFFE2E8F0), // Platinum Silver Highlight
+    Color(0xFF1D4ED8), // Deep Cobalt
+    Color(0xFF66D9FF)  // Seamless wrap
 )
 
 /**
@@ -198,10 +199,9 @@ fun AppOpeningSplashScreen(
             .background(
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to Color(0xFF040B24),
-                        0.42f to Color(0xFF071642),
-                        0.72f to Color(0xFF061133),
-                        1.0f to Color(0xFF020512)
+                        0.0f to ObsidianBg,
+                        0.45f to Color(0xFF0B0E17),
+                        1.0f to ObsidianBg
                     )
                 )
             )
@@ -212,44 +212,20 @@ fun AppOpeningSplashScreen(
             )
             .testTag("app_opening_splash_screen")
     ) {
-        // Layer 1: Cosmic Volumetric Blooms + Twinkling Royal Starfield
+        // Layer 1: Restrained Sapphire Radial Glow + Twinkling Starfield
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color(0xFF1D4ED8).copy(alpha = 0.36f),
-                        Color(0xFF0C225E).copy(alpha = 0.16f),
+                        Color(0xFF1D4ED8).copy(alpha = 0.22f),
+                        Color(0xFF0F2557).copy(alpha = 0.10f),
                         Color.Transparent
                     ),
                     center = Offset(size.width * 0.5f, size.height * 0.42f),
-                    radius = size.minDimension * 0.78f
+                    radius = size.minDimension * 0.72f
                 ),
-                radius = size.minDimension * 0.78f,
+                radius = size.minDimension * 0.72f,
                 center = Offset(size.width * 0.5f, size.height * 0.42f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF7C3AED).copy(alpha = 0.22f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.82f, size.height * 0.26f),
-                    radius = size.minDimension * 0.55f
-                ),
-                radius = size.minDimension * 0.55f,
-                center = Offset(size.width * 0.82f, size.height * 0.26f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF00E5FF).copy(alpha = 0.16f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.18f, size.height * 0.64f),
-                    radius = size.minDimension * 0.52f
-                ),
-                radius = size.minDimension * 0.52f,
-                center = Offset(size.width * 0.18f, size.height * 0.64f)
             )
 
             val twinklePhase = twinklePhaseState?.value ?: 0.7f
@@ -375,18 +351,8 @@ fun AppOpeningSplashScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(3.dp)
-                        .then(
-                            if (!perf.isLowRamDevice) {
-                                Modifier.shadow(
-                                    elevation = 28.dp,
-                                    shape = CircleShape,
-                                    ambientColor = Color(0xFF38BDF8),
-                                    spotColor = Color.Black
-                                )
-                            } else Modifier
-                        )
                         .clip(CircleShape)
-                        .background(Color(0xFF04060D)),
+                        .background(ObsidianBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Image(
@@ -412,12 +378,12 @@ fun AppOpeningSplashScreen(
             ) {
                 ShimmeringBrandText(
                     text = stringResource(R.string.app_name),
-                    accentColor = Color(0xFF38BDF8),
+                    accentColor = Color(0xFF66D9FF),
                     durationMillis = 2200,
                     style = MaterialTheme.typography.displaySmall.copy(
                         fontSize = 34.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.6).sp
+                        letterSpacing = 0.sp
                     )
                 )
 
@@ -432,9 +398,9 @@ fun AppOpeningSplashScreen(
                             Brush.horizontalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color(0xFF38BDF8),
-                                    Color(0xFFE0ECFF),
-                                    Color(0xFF8B5CF6),
+                                    Color(0xFF66D9FF),
+                                    Color(0xFFE2E8F0),
+                                    Color(0xFF3B82F6),
                                     Color.Transparent
                                 )
                             )
@@ -445,23 +411,15 @@ fun AppOpeningSplashScreen(
 
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xFF0E2460).copy(alpha = 0.56f),
-                    border = BorderStroke(
-                        0.8.dp,
-                        Brush.horizontalGradient(
-                            colors = listOf(
-                                Color(0xFF38BDF8).copy(alpha = 0.55f),
-                                Color(0xFFA78BFA).copy(alpha = 0.45f)
-                            )
-                        )
-                    )
+                    color = ObsidianSurfaceContainerLow,
+                    border = BorderStroke(0.8.dp, ObsidianSpecularBorder)
                 ) {
                     Text(
                         text = stringResource(R.string.splash_tagline),
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.5.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.8.sp
+                            letterSpacing = 2.sp
                         ),
                         color = Color(0xFFE2EEFF),
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
@@ -488,11 +446,11 @@ fun AppOpeningSplashScreen(
                     val gap = 6.dp.toPx()
                     val barW = (size.width - gap * (barCount - 1)) / barCount
                     val colors = listOf(
-                        Color(0xFF00F0FF),
+                        Color(0xFF66D9FF),
                         Color(0xFF38BDF8),
-                        Color(0xFFE0ECFF),
-                        Color(0xFF818CF8),
-                        Color(0xFFA855F7)
+                        Color(0xFFE2E8F0),
+                        Color(0xFF60A5FA),
+                        Color(0xFF3B82F6)
                     )
                     val barPhase = barPhaseState?.value ?: 1.1f
                     for (i in 0 until barCount) {
@@ -526,9 +484,9 @@ fun AppOpeningSplashScreen(
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
-                                        Color(0xFF00F0FF),
-                                        Color(0xFF60A5FA),
-                                        Color(0xFFC084FC)
+                                        Color(0xFF66D9FF),
+                                        Color(0xFF3B82F6),
+                                        Color(0xFFE2E8F0)
                                     )
                                 )
                             )

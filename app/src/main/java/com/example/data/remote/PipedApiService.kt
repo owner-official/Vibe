@@ -6,10 +6,12 @@ import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
 import retrofit2.http.GET
 import retrofit2.http.Query
 import retrofit2.http.Url
 
+@JsonClass(generateAdapter = true)
 data class PipedInstanceDto(
     val name: String? = null,
     @Json(name = "api_url") val apiUrl: String? = null,
@@ -18,6 +20,7 @@ data class PipedInstanceDto(
     @Json(name = "uptime_24h") val uptime24h: Double? = 0.0
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedStreamItemDto(
     val url: String? = null,
     val type: String? = null,
@@ -35,10 +38,12 @@ data class PipedStreamItemDto(
     val uploadedDate: String? = null
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedSearchResponseDto(
     val items: List<PipedStreamItemDto>? = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedAudioStreamDto(
     val url: String? = null,
     val mimeType: String? = null,
@@ -51,6 +56,7 @@ data class PipedAudioStreamDto(
     val indexEnd: Long? = -1L
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedVideoStreamDto(
     val url: String? = null,
     val mimeType: String? = null,
@@ -67,12 +73,14 @@ data class PipedVideoStreamDto(
     val indexEnd: Long? = -1L
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedChapterDto(
     val title: String? = null,
     val image: String? = null,
     val start: Long? = 0L
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedStreamsResponseDto(
     val title: String? = null,
     val uploader: String? = null,
@@ -87,6 +95,7 @@ data class PipedStreamsResponseDto(
     val chapters: List<PipedChapterDto>? = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedChannelResponseDto(
     val id: String? = null,
     val name: String? = null,
@@ -98,6 +107,7 @@ data class PipedChannelResponseDto(
     val relatedStreams: List<PipedStreamItemDto>? = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
 data class PipedPlaylistResponseDto(
     val name: String? = null,
     val uploader: String? = null,

@@ -5,22 +5,27 @@ import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.TrackSource
 import com.squareup.moshi.Json
+import com.squareup.moshi.JsonClass
 import retrofit2.http.GET
 import retrofit2.http.Query
 import retrofit2.http.Url
 
+@JsonClass(generateAdapter = true)
 data class AudiusDiscoveryNodesResponse(
     val data: List<String>? = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
 data class AudiusListResponse<T>(
     val data: List<T>? = emptyList()
 )
 
+@JsonClass(generateAdapter = true)
 data class AudiusSingleResponse<T>(
     val data: T? = null
 )
 
+@JsonClass(generateAdapter = true)
 data class AudiusUserDto(
     val id: String? = null,
     val name: String? = null,
@@ -34,6 +39,7 @@ data class AudiusUserDto(
     @Json(name = "cover_photo") val coverPhoto: Map<String, Any?>? = null
 )
 
+@JsonClass(generateAdapter = true)
 data class AudiusTrackDto(
     val id: String? = null,
     val title: String? = null,
@@ -48,6 +54,7 @@ data class AudiusTrackDto(
     @Json(name = "is_streamable") val isStreamable: Boolean? = true
 )
 
+@JsonClass(generateAdapter = true)
 data class AudiusPlaylistDto(
     val id: String? = null,
     @Json(name = "playlist_name") val playlistName: String? = null,

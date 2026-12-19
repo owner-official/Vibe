@@ -13,11 +13,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.runtime.remember
 import androidx.core.view.WindowCompat
 import com.example.model.AppThemeMode
 import com.example.util.DevicePerformanceProfile
@@ -31,11 +31,11 @@ private val SonoraDarkColorScheme = darkColorScheme(
     primaryContainer = CoralSoftContainer,
     onPrimaryContainer = CoralOnContainer,
     secondary = ElectricCyan,
-    onSecondary = Color(0xFF001F2B),
+    onSecondary = Color(0xFF04151E),
     secondaryContainer = ElectricCyanContainer,
     onSecondaryContainer = ElectricCyanOnContainer,
     tertiary = WarmAmber,
-    onTertiary = Color(0xFF241A00),
+    onTertiary = Color(0xFF1E1600),
     tertiaryContainer = WarmAmberContainer,
     onTertiaryContainer = Color(0xFFFFECB3),
     background = ObsidianBg,
@@ -75,7 +75,7 @@ private val SonoraLightColorScheme = lightColorScheme(
     surfaceContainer = LightSurfaceContainer,
     surfaceContainerHigh = LightSurfaceContainerHigh,
     outline = LightOutline,
-    outlineVariant = Color(0xFFDDE0EE)
+    outlineVariant = Color(0xFFDDE0EA)
 )
 
 @Composable
@@ -109,73 +109,77 @@ fun SonoraTheme(
         else -> SonoraLightColorScheme
     }
 
-    // Apply Aura Mode cohesive obsidian + cyan/blue/violet glass palette, or cover-adaptive / AMOLED palette
+    // Restrained Flagship Obsidian Luxury scheme: neutral dark surfaces (#07080B / #111318 / #1A1D24)
+    // with whisper-subtle (6%–10%) cover-art tinting instead of muddy full-screen washes.
     val coverAdaptedScheme = if (auraModeEnabled && isDark) {
         val auraAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) {
-            lerp(Color(0xFF38E8FF), coverPalette.accent, 0.35f)
+            lerp(Color(0xFF66D9FF), coverPalette.accent, 0.28f)
         } else {
-            Color(0xFF38E8FF)
+            Color(0xFF66D9FF)
         }
         val auraSecondary = if (coverAdaptiveTheme && coverPalette.isExtracted) {
-            lerp(Color(0xFF2979FF), coverPalette.secondary, 0.35f)
+            lerp(Color(0xFF3B82F6), coverPalette.secondary, 0.25f)
         } else {
-            Color(0xFF8B5CF6)
+            Color(0xFF5B8CFF)
         }
-        val auraObsidianBg = if (amoledBlack) AmoledBlack else Color(0xFF060911)
+        val bg = if (amoledBlack) AmoledBlack else ObsidianBg
+        val sLow = if (amoledBlack) AmoledSurfaceLow else ObsidianSurfaceContainerLow
+        val sMid = if (amoledBlack) AmoledSurface else ObsidianSurfaceContainer
+        val sHigh = if (amoledBlack) AmoledSurfaceHigh else ObsidianSurfaceContainerHigh
         baseScheme.copy(
             primary = auraAccent,
             onPrimary = Color(0xFF04101A),
-            primaryContainer = Color(0xFF102447),
-            onPrimaryContainer = Color(0xFFE0F7FF),
+            primaryContainer = Color(0xFF122036),
+            onPrimaryContainer = Color(0xFFE6F4FF),
             secondary = auraSecondary,
             onSecondary = Color.White,
-            secondaryContainer = Color(0xFF171E3B),
+            secondaryContainer = Color(0xFF171E2E),
             onSecondaryContainer = Color(0xFFE6EDFF),
-            tertiary = Color(0xFF2EE6A8),
-            onTertiary = Color(0xFF041913),
-            background = auraObsidianBg,
-            onBackground = Color(0xFFF4F8FF),
-            surface = auraObsidianBg,
-            onSurface = Color(0xFFF4F8FF),
-            surfaceVariant = Color(0xFF0D1426),
-            onSurfaceVariant = Color(0xFFA9B7D6),
-            surfaceContainerLowest = auraObsidianBg,
-            surfaceContainerLow = Color(0xFF0A101E),
-            surfaceContainer = Color(0xFF0D1528),
-            surfaceContainerHigh = Color(0xFF121D36),
-            surfaceContainerHighest = Color(0xFF182647),
-            outline = Color(0xFF2B3E6B),
-            outlineVariant = Color(0xFF1D2C52)
+            tertiary = ElectricCyan,
+            onTertiary = Color(0xFF04151E),
+            background = bg,
+            onBackground = IvoryText,
+            surface = if (amoledBlack) AmoledBlack else ObsidianSurface,
+            onSurface = IvoryText,
+            surfaceVariant = sMid,
+            onSurfaceVariant = MutedSilver,
+            surfaceContainerLowest = bg,
+            surfaceContainerLow = sLow,
+            surfaceContainer = sMid,
+            surfaceContainerHigh = sHigh,
+            surfaceContainerHighest = ObsidianSurfaceContainerHighest,
+            outline = ObsidianOutline,
+            outlineVariant = ObsidianOutlineVariant
         )
     } else if (auraModeEnabled && !isDark) {
         baseScheme.copy(
-            primary = Color(0xFF2979FF),
+            primary = Color(0xFF2563EB),
             onPrimary = Color.White,
-            secondary = Color(0xFF6D28D9),
+            secondary = Color(0xFF4F46E5),
             onSecondary = Color.White,
             tertiary = Color(0xFF0891B2)
         )
     } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
         if (isDark) {
-            val tintedContainer = lerp(baseScheme.surfaceContainer, coverPalette.midGlow, 0.24f)
-            val tintedContainerLow = lerp(baseScheme.surfaceContainerLow, coverPalette.deepBackdrop, 0.35f)
-            val tintedContainerHigh = lerp(baseScheme.surfaceContainerHigh, coverPalette.midGlow, 0.28f)
-            val tintedContainerHighest = lerp(baseScheme.surfaceContainerHighest, coverPalette.midGlow, 0.32f)
+            val tintedContainer = lerp(baseScheme.surfaceContainer, coverPalette.midGlow, 0.08f)
+            val tintedContainerLow = lerp(baseScheme.surfaceContainerLow, coverPalette.deepBackdrop, 0.07f)
+            val tintedContainerHigh = lerp(baseScheme.surfaceContainerHigh, coverPalette.midGlow, 0.09f)
+            val tintedContainerHighest = lerp(baseScheme.surfaceContainerHighest, coverPalette.midGlow, 0.10f)
             baseScheme.copy(
                 primary = coverPalette.accent,
                 onPrimary = coverPalette.onAccent,
-                primaryContainer = lerp(Color(0xFF1E1E26), coverPalette.accent, 0.34f),
-                onPrimaryContainer = Color(0xFFF9FAFF),
+                primaryContainer = lerp(Color(0xFF181A20), coverPalette.accent, 0.24f),
+                onPrimaryContainer = IvoryText,
                 secondary = coverPalette.secondary,
                 onSecondary = Color(0xFF0A0F14),
-                secondaryContainer = lerp(Color(0xFF161C26), coverPalette.secondary, 0.30f),
-                onSecondaryContainer = Color(0xFFF2F8FF),
-                background = if (amoledBlack) AmoledBlack else lerp(ObsidianBg, coverPalette.deepBackdrop, 0.32f),
+                secondaryContainer = lerp(Color(0xFF151820), coverPalette.secondary, 0.20f),
+                onSecondaryContainer = IvoryText,
+                background = if (amoledBlack) AmoledBlack else lerp(ObsidianBg, coverPalette.deepBackdrop, 0.06f),
                 onBackground = IvoryText,
-                surface = if (amoledBlack) AmoledBlack else lerp(ObsidianSurface, coverPalette.deepBackdrop, 0.28f),
+                surface = if (amoledBlack) AmoledBlack else lerp(ObsidianSurface, coverPalette.deepBackdrop, 0.06f),
                 onSurface = IvoryText,
-                onSurfaceVariant = Color(0xFFB5BCD1),
-                surfaceContainerLowest = if (amoledBlack) AmoledBlack else lerp(ObsidianBg, coverPalette.deepBackdrop, 0.24f),
+                onSurfaceVariant = MutedSilver,
+                surfaceContainerLowest = if (amoledBlack) AmoledBlack else lerp(ObsidianBg, coverPalette.deepBackdrop, 0.06f),
                 surfaceContainerLow = if (amoledBlack) AmoledSurfaceLow else tintedContainerLow,
                 surfaceContainer = if (amoledBlack) AmoledSurface else tintedContainer,
                 surfaceContainerHigh = if (amoledBlack) AmoledSurfaceHigh else tintedContainerHigh,
@@ -185,13 +189,13 @@ fun SonoraTheme(
             baseScheme.copy(
                 primary = coverPalette.accent,
                 onPrimary = coverPalette.onAccent,
-                primaryContainer = lerp(Color.White, coverPalette.accent, 0.18f),
-                onPrimaryContainer = Color(0xFF14161F),
+                primaryContainer = lerp(Color.White, coverPalette.accent, 0.14f),
+                onPrimaryContainer = LightText,
                 secondary = coverPalette.secondary,
                 onSecondary = Color.White,
-                secondaryContainer = lerp(Color.White, coverPalette.secondary, 0.16f),
-                onSecondaryContainer = Color(0xFF101824),
-                background = lerp(LightBg, coverPalette.deepBackdrop, 0.25f)
+                secondaryContainer = lerp(Color.White, coverPalette.secondary, 0.12f),
+                onSecondaryContainer = LightText,
+                background = lerp(LightBg, coverPalette.deepBackdrop, 0.08f)
             )
         }
     } else if (isDark && amoledBlack) {
@@ -200,7 +204,7 @@ fun SonoraTheme(
             onBackground = IvoryText,
             surface = AmoledBlack,
             onSurface = IvoryText,
-            onSurfaceVariant = Color(0xFFB5BCD1),
+            onSurfaceVariant = MutedSilver,
             surfaceContainerLowest = AmoledBlack,
             surfaceContainerLow = AmoledSurfaceLow,
             surfaceContainer = AmoledSurface,
@@ -211,7 +215,6 @@ fun SonoraTheme(
         baseScheme
     }
 
-    // Keep system status/nav bar icons crisp white on dark/black themes and dark on light themes
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {

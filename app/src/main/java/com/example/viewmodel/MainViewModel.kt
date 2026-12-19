@@ -154,7 +154,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val playbackEngine = SonoraPlaybackEngine.getInstance(application)
 
     val preferences: StateFlow<UserPreferences> = preferencesRepo.preferencesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserPreferences())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserPreferences())
 
     val playbackState: StateFlow<PlaybackState> = playbackEngine.state
 
@@ -274,46 +274,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var trendsFeedJob: kotlinx.coroutines.Job? = null
     private var hasLoadedSettingsData: Boolean = false
 
+    private val localPlaylistTracksFlows = java.util.concurrent.ConcurrentHashMap<Long, StateFlow<List<Track>>>()
+
     init {
-        playbackEngine.onTrackStarted = { track ->
-            viewModelScope.launch {
-                repository.recordListenHistory(track, preferences.value.pauseListenHistory)
+        playbackEngine.registerCallbacks(
+            owner = this,
+            onTrackStarted = { track ->
+                viewModelScope.launch {
+                    repository.recordListenHistory(track, preferences.value.pauseListenHistory)
+                }
+            },
+            streamUrlResolver = { track, attemptStage ->
+                val currentPrefs = preferences.value
+                repository.resolvePlayableStreamUrl(
+                    track = track,
+                    pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+                    audioQuality = currentPrefs.audioQuality,
+                    audioFormat = currentPrefs.audioFormat,
+                    proxyPipedStreams = currentPrefs.proxyPipedStreams,
+                    attemptStage = attemptStage
+                )
+            },
+            streamPrefetcher = { nextTrack ->
+                val currentPrefs = preferences.value
+                repository.prefetchTrackStream(
+                    track = nextTrack,
+                    pipedBaseUrl = currentPrefs.pipedInstanceUrl,
+                    audioQuality = currentPrefs.audioQuality,
+                    audioFormat = currentPrefs.audioFormat,
+                    proxyPipedStreams = currentPrefs.proxyPipedStreams,
+                    isDownloaded = downloadedTrackIds.value.contains(nextTrack.id)
+                )
+            },
+            sponsorBlockResolver = { track ->
+                repository.fetchSponsorBlockSegments(track)
+            },
+            lyricsResolver = { track ->
+                repository.fetchTrackLyrics(track)
+            },
+            relatedTracksResolver = { track ->
+                repository.fetchRelatedRadioTracks(track, preferences.value.pipedInstanceUrl)
+            },
+            onStreamFallbackNotice = { notice ->
+                _snackbarMessages.tryEmit(notice)
             }
-        }
-        playbackEngine.streamUrlResolver = { track, attemptStage ->
-            val currentPrefs = preferences.value
-            repository.resolvePlayableStreamUrl(
-                track = track,
-                pipedBaseUrl = currentPrefs.pipedInstanceUrl,
-                audioQuality = currentPrefs.audioQuality,
-                audioFormat = currentPrefs.audioFormat,
-                proxyPipedStreams = currentPrefs.proxyPipedStreams,
-                attemptStage = attemptStage
-            )
-        }
-        playbackEngine.streamPrefetcher = { nextTrack ->
-            val currentPrefs = preferences.value
-            repository.prefetchTrackStream(
-                track = nextTrack,
-                pipedBaseUrl = currentPrefs.pipedInstanceUrl,
-                audioQuality = currentPrefs.audioQuality,
-                audioFormat = currentPrefs.audioFormat,
-                proxyPipedStreams = currentPrefs.proxyPipedStreams,
-                isDownloaded = downloadedTrackIds.value.contains(nextTrack.id)
-            )
-        }
-        playbackEngine.sponsorBlockResolver = { track ->
-            repository.fetchSponsorBlockSegments(track)
-        }
-        playbackEngine.lyricsResolver = { track ->
-            repository.fetchTrackLyrics(track)
-        }
-        playbackEngine.relatedTracksResolver = { track ->
-            repository.fetchRelatedRadioTracks(track, preferences.value.pipedInstanceUrl)
-        }
-        playbackEngine.onStreamFallbackNotice = { notice ->
-            _snackbarMessages.tryEmit(notice)
-        }
+        )
 
         viewModelScope.launch {
             preferencesRepo.preferencesFlow.collect { prefs ->
@@ -846,8 +851,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun observeTracksForLocalPlaylist(playlistId: Long): StateFlow<List<Track>> {
-        return repository.observeLocalPlaylistTracks(playlistId)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        return localPlaylistTracksFlows.getOrPut(playlistId) {
+            repository.observeLocalPlaylistTracks(playlistId)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        }
     }
 
     // --- Library Mutations ---
@@ -1121,13 +1128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
-        playbackEngine.onTrackStarted = null
-        playbackEngine.streamUrlResolver = null
-        playbackEngine.streamPrefetcher = null
-        playbackEngine.sponsorBlockResolver = null
-        playbackEngine.lyricsResolver = null
-        playbackEngine.relatedTracksResolver = null
-        playbackEngine.onStreamFallbackNotice = null
+        playbackEngine.clearCallbacksIfOwner(this)
         super.onCleared()
     }
 }

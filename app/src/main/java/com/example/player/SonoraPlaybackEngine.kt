@@ -8,6 +8,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
@@ -52,6 +53,7 @@ import com.example.model.TrackSource
 import com.example.model.VideoQualityOption
 import com.example.model.VideoQualityPreference
 import com.example.model.isYouTubeVideoTrack
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -128,6 +130,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }.getOrNull()
     }
 
+    private var wifiLockTimeoutJob: Job? = null
+
     private fun acquireTransitionLocks() {
         isTransitioningTrack = true
         runCatching { transitionWakeLock?.acquire(45_000L) }
@@ -136,10 +140,19 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 transitionWifiLock?.acquire()
             }
         }
+        wifiLockTimeoutJob?.cancel()
+        wifiLockTimeoutJob = scope.launch {
+            delay(45_000L)
+            if (transitionWifiLock?.isHeld == true) {
+                runCatching { transitionWifiLock?.release() }
+            }
+        }
     }
 
     private fun releaseTransitionLocks() {
         isTransitioningTrack = false
+        wifiLockTimeoutJob?.cancel()
+        wifiLockTimeoutJob = null
         runCatching {
             if (transitionWakeLock?.isHeld == true) {
                 transitionWakeLock?.release()
@@ -149,6 +162,52 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             if (transitionWifiLock?.isHeld == true) {
                 transitionWifiLock?.release()
             }
+        }
+    }
+
+    @Volatile
+    private var callbackOwner: Any? = null
+
+    fun registerCallbacks(
+        owner: Any,
+        onTrackStarted: ((Track) -> Unit)?,
+        streamUrlResolver: (suspend (Track, Int) -> ResolvedAudioStream)?,
+        streamPrefetcher: ((Track) -> Unit)?,
+        sponsorBlockResolver: (suspend (Track) -> List<SponsorSegment>)?,
+        lyricsResolver: (suspend (Track) -> TrackLyrics?)?,
+        relatedTracksResolver: (suspend (Track) -> List<Track>)?,
+        onStreamFallbackNotice: ((String) -> Unit)?
+    ) {
+        callbackOwner = owner
+        this.onTrackStarted = onTrackStarted
+        this.streamUrlResolver = streamUrlResolver
+        this.streamPrefetcher = streamPrefetcher
+        this.sponsorBlockResolver = sponsorBlockResolver
+        this.lyricsResolver = lyricsResolver
+        this.relatedTracksResolver = relatedTracksResolver
+        this.onStreamFallbackNotice = onStreamFallbackNotice
+    }
+
+    fun clearCallbacksIfOwner(owner: Any) {
+        if (callbackOwner === owner) {
+            callbackOwner = null
+            onTrackStarted = null
+            streamUrlResolver = null
+            streamPrefetcher = null
+            sponsorBlockResolver = null
+            lyricsResolver = null
+            relatedTracksResolver = null
+            onStreamFallbackNotice = null
+        }
+    }
+
+    private suspend inline fun <T> runSuspendCatching(crossinline block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
@@ -202,11 +261,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private var seekSnapRetried: Boolean = false
     @Volatile
     private var isExoPlayerInitialized: Boolean = false
+    val isPlayerInitialized: Boolean
+        get() = isExoPlayerInitialized
     private val skippedSegmentUuids = mutableSetOf<String>()
     private val activeStreamHeaders = AtomicReference<Map<String, String>>(emptyMap())
 
     private fun resolveRecoveryPositionMs(playerPosMs: Long, statePosMs: Long): Long {
-        val recentSeek = if (System.currentTimeMillis() - lastSeekTimestampMs <= 45_000L && lastSeekTargetMs > 1_500L) {
+        val recentSeek = if (SystemClock.elapsedRealtime() - lastSeekTimestampMs <= 45_000L && lastSeekTargetMs > 1_500L) {
             lastSeekTargetMs
         } else {
             0L
@@ -296,7 +357,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             }
         }
 
-        isExoPlayerInitialized = true
         val cur = _state.value
         ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -310,6 +370,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     playbackParameters = PlaybackParameters(cur.playbackSpeed, cur.playbackPitch)
                 }
                 addListener(playerListener)
+                isExoPlayerInitialized = true
             }
     }
 
@@ -326,7 +387,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
-                    val now = System.currentTimeMillis()
+                    val now = SystemClock.elapsedRealtime()
                     if (bufferingStartedAtMs == 0L) {
                         bufferingStartedAtMs = now
                         lastStallCheckPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -350,7 +411,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     // If a seek or mid-stream resume snapped back to ~0 (by an unseekable SeekMap or server reset),
                     // re-seek once; if it STILL snaps to ~0, immediately switch to a seekable source at targetPos!
                     val curExoPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val sinceSeekMs = System.currentTimeMillis() - lastSeekTimestampMs
+                    val sinceSeekMs = SystemClock.elapsedRealtime() - lastSeekTimestampMs
                     val targetPos = when {
                         isPlayerLoadedWithVideoSource && pendingVideoSeekMs > 2_000L -> pendingVideoSeekMs
                         !isPlayerLoadedWithVideoSource && pendingAudioSeekMs > 2_000L -> pendingAudioSeekMs
@@ -362,7 +423,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     if (targetPos > 2_000L && curExoPos < 1_800L) {
                         if (!seekSnapRetried) {
                             seekSnapRetried = true
-                            lastSeekTimestampMs = System.currentTimeMillis()
+                            lastSeekTimestampMs = SystemClock.elapsedRealtime()
                             if (isPlayerLoadedWithVideoSource) {
                                 pendingVideoSeekMs = targetPos
                             } else {
@@ -647,7 +708,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         val mediaItem = buildMediaItem(current, activeStream)
                         pendingAudioSeekMs = savedPosMs
                         lastSeekTargetMs = savedPosMs
-                        lastSeekTimestampMs = System.currentTimeMillis()
+                        lastSeekTimestampMs = SystemClock.elapsedRealtime()
                         lastGoodPlayingPositionMs = savedPosMs
                         seekSnapRetried = false
                         exoPlayer.setMediaItem(mediaItem, savedPosMs)
@@ -783,7 +844,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 )
             }
             videoSwitchJob = scope.launch {
-                val fresh = runCatching { videoStreamResolver?.invoke(track) }.getOrNull()
+                val fresh = runSuspendCatching { videoStreamResolver?.invoke(track) }.getOrNull()
                 if (isClosedByUser || _state.value.currentTrack?.id != track.id || !_state.value.isVideoMode) {
                     return@launch
                 }
@@ -856,7 +917,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 val track = curState.currentTrack
                 if (track != null && (exoPlayer.isPlaying || curState.isBuffering)) {
                     val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val sinceSeekMs = System.currentTimeMillis() - lastSeekTimestampMs
+                    val sinceSeekMs = SystemClock.elapsedRealtime() - lastSeekTimestampMs
                     val holdSeekPos = sinceSeekMs <= 25_000L && lastSeekTargetMs > 1_500L && (
                         exoPlayer.playbackState == Player.STATE_BUFFERING ||
                             curState.isVideoLoading ||
@@ -888,7 +949,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         playJob?.isActive != true &&
                         videoSwitchJob?.isActive != true
                     ) {
-                        val now = System.currentTimeMillis()
+                        val now = SystemClock.elapsedRealtime()
                         if (sinceSeekMs < 2_500L) {
                             bufferingStartedAtMs = now
                             totalVideoBufferingStartedAtMs = now
@@ -979,7 +1040,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                         ) {
                             lastEndWarmupForTrackId = "radio_${track.id}"
                             radioAppendJob = scope.launch {
-                                val fetched = runCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
+                                val fetched = runSuspendCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
                                 if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
                                     appendRelatedToQueueIfMissing(fetched)
                                 }
@@ -1097,14 +1158,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             tracks
         }
         val activeIndex = if (shuffle) 0 else safeStart
+        val initialVideoRequested = startInVideoMode && queueToUse[activeIndex].isYouTubeVideoTrack()
         _state.update {
             it.copy(
                 queue = queueToUse,
                 currentIndex = activeIndex,
                 shuffleEnabled = shuffle,
                 playbackSourceLabel = sourceLabel,
-                isVideoMode = false,
-                isVideoLoading = false,
+                isVideoMode = initialVideoRequested,
+                isVideoLoading = initialVideoRequested,
                 isEmbeddedVideoActive = false,
                 embeddedVideoId = null,
                 videoQualityOptions = emptyList(),
@@ -1113,7 +1175,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 errorMessage = null
             )
         }
-        loadAndPlayIndex(activeIndex)
+        loadAndPlayIndex(activeIndex, startInVideoMode = initialVideoRequested)
     }
 
     fun playVideoQueue(
@@ -1251,7 +1313,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
 
         videoSwitchJob = scope.launch {
-            val resolved = runCatching { videoStreamResolver?.invoke(track) }.getOrNull()
+            val resolved = runSuspendCatching { videoStreamResolver?.invoke(track) }.getOrNull()
             if (isClosedByUser || _state.value.currentTrack?.id != track.id || !_state.value.isVideoMode) {
                 return@launch
             }
@@ -1360,7 +1422,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         seekSnapRetried = false
         if (startPos > 1_500L) {
             lastSeekTargetMs = startPos
-            lastSeekTimestampMs = System.currentTimeMillis()
+            lastSeekTimestampMs = SystemClock.elapsedRealtime()
             lastGoodPlayingPositionMs = startPos
         }
         if (dashManifest != null) {
@@ -1436,6 +1498,19 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val mutable = cur.queue.toMutableList()
         val insertAt = (cur.currentIndex + 1).coerceAtMost(mutable.size)
         mutable.add(insertAt, track)
+        originalQueue = if (!cur.shuffleEnabled) {
+            mutable.toList()
+        } else {
+            val activeId = cur.currentTrack?.id
+            val orig = originalQueue.toMutableList()
+            val origActiveIdx = if (activeId != null) orig.indexOfFirst { it.id == activeId } else -1
+            if (origActiveIdx >= 0) {
+                orig.add((origActiveIdx + 1).coerceAtMost(orig.size), track)
+            } else {
+                orig.add(track)
+            }
+            orig
+        }
         _state.update { it.copy(queue = mutable) }
     }
 
@@ -1467,7 +1542,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val cur = _state.value
         if (index !in cur.queue.indices) return
         val mutable = cur.queue.toMutableList()
-        mutable.removeAt(index)
+        val removed = mutable.removeAt(index)
+        originalQueue = originalQueue.toMutableList().apply {
+            val origIdx = indexOfFirst { it.id == removed.id }
+            if (origIdx >= 0) removeAt(origIdx)
+        }
         if (mutable.isEmpty()) {
             stopAndClear()
             return
@@ -1488,6 +1567,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     fun clearUpcomingQueue() {
         val cur = _state.value
         val active = cur.currentTrack ?: return
+        originalQueue = listOf(active)
         _state.update { it.copy(queue = listOf(active), currentIndex = 0) }
     }
 
@@ -1557,7 +1637,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 loadAndPlayIndex(existingNext)
                 return@launch
             }
-            val fetched = runCatching { resolveRelatedRadioTracksSafe(seedTrack) }.getOrNull().orEmpty()
+            val fetched = runSuspendCatching { resolveRelatedRadioTracksSafe(seedTrack) }.getOrNull().orEmpty()
             if (isClosedByUser) {
                 releaseTransitionLocks()
                 return@launch
@@ -1599,7 +1679,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val maxSeek = if (dur > 4_000L) (dur - 1_200L).coerceAtLeast(0L) else dur.coerceAtLeast(0L)
         val clamped = if (maxSeek > 0L) positionMs.coerceIn(0L, maxSeek) else positionMs.coerceAtLeast(0L)
         lastSeekTargetMs = clamped
-        lastSeekTimestampMs = System.currentTimeMillis()
+        lastSeekTimestampMs = SystemClock.elapsedRealtime()
         lastGoodPlayingPositionMs = clamped
         pendingVideoSeekMs = if (isPlayerLoadedWithVideoSource) clamped else 0L
         pendingAudioSeekMs = if (!isPlayerLoadedWithVideoSource) clamped else 0L
@@ -1649,12 +1729,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     fun seekRelative(deltaMs: Long) {
         val cur = _state.value
-        val basePos = if ((System.currentTimeMillis() - lastSeekTimestampMs) <= 4_500L && lastSeekTargetMs > 0L) {
+        val basePos = if ((SystemClock.elapsedRealtime() - lastSeekTimestampMs) <= 4_500L && lastSeekTargetMs > 0L) {
             lastSeekTargetMs
         } else {
             exoPlayer.currentPosition
         }
-        val target = (basePos + deltaMs).coerceIn(0L, cur.durationMs.coerceAtLeast(0L))
+        val target = if (cur.durationMs > 0L) {
+            (basePos + deltaMs).coerceIn(0L, cur.durationMs)
+        } else {
+            (basePos + deltaMs).coerceAtLeast(0L)
+        }
         seekTo(target)
     }
 
@@ -1800,11 +1884,19 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         pendingVideoSeekMs = 0L
         pendingAudioSeekMs = 0L
         sameStreamRetryCount = 0
+        lastPrefetchedForTrackId = null
+        lastEndWarmupForTrackId = null
+        originalQueue = emptyList()
+        radioAppendedTrackIds.clear()
         activeStreamHeaders.set(emptyMap())
-        runCatching {
-            exoPlayer.playWhenReady = false
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
+        runCatching { equalizer?.release() }
+        equalizer = null
+        if (isExoPlayerInitialized) {
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+            }
         }
         _state.update {
             PlaybackState(
@@ -1857,7 +1949,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (initialRelated.isEmpty()) {
             radioAppendJob?.cancel()
             radioAppendJob = scope.launch {
-                val fetched = runCatching { relatedTracksResolver?.invoke(seedTrack) }.getOrNull().orEmpty()
+                val fetched = runSuspendCatching { relatedTracksResolver?.invoke(seedTrack) }.getOrNull().orEmpty()
                 if (fetched.isNotEmpty()) {
                     appendRelatedToQueueIfMissing(fetched)
                 }
@@ -1886,7 +1978,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val cur = _state.value
         if (cur.currentTrack == null) return
         val resumePos = resolveRecoveryPositionMs(exoPlayer.currentPosition, cur.positionMs)
-        val nextStage = (currentAttemptStage + 1).coerceIn(1, 2)
+        val nextStage = (currentAttemptStage + 1).coerceIn(1, MAX_RECOVERY_STAGE)
         loadAndPlayIndex(
             index = cur.currentIndex,
             attemptStage = nextStage,
@@ -1897,12 +1989,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private fun loadAndPlayIndex(
         index: Int,
         attemptStage: Int = 0,
-        resumePositionMs: Long = 0L
+        resumePositionMs: Long = 0L,
+        startInVideoMode: Boolean = false
     ) {
         if (isClosedByUser) return
         val track = _state.value.queue.getOrNull(index) ?: return
         val isRecovery = attemptStage > 0
-        val wantsVideoMode = false
+        val wantsVideoMode = startInVideoMode && !isRecovery && track.isYouTubeVideoTrack()
         acquireTransitionLocks()
         playJob?.cancel()
         videoSwitchJob?.cancel()
@@ -1926,7 +2019,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             skippedSegmentUuids.clear()
             lastEndWarmupForTrackId = null
             com.example.data.remote.YouTubeVideoClient.clearFailedClients(
-                BotBypassAudioResolver.extractVideoId(track) ?: track.id
+                BotBypassAudioResolver.extractVideoId(track)
             )
             // Keep playWhenReady = true across transitions so MediaSessionService retains foreground
             // priority and WakeLock continuity when auto-advancing with screen off.
@@ -1962,21 +2055,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 errorMessage = null
             )
         }
-        if (!isRecovery) {
+            if (!isRecovery) {
             onTrackStarted?.invoke(track) ?: run {
                 scope.launch(Dispatchers.IO) {
-                    val pauseHistory = runCatching { enginePreferencesRepo.preferencesFlow.first().pauseListenHistory }.getOrDefault(false)
-                    runCatching { engineRepository.recordListenHistory(track, pauseHistory) }
+                    val pauseHistory = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first().pauseListenHistory }.getOrDefault(false)
+                    runSuspendCatching { engineRepository.recordListenHistory(track, pauseHistory) }
                 }
             }
             // Fetch LibreTube SponsorBlock segments & LRCLIB lyrics concurrently
             auxJob = scope.launch {
                 val segments = if (sponsorBlockEnabled) {
-                    runCatching {
+                    runSuspendCatching {
                         sponsorBlockResolver?.invoke(track) ?: engineRepository.fetchSponsorBlockSegments(track)
                     }.getOrNull().orEmpty()
                 } else emptyList()
-                val lyrics = runCatching {
+                val lyrics = runSuspendCatching {
                     lyricsResolver?.invoke(track) ?: engineRepository.fetchTrackLyrics(track)
                 }.getOrNull()
                 _state.update { cur ->
@@ -1994,7 +2087,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         playJob = scope.launch {
             // Direct Video Mode start (e.g. user tapped a video in Search or skipped while in Video mode)
             if (wantsVideoMode) {
-                val resolvedVideo = runCatching { videoStreamResolver?.invoke(track) }.getOrNull()
+                val resolvedVideo = runSuspendCatching { videoStreamResolver?.invoke(track) }.getOrNull()
                 if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
                 if (resolvedVideo != null && resolvedVideo.options.isNotEmpty()) {
                     currentResolvedVideo = resolvedVideo
@@ -2033,7 +2126,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 }
             }
 
-            val resolved = runCatching {
+            val resolved = runSuspendCatching {
                 resolveTrackStreamSafe(track, attemptStage)
             }.getOrElse { err ->
                 if (isClosedByUser || _state.value.currentTrack?.id != track.id) {
@@ -2128,7 +2221,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 } else if (!isRecovery) {
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
-                        val fetched = runCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
+                        val fetched = runSuspendCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
                         if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
                             appendRelatedToQueueIfMissing(fetched)
                         }
@@ -2143,7 +2236,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             if (startPosMs > 2_000L) {
                 pendingAudioSeekMs = startPosMs
                 lastSeekTargetMs = startPosMs
-                lastSeekTimestampMs = System.currentTimeMillis()
+                lastSeekTimestampMs = SystemClock.elapsedRealtime()
                 lastGoodPlayingPositionMs = startPosMs
                 seekSnapRetried = false
             } else {
@@ -2249,6 +2342,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     private fun applyBandLevelsToAudioFx(gainsDb: List<Float>) {
+        if (gainsDb.isEmpty()) return
         val eq = equalizer ?: return
         runCatching {
             val numBands = eq.numberOfBands.toInt().coerceAtLeast(1)
@@ -2267,7 +2361,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private suspend fun resolveTrackStreamSafe(track: Track, attemptStage: Int): ResolvedAudioStream {
         streamUrlResolver?.let { return it(track, attemptStage) }
-        val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+        val prefs = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first() }
             .getOrDefault(com.example.model.UserPreferences())
         return engineRepository.resolvePlayableStreamUrl(
             track = track,
@@ -2281,7 +2375,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private suspend fun resolveRelatedRadioTracksSafe(track: Track): List<Track> {
         relatedTracksResolver?.let { return it(track) }
-        val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+        val prefs = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first() }
             .getOrDefault(com.example.model.UserPreferences())
         return engineRepository.fetchRelatedRadioTracks(track, prefs.pipedInstanceUrl)
     }
@@ -2293,7 +2387,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             return
         }
         scope.launch(Dispatchers.IO) {
-            val prefs = runCatching { enginePreferencesRepo.preferencesFlow.first() }
+            val prefs = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first() }
                 .getOrDefault(com.example.model.UserPreferences())
             engineRepository.prefetchTrackStream(
                 track = nextTrack,
