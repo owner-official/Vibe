@@ -281,12 +281,12 @@ fun HomeScreen(
                         shape = heroShape
                     )
             ) {
-                val heroArtModel = remember(spotlightTrack?.artworkUrl) {
-                    ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl)
+                val heroDecodePx = if (perf.isLowRamDevice) 480 else 720
+                val heroArtModel = remember(spotlightTrack?.artworkUrl, heroDecodePx) {
+                    ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl, heroDecodePx)
                 }
                 if (heroArtModel != null) {
                     val context = LocalContext.current
-                    val heroDecodePx = if (perf.isLowRamDevice) 640 else 960
                     val heroRequest = remember(heroArtModel, context, heroDecodePx, perf.coilCrossfadeMs, perf.allowRgb565) {
                         ImageRequest.Builder(context)
                             .data(heroArtModel)
@@ -561,7 +561,8 @@ fun HomeScreen(
 
         // 6. Instant 2x2 Quick-Play Grid (Fast Resume & Top Cuts)
         if (quickPickTracks.size >= 2) {
-            item(key = "quick_play_grid") {
+            item(key = "quick_play_grid", contentType = "quick_picks") {
+                val perf = com.example.util.LocalPerformanceProfile.current
                 Spacer(Modifier.height(10.dp))
                 Column(
                     modifier = Modifier
@@ -578,15 +579,17 @@ fun HomeScreen(
                                 val isPlaying = track.id == currentTrackId
                                 val tileShape = RoundedCornerShape(14.dp)
                                 val tileInteraction = remember { MutableInteractionSource() }
-                                val tilePressed by tileInteraction.collectIsPressedAsState()
-                                val tileScale by animateFloatAsState(
-                                    targetValue = if (tilePressed) 0.955f else 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "quick_pick_scale"
-                                )
+                                val tileScale = if (!perf.isLowRamDevice) {
+                                    val tilePressed by tileInteraction.collectIsPressedAsState()
+                                    animateFloatAsState(
+                                        targetValue = if (tilePressed) 0.955f else 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        ),
+                                        label = "quick_pick_scale"
+                                    ).value
+                                } else 1f
                                 Surface(
                                     onClick = {
                                         val idx = quickPickTracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
@@ -610,10 +613,14 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(58.dp)
-                                        .graphicsLayer {
-                                            scaleX = tileScale
-                                            scaleY = tileScale
-                                        }
+                                        .then(
+                                            if (tileScale != 1f) {
+                                                Modifier.graphicsLayer {
+                                                    scaleX = tileScale
+                                                    scaleY = tileScale
+                                                }
+                                            } else Modifier
+                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier.fillMaxSize(),
@@ -624,6 +631,7 @@ fun HomeScreen(
                                             ArtworkImage(
                                                 url = track.artworkUrl,
                                                 contentDescription = track.title,
+                                                maxDecodePx = 192,
                                                 modifier = Modifier.fillMaxSize(),
                                                 shape = tileArtShape
                                             )

@@ -168,16 +168,16 @@ fun LibraryScreen(
 
         // Bookmarked Remote Playlists
         if (bookmarkedPlaylists.isNotEmpty()) {
-            item(key = "bookmarks_header") {
+            item(key = "bookmarks_header", contentType = "section_header") {
                 Spacer(Modifier.height(8.dp))
                 SectionHeader(title = stringResource(R.string.library_bookmarks))
             }
-            item(key = "bookmarks_row") {
+            item(key = "bookmarks_row", contentType = "playlist_carousel") {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(bookmarkedPlaylists, key = { "bm_${it.id}" }) { pl ->
+                    items(bookmarkedPlaylists, key = { "bm_${it.id}" }, contentType = { "remote_playlist_card" }) { pl ->
                         RemotePlaylistCard(
                             playlist = pl,
                             onClick = { onOpenBookmarkedPlaylist(pl) }
@@ -188,7 +188,7 @@ fun LibraryScreen(
         }
 
         // User Local Playlists Header
-        item(key = "local_playlists_header") {
+        item(key = "local_playlists_header", contentType = "section_header") {
             Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier
@@ -215,7 +215,7 @@ fun LibraryScreen(
         }
 
         if (localPlaylists.isEmpty()) {
-            item(key = "empty_playlists") {
+            item(key = "empty_playlists", contentType = "empty_state") {
                 SonoraEmptyState(
                     title = "Create your first playlist",
                     subtitle = "Save any streaming track or local audio file into custom playlists stored privately on your device.",
@@ -224,7 +224,8 @@ fun LibraryScreen(
                 )
             }
         } else {
-            items(localPlaylists, key = { "loc_pl_${it.id}" }) { pl ->
+            items(localPlaylists, key = { "loc_pl_${it.id}" }, contentType = { "local_playlist_row" }) { pl ->
+                val perf = com.example.util.LocalPerformanceProfile.current
                 val plShape = RoundedCornerShape(18.dp)
                 Surface(
                     onClick = { onOpenLocalPlaylist(pl) },
@@ -248,10 +249,10 @@ fun LibraryScreen(
                             shape = RoundedCornerShape(13.dp),
                             modifier = Modifier
                                 .size(54.dp)
-                                .shadow(6.dp, RoundedCornerShape(13.dp))
+                                .then(if (!perf.isLowRamDevice) Modifier.shadow(6.dp, RoundedCornerShape(13.dp)) else Modifier)
                         ) {
                             if (!pl.coverUrl.isNullOrBlank()) {
-                                ArtworkImage(url = pl.coverUrl, contentDescription = pl.name, modifier = Modifier.fillMaxSize())
+                                ArtworkImage(url = pl.coverUrl, contentDescription = pl.name, maxDecodePx = 192, modifier = Modifier.fillMaxSize())
                             } else {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
@@ -326,6 +327,7 @@ private fun LibraryHubCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val shape = RoundedCornerShape(22.dp)
     Card(
         onClick = onClick,
@@ -341,11 +343,15 @@ private fun LibraryHubCard(
             )
         ),
         modifier = modifier
-            .shadow(
-                elevation = 8.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.34f),
-                spotColor = Color.Black.copy(alpha = 0.44f)
+            .then(
+                if (!perf.isLowRamDevice) {
+                    Modifier.shadow(
+                        elevation = 8.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.34f),
+                        spotColor = Color.Black.copy(alpha = 0.44f)
+                    )
+                } else Modifier
             )
     ) {
         Column(

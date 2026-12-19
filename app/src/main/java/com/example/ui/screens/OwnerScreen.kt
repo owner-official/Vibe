@@ -117,6 +117,7 @@ fun OwnerScreen(
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 160.dp)
 ) {
     val coverPalette = LocalCoverPalette.current
+    val perf = com.example.util.LocalPerformanceProfile.current
     var showEditDialog by remember { mutableStateOf(false) }
 
     val vibeTracks = remember(likedTracks, listenHistory) {
@@ -143,11 +144,15 @@ fun OwnerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .shadow(
-                        elevation = 18.dp,
-                        shape = cardShape,
-                        ambientColor = accent.copy(alpha = 0.30f),
-                        spotColor = Color.Black.copy(alpha = 0.65f)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(
+                                elevation = 18.dp,
+                                shape = cardShape,
+                                ambientColor = accent.copy(alpha = 0.30f),
+                                spotColor = Color.Black.copy(alpha = 0.65f)
+                            )
+                        } else Modifier
                     )
                     .clip(cardShape)
                     .border(

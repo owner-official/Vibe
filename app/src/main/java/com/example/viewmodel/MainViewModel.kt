@@ -30,6 +30,7 @@ import com.example.model.TrackSource
 import com.example.model.UserPreferences
 import com.example.player.SonoraPlaybackEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.first
@@ -138,6 +140,7 @@ data class SubscriptionsFeedUiState(
     val discoverArtists: List<Artist> = emptyList()
 )
 
+@OptIn(FlowPreview::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = SonoraDatabase.getInstance(application)
@@ -330,6 +333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.listenHistory
                 .distinctUntilChangedBy { list -> list.take(3).map { it.id } }
+                .debounce(450L)
                 .collect { history ->
                     if (history.isEmpty()) {
                         _homeState.update { it.copy(recommendedTracks = emptyList(), recommendedSeedTitle = "") }
@@ -366,15 +370,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .take(6)
                 profile.topFavoriteArtists to quickPicks
             }
+                .debounce(450L)
                 .flowOn(Dispatchers.Default)
                 .collect { (favArtists, quickPicks) ->
-                _searchState.update {
-                    it.copy(
-                        personalizedArtists = favArtists,
-                        personalizedQuickPicks = quickPicks
-                    )
+                    _searchState.update {
+                        it.copy(
+                            personalizedArtists = favArtists,
+                            personalizedQuickPicks = quickPicks
+                        )
+                    }
                 }
-            }
         }
 
         // Prioritize Home feed on cold start so low-end phones render content immediately

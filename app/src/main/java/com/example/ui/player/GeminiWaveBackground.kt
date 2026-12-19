@@ -2,7 +2,9 @@ package com.example.ui.player
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.media.audiofx.Visualizer
@@ -32,17 +34,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.player.SonoraAudioMeter
@@ -54,6 +59,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -210,12 +216,58 @@ private const val GEMINI_WAVE_AGSL = """
 """
 
 /**
+ * Renders the multi-layered Gaussian-blurred bottom aura shadow into a tiny offscreen bitmap ONCE
+ * per track/theme change instead of running 5 expensive BlurMaskFilter passes every animation frame.
+ */
+private fun bakeBlurredAuraHaloBitmap(
+    primaryHalo: Color,
+    secondaryHalo: Color,
+    auroraAmount: Float
+): ImageBitmap {
+    val w = 220
+    val h = 88
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bmp)
+
+    val widePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        maskFilter = BlurMaskFilter(16f, BlurMaskFilter.Blur.NORMAL)
+    }
+    val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        maskFilter = BlurMaskFilter(9f, BlurMaskFilter.Blur.NORMAL)
+    }
+
+    // 1. Wide obsidian grounding shadow beneath the bottom pill
+    widePaint.color = Color(0xFF02040A).copy(alpha = 0.80f).toArgb()
+    canvas.drawRoundRect(22f, 20f, w - 22f, h - 18f, 24f, 24f, widePaint)
+
+    // 2. Wide Gemini bloom hugging the bottom & curved lower corners
+    widePaint.color = primaryHalo.copy(alpha = 0.56f).toArgb()
+    canvas.drawRoundRect(16f, 24f, w - 16f, h - 15f, 26f, 26f, widePaint)
+
+    // 3. Softly blurred left cyan-emerald puddle
+    widePaint.color = Color(0xFF38E8FF).copy(alpha = 0.42f).toArgb()
+    canvas.drawOval(18f, 28f, w * 0.56f, h - 14f, widePaint)
+
+    // 4. Softly blurred right violet/coral aurora puddle
+    val rightColor = lerp(secondaryHalo, Color(0xFFFF4D6D), auroraAmount.coerceIn(0f, 1f) * 0.45f)
+    widePaint.color = rightColor.copy(alpha = 0.40f).toArgb()
+    canvas.drawOval(w * 0.44f, 28f, w - 18f, h - 14f, widePaint)
+
+    // 5. Focused cyan center glow tucked directly under the bottom rim
+    rimPaint.color = GeminiSkyCyan.copy(alpha = 0.50f).toArgb()
+    canvas.drawOval(w * 0.24f, 36f, w * 0.76f, h - 20f, rimPaint)
+
+    return bmp.asImageBitmap()
+}
+
+/**
  * Floating "Gemini Live / Aura Mode" liquid-silk bottom wave pill container:
  * - Obsidian `#060911` container with `28.dp` rounded corners
  * - Real-time center-rising wave surging up and down from the middle with song beats & bass
  * - Multi-tap blurred upper rainbow mist with zero harsh edges between colors
+ * - Pre-baked Gaussian blurred outer shadow halo (zero per-frame BlurMaskFilter passes!)
  * - Android 13+ (API 33+): zero-allocation AGSL `RuntimeShader`
- * - Android 12 & below (API < 33): smooth Compose `Canvas` + heavy `BlurMaskFilter` fallback
+ * - Android 12 & below (API < 33): pure GPU radial-gradient `Canvas` fallback
  * - Crisp, unblurred foreground UI overlay slot
  */
 @Composable
@@ -227,10 +279,12 @@ fun GeminiWavePill(
     outerGlowAccent: Color = GeminiVividBlue,
     cornerRadius: Dp = 28.dp,
     useRealtimeAudioMeter: Boolean = true,
+    trackSeedKey: String = "",
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    // 60 FPS smoothed real-time levels driven directly from SonoraAudioMeter (or fallback prop)
+    // Smoothed real-time levels driven directly from SonoraAudioMeter or deterministic beat fallback
+    // inside LaunchedEffect — never triggering parent recompositions!
     var smoothedAmp by remember { mutableFloatStateOf(0.05f) }
     var smoothedBass by remember { mutableFloatStateOf(0.05f) }
 
@@ -245,12 +299,21 @@ fun GeminiWavePill(
         label = "gemini_wave_aurora"
     )
 
+    val trackTiming = remember(trackSeedKey) {
+        val h = abs(trackSeedKey.hashCode())
+        val phase = ((h % 360) / 180f) * PI.toFloat()
+        val beatsPerSec = 1.53f + ((h / 17) % 100) / 100f * 0.57f
+        phase to beatsPerSec
+    }
+
     val perf = com.example.util.LocalPerformanceProfile.current
-    // Monotonic fluid clock + real-time 60 FPS audio envelope tracking (throttled cleanly to ~30 FPS on low-RAM devices)
+    // Monotonic fluid clock + real-time audio envelope tracking (cleanly paced to keep list scrolls silky)
     var waveTime by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isPlaying, useRealtimeAudioMeter, perf.isLowRamDevice) {
+    LaunchedEffect(isPlaying, useRealtimeAudioMeter, perf.isLowRamDevice, trackTiming) {
         if (isPlaying) {
             var lastNanos = 0L
+            var simTime = trackTiming.first
+            val beatsPerSec = trackTiming.second
             while (isActive) {
                 withFrameNanos { nanos ->
                     if (lastNanos != 0L) {
@@ -258,11 +321,30 @@ fun GeminiWavePill(
                         val livePcmAmp = if (useRealtimeAudioMeter) SonoraAudioMeter.currentAmplitude(true) else -1f
                         val livePcmBass = if (useRealtimeAudioMeter) SonoraAudioMeter.currentBassEnergy(true) else -1f
 
-                        val targetA = if (livePcmAmp >= 0f) livePcmAmp else amplitude.coerceIn(0f, 1f)
-                        val targetB = if (livePcmBass >= 0f) livePcmBass else bassEnergy.coerceIn(0f, 1f)
+                        val targetA: Float
+                        val targetB: Float
+                        if (livePcmAmp >= 0f) {
+                            targetA = livePcmAmp
+                            targetB = if (livePcmBass >= 0f) livePcmBass else livePcmAmp
+                        } else if (amplitude > 0.08f && !useRealtimeAudioMeter) {
+                            targetA = amplitude.coerceIn(0f, 1f)
+                            targetB = bassEnergy.coerceIn(0f, 1f)
+                        } else {
+                            // Self-contained beat fallback when PCM hasn't warmed up yet (0 parent recomposition!)
+                            simTime += dt
+                            val beatPhase = (simTime * beatsPerSec) % 1f
+                            val attack = (beatPhase / 0.14f).coerceIn(0f, 1f)
+                            val kick = attack * exp(-beatPhase * 4.0f)
+                            val halfBeat = 0.5f + 0.5f * cos(simTime * beatsPerSec * PI.toFloat() + 0.4f)
+                            val swell = 0.5f + 0.5f * sin(simTime * 0.58f + trackTiming.first)
+                            val simLevel = (0.20f + kick * 0.52f + halfBeat.pow(1.6f) * 0.22f + swell * 0.20f)
+                                .coerceIn(0.16f, 0.96f)
+                            targetA = simLevel
+                            targetB = (simLevel * 1.08f).coerceIn(0.18f, 1f)
+                        }
 
-                        val rateA = if (targetA > smoothedAmp) 0.48f else 0.16f
-                        val rateB = if (targetB > smoothedBass) 0.54f else 0.18f
+                        val rateA = if (targetA > smoothedAmp) 0.46f else 0.16f
+                        val rateB = if (targetB > smoothedBass) 0.52f else 0.18f
                         smoothedAmp += (targetA - smoothedAmp) * rateA
                         smoothedBass += (targetB - smoothedBass) * rateB
 
@@ -270,36 +352,26 @@ fun GeminiWavePill(
                     }
                     lastNanos = nanos
                 }
-                if (perf.isLowRamDevice) delay(18L)
+                if (perf.isLowRamDevice) delay(20L)
             }
         } else {
             var settleFrames = 0
             var lastNanos = 0L
-            while (isActive && (smoothActive > 0.33f || smoothedAmp > 0.06f || settleFrames < 24)) {
+            while (isActive && (smoothActive > 0.33f || smoothedAmp > 0.06f || settleFrames < 20)) {
                 withFrameNanos { nanos ->
                     if (lastNanos != 0L) {
                         val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.04f)
-                        smoothedAmp += (0.05f - smoothedAmp) * 0.14f
-                        smoothedBass += (0.05f - smoothedBass) * 0.14f
+                        smoothedAmp += (0.05f - smoothedAmp) * 0.16f
+                        smoothedBass += (0.05f - smoothedBass) * 0.16f
                         waveTime += dt * 0.24f
                     }
                     lastNanos = nanos
                 }
                 settleFrames++
-                if (perf.isLowRamDevice) delay(18L)
+                if (perf.isLowRamDevice) delay(20L)
             }
             smoothedAmp = 0.05f
             smoothedBass = 0.05f
-        }
-    }
-
-    // Keep fallback responsive if external amplitude changes while playing without PCM active
-    LaunchedEffect(amplitude, bassEnergy, isPlaying) {
-        if (isPlaying && (!useRealtimeAudioMeter || !SonoraAudioMeter.isLiveFresh())) {
-            val targetA = amplitude.coerceIn(0f, 1f)
-            val targetB = bassEnergy.coerceIn(0f, 1f)
-            smoothedAmp += (targetA - smoothedAmp) * 0.42f
-            smoothedBass += (targetB - smoothedBass) * 0.46f
         }
     }
 
@@ -319,114 +391,62 @@ fun GeminiWavePill(
         label = "gemini_outer_halo_secondary"
     )
 
-    // Pre-allocated native Paint objects with true Gaussian BlurMaskFilter for the outer
-    // shadow & luminous aurora bleed behind the miniplayer bottom (zero per-frame allocations).
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val wideShadowBlurPx = remember(density, perf.isLowRamDevice) {
-        with(density) { (if (perf.isLowRamDevice) 20.dp else 30.dp).toPx() }
+    // Pre-bake blurred Gaussian shadow halo into a lightweight 220x88 ImageBitmap only when
+    // colors settle (quantized to prevent re-baking on intermediate frames).
+    val quantizedHaloColor = remember(blendedHalo) {
+        Color(
+            red = (blendedHalo.red * 16f).roundToInt() / 16f,
+            green = (blendedHalo.green * 16f).roundToInt() / 16f,
+            blue = (blendedHalo.blue * 16f).roundToInt() / 16f,
+            alpha = 1f
+        )
     }
-    val rimShadowBlurPx = remember(density, perf.isLowRamDevice) {
-        with(density) { (if (perf.isLowRamDevice) 11.dp else 16.dp).toPx() }
+    val quantizedSecondaryColor = remember(auroraSecondaryGlow) {
+        Color(
+            red = (auroraSecondaryGlow.red * 16f).roundToInt() / 16f,
+            green = (auroraSecondaryGlow.green * 16f).roundToInt() / 16f,
+            blue = (auroraSecondaryGlow.blue * 16f).roundToInt() / 16f,
+            alpha = 1f
+        )
     }
-    val wideBlurShadowPaint = remember(wideShadowBlurPx) {
-        Paint().apply {
-            isAntiAlias = true
-            maskFilter = BlurMaskFilter(wideShadowBlurPx, BlurMaskFilter.Blur.NORMAL)
-        }
+    val quantizedAurora = ((smoothAurora * 4f).roundToInt() / 4f).coerceIn(0f, 1f)
+    val cachedHaloBitmap = remember(quantizedHaloColor, quantizedSecondaryColor, quantizedAurora) {
+        bakeBlurredAuraHaloBitmap(
+            primaryHalo = quantizedHaloColor,
+            secondaryHalo = quantizedSecondaryColor,
+            auroraAmount = quantizedAurora
+        )
     }
-    val rimBlurShadowPaint = remember(rimShadowBlurPx) {
-        Paint().apply {
-            isAntiAlias = true
-            maskFilter = BlurMaskFilter(rimShadowBlurPx, BlurMaskFilter.Blur.NORMAL)
-        }
-    }
-    val leftCyanArgColor = remember { Color(0xFF38E8FF) }
-    val rightCoralArgColor = remember { Color(0xFFFF4D6D) }
-    val deepShadowColor = remember { Color(0xFF02040A) }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .drawBehind {
-                // Soft Gaussian-blurred shadow + luminous aura halo bleeding strictly behind the bottom
-                // and lower corners of the floating miniplayer pill (zero per-frame object allocations).
+                // Draw cached Gaussian-blurred shadow & aura glow behind the bottom pill in a single GPU blit
                 val surge = maxOf(smoothedAmp, smoothedBass)
-                val glowStrength = (0.34f + 0.56f * surge) * (0.40f + 0.60f * smoothActive)
-                val cornerPx = cornerRadius.toPx()
-                val sideBleed = 14.dp.toPx()
-                val wideDropPx = (14.dp.toPx() + 6.dp.toPx() * surge)
-                val rimDropPx = (7.dp.toPx() + 4.dp.toPx() * surge)
+                val glowAlpha = ((0.52f + 0.44f * surge) * (0.45f + 0.55f * smoothActive)).coerceIn(0f, 1f)
+                val sidePad = 20.dp.toPx()
+                val topPad = 8.dp.toPx()
+                val bottomDrop = 22.dp.toPx() + 6.dp.toPx() * surge
+                val wPx = (size.width + sidePad * 2f).roundToInt().coerceAtLeast(1)
+                val hPx = (size.height * 0.72f + topPad + bottomDrop).roundToInt().coerceAtLeast(1)
+                val topOffset = (size.height * 0.28f - topPad).roundToInt()
 
-                val leftDrift = size.width * (0.24f + 0.08f * sin(waveTime * 0.54f + 1.8f))
-                val rightDrift = size.width * (0.76f + 0.08f * cos(waveTime * 0.58f + 3.4f))
-                val centerDrift = size.width * (0.50f + 0.04f * sin(waveTime * 0.62f))
-
-                drawIntoCanvas { canvas ->
-                    val native = canvas.nativeCanvas
-
-                    // 1. Wide blurred dark obsidian + cobalt grounding shadow behind bottom edge
-                    wideBlurShadowPaint.color = deepShadowColor.copy(alpha = 0.72f).toArgb()
-                    native.drawRoundRect(
-                        4.dp.toPx(),
-                        size.height * 0.36f,
-                        size.width - 4.dp.toPx(),
-                        size.height + wideDropPx * 0.85f,
-                        cornerPx + 8.dp.toPx(),
-                        cornerPx + 8.dp.toPx(),
-                        wideBlurShadowPaint
-                    )
-
-                    // 2. Wide blurred Gemini ambient bloom hugging the bottom pill perimeter
-                    wideBlurShadowPaint.color = blendedHalo.copy(alpha = 0.44f * glowStrength).toArgb()
-                    native.drawRoundRect(
-                        -sideBleed * 0.5f,
-                        size.height * 0.46f,
-                        size.width + sideBleed * 0.5f,
-                        size.height + wideDropPx,
-                        cornerPx + 12.dp.toPx(),
-                        cornerPx + 12.dp.toPx(),
-                        wideBlurShadowPaint
-                    )
-
-                    // 3. Softly blurred left cyan-emerald aurora shadow puddle below bottom-left
-                    wideBlurShadowPaint.color = leftCyanArgColor.copy(alpha = 0.34f * glowStrength).toArgb()
-                    native.drawOval(
-                        leftDrift - size.width * 0.28f,
-                        size.height * 0.56f,
-                        leftDrift + size.width * 0.28f,
-                        size.height + wideDropPx * 1.10f,
-                        wideBlurShadowPaint
-                    )
-
-                    // 4. Softly blurred right violet/coral aurora shadow puddle below bottom-right
-                    val rightMix = lerp(auroraSecondaryGlow, rightCoralArgColor, smoothAurora * 0.45f)
-                    wideBlurShadowPaint.color = rightMix.copy(alpha = 0.32f * glowStrength).toArgb()
-                    native.drawOval(
-                        rightDrift - size.width * 0.28f,
-                        size.height * 0.56f,
-                        rightDrift + size.width * 0.28f,
-                        size.height + wideDropPx * 1.10f,
-                        wideBlurShadowPaint
-                    )
-
-                    // 5. Focused blurred center-surge aura glow tucked directly under the bottom rim
-                    rimBlurShadowPaint.color = GeminiSkyCyan.copy(alpha = 0.42f * glowStrength).toArgb()
-                    native.drawOval(
-                        centerDrift - size.width * 0.32f,
-                        size.height * 0.72f,
-                        centerDrift + size.width * 0.32f,
-                        size.height + rimDropPx,
-                        rimBlurShadowPaint
-                    )
-                }
+                drawImage(
+                    image = cachedHaloBitmap,
+                    dstOffset = IntOffset(-sidePad.roundToInt(), topOffset),
+                    dstSize = IntSize(wPx, hPx),
+                    alpha = glowAlpha,
+                    filterQuality = FilterQuality.Low
+                )
             }
             .then(
                 if (!perf.isLowRamDevice) {
                     Modifier.shadow(
-                        elevation = 16.dp,
+                        elevation = 14.dp,
                         shape = pillShape,
-                        ambientColor = blendedHalo.copy(alpha = 0.48f),
-                        spotColor = Color.Black.copy(alpha = 0.72f),
+                        ambientColor = blendedHalo.copy(alpha = 0.44f),
+                        spotColor = Color.Black.copy(alpha = 0.68f),
                         clip = false
                     )
                 } else {
@@ -518,20 +538,6 @@ private fun Modifier.legacyCanvasGeminiWave(
     auroraProvider: () -> Float,
     activeProvider: () -> Float
 ): Modifier {
-    // Heavy blur mask filter so upper aurora rainbow mist melts seamlessly on API < 33
-    val heavyMistPaint = remember {
-        Paint().apply {
-            isAntiAlias = true
-            maskFilter = BlurMaskFilter(64f, BlurMaskFilter.Blur.NORMAL)
-        }
-    }
-    val corePaint = remember {
-        Paint().apply {
-            isAntiAlias = true
-            maskFilter = BlurMaskFilter(32f, BlurMaskFilter.Blur.NORMAL)
-        }
-    }
-
     return drawBehind {
         val w = size.width
         val h = size.height
@@ -544,7 +550,7 @@ private fun Modifier.legacyCanvasGeminiWave(
         val b = maxOf(bassProvider().coerceIn(0f, 1f), amp * 0.85f)
         val auroraMix = auroraProvider().coerceIn(0f, 1f)
         val act = activeProvider().coerceIn(0f, 1f)
-        val surge = (0.30f + 0.58f * maxOf(amp, b)) * (0.35f + 0.65f * act)
+        val surge = (0.34f + 0.60f * maxOf(amp, b)) * (0.36f + 0.64f * act)
 
         val centerX = w * (0.50f + 0.04f * sin(time * 0.62f))
         val leftX = w * (0.24f + 0.07f * sin(time * 0.54f + 1.8f))
@@ -554,52 +560,60 @@ private fun Modifier.legacyCanvasGeminiWave(
         val tintCenter = lerp(GeminiSkyCyan, Color(0xFF38E8FF), auroraMix * 0.72f)
         val tintRight = lerp(GeminiCobaltHaze, Color(0xFF8B5CF6), auroraMix * 0.82f)
 
-        drawIntoCanvas { canvas ->
-            val native = canvas.nativeCanvas
-            val sideHeight = h * (0.55f + 0.42f * amp)
-            val centerHeight = h * (0.62f + 0.68f * b)
+        val sideHeight = h * (0.62f + 0.44f * amp)
+        val centerHeight = h * (0.70f + 0.66f * b)
 
-            heavyMistPaint.color = tintLeft.copy(alpha = 0.64f * surge).toArgb()
-            native.drawOval(
-                leftX - w * 0.30f, h - sideHeight,
-                leftX + w * 0.30f, h + sideHeight * 0.48f,
-                heavyMistPaint
+        // Pure GPU radial Gaussian domes (zero software BlurMaskFilter per frame!)
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tintLeft.copy(alpha = 0.58f * surge),
+                    tintLeft.copy(alpha = 0.22f * surge),
+                    Color.Transparent
+                ),
+                center = Offset(leftX, h * 0.94f),
+                radius = maxOf(w * 0.34f, sideHeight)
             )
-
-            heavyMistPaint.color = tintRight.copy(alpha = 0.62f * surge).toArgb()
-            native.drawOval(
-                rightX - w * 0.30f, h - sideHeight,
-                rightX + w * 0.30f, h + sideHeight * 0.48f,
-                heavyMistPaint
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tintRight.copy(alpha = 0.56f * surge),
+                    tintRight.copy(alpha = 0.20f * surge),
+                    Color.Transparent
+                ),
+                center = Offset(rightX, h * 0.94f),
+                radius = maxOf(w * 0.34f, sideHeight)
             )
-
-            // Prominent center dome rising up & down from the middle
-            heavyMistPaint.color = tintCenter.copy(alpha = 0.82f * surge).toArgb()
-            native.drawOval(
-                centerX - w * 0.32f, h - centerHeight,
-                centerX + w * 0.32f, h + centerHeight * 0.40f,
-                heavyMistPaint
+        )
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    tintCenter.copy(alpha = 0.76f * surge),
+                    tintCenter.copy(alpha = 0.30f * surge),
+                    Color.Transparent
+                ),
+                center = Offset(centerX, h * 0.96f),
+                radius = maxOf(w * 0.38f, centerHeight)
             )
-
-            corePaint.color = GeminiCoreIce.copy(alpha = 0.88f * surge).toArgb()
-            native.drawOval(
-                w * 0.06f, h - h * (0.14f + 0.18f * b),
-                w * 0.94f, h + h * 0.18f,
-                corePaint
+        )
+        // White-hot rim along bottom
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    GeminiCoreWhite.copy(alpha = 0.82f * surge),
+                    GeminiCoreIce.copy(alpha = 0.44f * surge),
+                    Color.Transparent
+                ),
+                center = Offset(centerX, h * 1.02f),
+                radius = w * 0.44f
             )
-            corePaint.color = GeminiCoreWhite.copy(alpha = 0.92f * surge).toArgb()
-            native.drawOval(
-                w * 0.22f, h - h * (0.09f + 0.12f * b),
-                w * 0.78f, h + h * 0.12f,
-                corePaint
-            )
-        }
-
+        )
         drawRect(
             brush = Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to ObsidianPillBg.copy(alpha = 0.84f),
-                    0.46f to ObsidianPillBg.copy(alpha = 0.24f),
+                    0.0f to ObsidianPillBg.copy(alpha = 0.82f),
+                    0.46f to ObsidianPillBg.copy(alpha = 0.20f),
                     1.0f to Color.Transparent
                 )
             )

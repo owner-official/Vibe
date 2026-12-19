@@ -637,17 +637,20 @@ fun SearchScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
                                             rowTiles.forEach { (title, searchQuery, accent) ->
+                                                val perf = com.example.util.LocalPerformanceProfile.current
                                                 val tileShape = RoundedCornerShape(16.dp)
                                                 val interactionSource = remember { MutableInteractionSource() }
-                                                val isPressed by interactionSource.collectIsPressedAsState()
-                                                val tileScale by animateFloatAsState(
-                                                    targetValue = if (isPressed) 0.96f else 1f,
-                                                    animationSpec = spring(
-                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                        stiffness = Spring.StiffnessMedium
-                                                    ),
-                                                    label = "mood_tile_scale"
-                                                )
+                                                val tileScale = if (!perf.isLowRamDevice) {
+                                                    val isPressed by interactionSource.collectIsPressedAsState()
+                                                    animateFloatAsState(
+                                                        targetValue = if (isPressed) 0.96f else 1f,
+                                                        animationSpec = spring(
+                                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                            stiffness = Spring.StiffnessMedium
+                                                        ),
+                                                        label = "mood_tile_scale"
+                                                    ).value
+                                                } else 1f
                                                 Surface(
                                                     onClick = {
                                                         focusManager.clearFocus()
@@ -670,10 +673,14 @@ fun SearchScreen(
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .height(62.dp)
-                                                        .graphicsLayer {
-                                                            scaleX = tileScale
-                                                            scaleY = tileScale
-                                                        }
+                                                        .then(
+                                                            if (tileScale != 1f) {
+                                                                Modifier.graphicsLayer {
+                                                                    scaleX = tileScale
+                                                                    scaleY = tileScale
+                                                                }
+                                                            } else Modifier
+                                                        )
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
@@ -852,7 +859,11 @@ fun SearchScreen(
                                                     onActionClick = null
                                                 )
                                             }
-                                            itemsIndexed(remainingTracks, key = { _, t -> "all_trk_${t.id}" }) { offsetIdx, track ->
+                                            itemsIndexed(
+                                                items = remainingTracks,
+                                                key = { _, t -> "all_trk_${t.id}" },
+                                                contentType = { _, _ -> "track_row" }
+                                            ) { offsetIdx, track ->
                                                 val realIndex = offsetIdx + 1
                                                 TrackListRow(
                                                     track = track,
@@ -861,9 +872,7 @@ fun SearchScreen(
                                                     isDownloaded = downloadedTrackIds.contains(track.id),
                                                     onClick = { onPlayTrackList(tracks, realIndex, "Search · ${state.query}", false) },
                                                     onMoreClick = { onTrackMoreClick(track) },
-                                                    modifier = Modifier
-                                                        .animateItem()
-                                                        .padding(horizontal = 6.dp)
+                                                    modifier = Modifier.padding(horizontal = 6.dp)
                                                 )
                                             }
                                         }
@@ -936,7 +945,11 @@ fun SearchScreen(
                                             )
                                         }
                                     } else {
-                                        itemsIndexed(tracks, key = { _, t -> "sr_trk_${t.id}" }) { index, track ->
+                                        itemsIndexed(
+                                            items = tracks,
+                                            key = { _, t -> "sr_trk_${t.id}" },
+                                            contentType = { _, _ -> "track_row" }
+                                        ) { index, track ->
                                             TrackListRow(
                                                 track = track,
                                                 isCurrentTrack = track.id == currentTrackId,
@@ -944,9 +957,7 @@ fun SearchScreen(
                                                 isDownloaded = downloadedTrackIds.contains(track.id),
                                                 onClick = { onPlayTrackList(tracks, index, "Search · ${state.query}", false) },
                                                 onMoreClick = { onTrackMoreClick(track) },
-                                                modifier = Modifier
-                                                    .animateItem()
-                                                    .padding(horizontal = 6.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp)
                                             )
                                         }
                                         if (state.canLoadMore || state.isLoadingMore) {
@@ -1191,16 +1202,19 @@ internal fun LoadMoreSongsButton(
 private fun SearchSkeletonLoading(
     bottomContentPadding: PaddingValues
 ) {
-    val pulse = rememberInfiniteTransition(label = "search_skeleton")
-    val alpha by pulse.animateFloat(
-        initialValue = 0.24f,
-        targetValue = 0.56f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(720, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "skeleton_alpha"
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val alpha = if (perf.enableAmbientAnimations) {
+        val pulse = rememberInfiniteTransition(label = "search_skeleton")
+        pulse.animateFloat(
+            initialValue = 0.24f,
+            targetValue = 0.56f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(720, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "skeleton_alpha"
+        ).value
+    } else 0.36f
     val shimmerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
 
     LazyColumn(
@@ -1262,16 +1276,19 @@ private fun TopResultCard(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.975f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "top_result_scale"
-    )
+    val scale = if (!perf.isLowRamDevice) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.975f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "top_result_scale"
+        ).value
+    } else 1f
     val shape = RoundedCornerShape(22.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
     val artShape = RoundedCornerShape(15.dp)
@@ -1294,15 +1311,23 @@ private fun TopResultCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .shadow(
-                elevation = 10.dp,
-                shape = shape,
-                ambientColor = Color.Black.copy(alpha = 0.36f),
-                spotColor = Color.Black.copy(alpha = 0.48f)
+            .then(
+                if (scale != 1f) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
+            .then(
+                if (!perf.isLowRamDevice) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = 0.36f),
+                        spotColor = Color.Black.copy(alpha = 0.48f)
+                    )
+                } else Modifier
             )
     ) {
         Row(
@@ -1323,9 +1348,10 @@ private fun TopResultCard(
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = track.title,
+                maxDecodePx = 220,
                 modifier = Modifier
                     .size(76.dp)
-                    .shadow(8.dp, artShape),
+                    .then(if (!perf.isLowRamDevice) Modifier.shadow(8.dp, artShape) else Modifier),
                 shape = artShape
             )
             Spacer(Modifier.width(14.dp))
@@ -1385,7 +1411,11 @@ private fun TopResultCard(
                 modifier = Modifier
                     .minimumInteractiveComponentSize()
                     .size(44.dp)
-                    .shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
+                    .then(
+                        if (!perf.isLowRamDevice) {
+                            Modifier.shadow(8.dp, CircleShape, ambientColor = primaryColor, spotColor = primaryColor)
+                        } else Modifier
+                    )
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primary)
                     .clickable(

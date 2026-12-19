@@ -242,27 +242,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val activeArtworkUrl by viewModel.activeArtworkUrl.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
     val hasMiniPlayer by viewModel.hasActiveTrack.collectAsStateWithLifecycle()
-    val homeState by viewModel.homeState.collectAsStateWithLifecycle()
-    val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
-    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
-    val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
-    val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
-    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
     val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
-    val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
-    val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
-    val subscribedArtists by viewModel.subscribedArtists.collectAsStateWithLifecycle()
-    val subscribedArtistIds by viewModel.subscribedArtistIds.collectAsStateWithLifecycle()
-    val subscriptionGroups by viewModel.subscriptionGroups.collectAsStateWithLifecycle()
-    val bookmarkedPlaylists by viewModel.bookmarkedPlaylists.collectAsStateWithLifecycle()
-    val bookmarkedPlaylistIds by viewModel.bookmarkedPlaylistIds.collectAsStateWithLifecycle()
-    val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
-    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
-    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
     val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
-    val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
-    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
 
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.RootTabs) }
@@ -367,8 +348,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         // Dynamix-inspired blurred cover-art ambient wash across top of the app.
         // Skip the blurred AsyncImage completely on Android < 12 and low-RAM phones (the lightweight
         // drawBehind radial gradient below already renders the adaptive cover glow at near-zero cost!).
-        val activeArtModel = remember(activeArtworkUrl) {
-            com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl)
+        val activeArtModel = remember(activeArtworkUrl, perf.backdropBlurSourcePx) {
+            com.example.util.ArtworkUrlHelper.toCoilModel(activeArtworkUrl, perf.backdropBlurSourcePx)
         }
         if (prefs.coverAdaptiveTheme && activeArtModel != null) {
             // Skip expensive RenderEffect blur on low-RAM phones AND in Aura Mode (which uses fast GPU obsidian aurora gradients)
@@ -707,189 +688,228 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                         label = "tabTransition"
                                     ) { tab ->
                                         when (tab) {
-                                            MainTab.HOME -> HomeScreen(
-                                                state = homeState,
-                                                listenHistory = listenHistory,
-                                                currentTrackId = activeTrackId,
-                                                likedTrackIds = likedTrackIds,
-                                                downloadedTrackIds = downloadedTrackIds,
-                                                activeQuality = prefs.audioQuality,
-                                                onSelectGenre = viewModel::loadHomeFeed,
-                                                onRetry = { viewModel.loadHomeFeed(homeState.selectedGenre) },
-                                                onPlayTrackList = viewModel::playTrackList,
-                                                onTrackMoreClick = { optionsTrack = it },
-                                                onOpenRemotePlaylist = { pl ->
-                                                    viewModel.openRemotePlaylist(pl)
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenTrendsTab = { activeTab = MainTab.TRENDS },
-                                                onOpenHistory = {
-                                                    viewModel.openSpecialLibraryCollection("HISTORY")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenSettings = { pushScreen(AppScreen.Settings) },
-                                                onOpenSearch = { pushScreen(AppScreen.Search) },
-                                                onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
-                                                onLoadMoreTrending = viewModel::loadMoreHomeTracks,
-                                                bottomContentPadding = listBottomPadding
-                                            )
+                                            MainTab.HOME -> {
+                                                val homeState by viewModel.homeState.collectAsStateWithLifecycle()
+                                                val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
+                                                HomeScreen(
+                                                    state = homeState,
+                                                    listenHistory = listenHistory,
+                                                    currentTrackId = activeTrackId,
+                                                    likedTrackIds = likedTrackIds,
+                                                    downloadedTrackIds = downloadedTrackIds,
+                                                    activeQuality = prefs.audioQuality,
+                                                    onSelectGenre = viewModel::loadHomeFeed,
+                                                    onRetry = { viewModel.loadHomeFeed(homeState.selectedGenre) },
+                                                    onPlayTrackList = viewModel::playTrackList,
+                                                    onTrackMoreClick = { optionsTrack = it },
+                                                    onOpenRemotePlaylist = { pl ->
+                                                        viewModel.openRemotePlaylist(pl)
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenTrendsTab = { activeTab = MainTab.TRENDS },
+                                                    onOpenHistory = {
+                                                        viewModel.openSpecialLibraryCollection("HISTORY")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenSettings = { pushScreen(AppScreen.Settings) },
+                                                    onOpenSearch = { pushScreen(AppScreen.Search) },
+                                                    onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
+                                                    onLoadMoreTrending = viewModel::loadMoreHomeTracks,
+                                                    bottomContentPadding = listBottomPadding
+                                                )
+                                            }
 
-                                            MainTab.TRENDS -> TrendsScreen(
-                                                state = trendsState,
-                                                currentTrackId = activeTrackId,
-                                                likedTrackIds = likedTrackIds,
-                                                downloadedTrackIds = downloadedTrackIds,
-                                                onSelectGenre = { genre -> viewModel.loadTrendsFeed(genre = genre) },
-                                                onSelectTime = { time -> viewModel.loadTrendsFeed(time = time) },
-                                                onRetry = { viewModel.loadTrendsFeed() },
-                                                onPlayTrackList = viewModel::playTrackList,
-                                                onTrackMoreClick = { optionsTrack = it },
-                                                onLoadMore = viewModel::loadMoreTrendsTracks,
-                                                bottomContentPadding = listBottomPadding
-                                            )
+                                            MainTab.TRENDS -> {
+                                                val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
+                                                TrendsScreen(
+                                                    state = trendsState,
+                                                    currentTrackId = activeTrackId,
+                                                    likedTrackIds = likedTrackIds,
+                                                    downloadedTrackIds = downloadedTrackIds,
+                                                    onSelectGenre = { genre -> viewModel.loadTrendsFeed(genre = genre) },
+                                                    onSelectTime = { time -> viewModel.loadTrendsFeed(time = time) },
+                                                    onRetry = { viewModel.loadTrendsFeed() },
+                                                    onPlayTrackList = viewModel::playTrackList,
+                                                    onTrackMoreClick = { optionsTrack = it },
+                                                    onLoadMore = viewModel::loadMoreTrendsTracks,
+                                                    bottomContentPadding = listBottomPadding
+                                                )
+                                            }
 
-                                            MainTab.OWNER -> OwnerScreen(
-                                                preferences = prefs,
-                                                likedTracks = likedTracks,
-                                                listenHistory = listenHistory,
-                                                localPlaylistCount = localPlaylists.size,
-                                                localAudioCount = localAudioTracks.size,
-                                                downloadedCount = downloadedTracks.size,
-                                                downloadedTotalBytes = downloadedTotalBytes,
-                                                downloadedTrackIds = downloadedTrackIds,
-                                                subscribedArtists = subscribedArtists,
-                                                currentTrackId = activeTrackId,
-                                                isPlaying = isPlaying,
-                                                likedTrackIds = likedTrackIds,
-                                                onUpdateOwnerProfile = viewModel::setOwnerProfile,
-                                                onToggleCoverAdaptiveTheme = viewModel::setCoverAdaptiveTheme,
-                                                onOpenSettings = { pushScreen(AppScreen.Settings) },
-                                                onOpenLiked = {
-                                                    viewModel.openSpecialLibraryCollection("LIKED")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenHistory = {
-                                                    viewModel.openSpecialLibraryCollection("HISTORY")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenDownloads = {
-                                                    viewModel.openSpecialLibraryCollection("DOWNLOADS")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenLibrary = { activeTab = MainTab.LIBRARY },
-                                                onOpenLocalAudio = {
-                                                    viewModel.openSpecialLibraryCollection("LOCAL_AUDIO")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenArtist = { artist ->
-                                                    viewModel.openArtist(artist.id, artist.source, artist.name)
-                                                    pushScreen(AppScreen.ArtistDetail)
-                                                },
-                                                onPlayTrackList = viewModel::playTrackList,
-                                                onTrackMoreClick = { optionsTrack = it },
-                                                bottomContentPadding = listBottomPadding
-                                            )
+                                            MainTab.OWNER -> {
+                                                val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+                                                val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
+                                                val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
+                                                val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
+                                                val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+                                                val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
+                                                val subscribedArtists by viewModel.subscribedArtists.collectAsStateWithLifecycle()
+                                                OwnerScreen(
+                                                    preferences = prefs,
+                                                    likedTracks = likedTracks,
+                                                    listenHistory = listenHistory,
+                                                    localPlaylistCount = localPlaylists.size,
+                                                    localAudioCount = localAudioTracks.size,
+                                                    downloadedCount = downloadedTracks.size,
+                                                    downloadedTotalBytes = downloadedTotalBytes,
+                                                    downloadedTrackIds = downloadedTrackIds,
+                                                    subscribedArtists = subscribedArtists,
+                                                    currentTrackId = activeTrackId,
+                                                    isPlaying = isPlaying,
+                                                    likedTrackIds = likedTrackIds,
+                                                    onUpdateOwnerProfile = viewModel::setOwnerProfile,
+                                                    onToggleCoverAdaptiveTheme = viewModel::setCoverAdaptiveTheme,
+                                                    onOpenSettings = { pushScreen(AppScreen.Settings) },
+                                                    onOpenLiked = {
+                                                        viewModel.openSpecialLibraryCollection("LIKED")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenHistory = {
+                                                        viewModel.openSpecialLibraryCollection("HISTORY")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenDownloads = {
+                                                        viewModel.openSpecialLibraryCollection("DOWNLOADS")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenLibrary = { activeTab = MainTab.LIBRARY },
+                                                    onOpenLocalAudio = {
+                                                        viewModel.openSpecialLibraryCollection("LOCAL_AUDIO")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenArtist = { artist ->
+                                                        viewModel.openArtist(artist.id, artist.source, artist.name)
+                                                        pushScreen(AppScreen.ArtistDetail)
+                                                    },
+                                                    onPlayTrackList = viewModel::playTrackList,
+                                                    onTrackMoreClick = { optionsTrack = it },
+                                                    bottomContentPadding = listBottomPadding
+                                                )
+                                            }
 
-                                            MainTab.LIBRARY -> LibraryScreen(
-                                                likedCount = likedTracks.size,
-                                                historyCount = listenHistory.size,
-                                                localAudioCount = localAudioTracks.size,
-                                                downloadedCount = downloadedTracks.size,
-                                                downloadedTotalBytes = downloadedTotalBytes,
-                                                bookmarkedPlaylists = bookmarkedPlaylists,
-                                                localPlaylists = localPlaylists,
-                                                onOpenLikedTracks = {
-                                                    viewModel.openSpecialLibraryCollection("LIKED")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenHistory = {
-                                                    viewModel.openSpecialLibraryCollection("HISTORY")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenDownloads = {
-                                                    viewModel.openSpecialLibraryCollection("DOWNLOADS")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenLocalAudio = {
-                                                    viewModel.openSpecialLibraryCollection("LOCAL_AUDIO")
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
-                                                onOpenBookmarkedPlaylist = { pl ->
-                                                    viewModel.openRemotePlaylist(pl)
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onOpenLocalPlaylist = { pl ->
-                                                    viewModel.openLocalPlaylist(pl)
-                                                    pushScreen(AppScreen.PlaylistDetail)
-                                                },
-                                                onCreatePlaylist = { name -> viewModel.createLocalPlaylist(name) },
-                                                onRenamePlaylist = viewModel::renameLocalPlaylist,
-                                                onDeletePlaylist = viewModel::deleteLocalPlaylist,
-                                                bottomContentPadding = listBottomPadding
-                                            )
+                                            MainTab.LIBRARY -> {
+                                                val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+                                                val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
+                                                val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
+                                                val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+                                                val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
+                                                val bookmarkedPlaylists by viewModel.bookmarkedPlaylists.collectAsStateWithLifecycle()
+                                                val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
+                                                LibraryScreen(
+                                                    likedCount = likedTracks.size,
+                                                    historyCount = listenHistory.size,
+                                                    localAudioCount = localAudioTracks.size,
+                                                    downloadedCount = downloadedTracks.size,
+                                                    downloadedTotalBytes = downloadedTotalBytes,
+                                                    bookmarkedPlaylists = bookmarkedPlaylists,
+                                                    localPlaylists = localPlaylists,
+                                                    onOpenLikedTracks = {
+                                                        viewModel.openSpecialLibraryCollection("LIKED")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenHistory = {
+                                                        viewModel.openSpecialLibraryCollection("HISTORY")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenDownloads = {
+                                                        viewModel.openSpecialLibraryCollection("DOWNLOADS")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenLocalAudio = {
+                                                        viewModel.openSpecialLibraryCollection("LOCAL_AUDIO")
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
+                                                    onOpenBookmarkedPlaylist = { pl ->
+                                                        viewModel.openRemotePlaylist(pl)
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onOpenLocalPlaylist = { pl ->
+                                                        viewModel.openLocalPlaylist(pl)
+                                                        pushScreen(AppScreen.PlaylistDetail)
+                                                    },
+                                                    onCreatePlaylist = { name -> viewModel.createLocalPlaylist(name) },
+                                                    onRenamePlaylist = viewModel::renameLocalPlaylist,
+                                                    onDeletePlaylist = viewModel::deleteLocalPlaylist,
+                                                    bottomContentPadding = listBottomPadding
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
-                                AppScreen.Search -> SearchScreen(
-                                    state = searchState,
-                                    searchHistory = searchHistory,
-                                    currentTrackId = activeTrackId,
-                                    likedTrackIds = likedTrackIds,
-                                    downloadedTrackIds = downloadedTrackIds,
-                                    subscribedArtistIds = subscribedArtistIds,
-                                    onBack = ::popScreen,
-                                    onQueryChange = viewModel::onSearchQueryChanged,
-                                    onSearch = { q -> viewModel.executeSearch(q) },
-                                    onSelectFilter = viewModel::onSearchFilterSelected,
-                                    onLoadMoreTracks = viewModel::loadMoreSearchTracks,
-                                    onDeleteHistoryItem = viewModel::deleteSearchHistoryItem,
-                                    onClearHistory = viewModel::clearSearchHistory,
-                                    onPlayTrackList = viewModel::playTrackList,
-                                    onTrackMoreClick = { optionsTrack = it },
-                                    onOpenArtist = { artist ->
-                                        viewModel.openArtist(artist.id, artist.source, artist.name)
-                                        pushScreen(AppScreen.ArtistDetail)
-                                    },
-                                    onToggleSubscribe = viewModel::toggleSubscribe,
-                                    onOpenPlaylist = { pl ->
-                                        viewModel.openRemotePlaylist(pl)
-                                        pushScreen(AppScreen.PlaylistDetail)
-                                    },
-                                    bottomContentPadding = listBottomPadding
-                                )
+                                AppScreen.Search -> {
+                                    val searchState by viewModel.searchState.collectAsStateWithLifecycle()
+                                    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+                                    val subscribedArtistIds by viewModel.subscribedArtistIds.collectAsStateWithLifecycle()
+                                    SearchScreen(
+                                        state = searchState,
+                                        searchHistory = searchHistory,
+                                        currentTrackId = activeTrackId,
+                                        likedTrackIds = likedTrackIds,
+                                        downloadedTrackIds = downloadedTrackIds,
+                                        subscribedArtistIds = subscribedArtistIds,
+                                        onBack = ::popScreen,
+                                        onQueryChange = viewModel::onSearchQueryChanged,
+                                        onSearch = { q -> viewModel.executeSearch(q) },
+                                        onSelectFilter = viewModel::onSearchFilterSelected,
+                                        onLoadMoreTracks = viewModel::loadMoreSearchTracks,
+                                        onDeleteHistoryItem = viewModel::deleteSearchHistoryItem,
+                                        onClearHistory = viewModel::clearSearchHistory,
+                                        onPlayTrackList = viewModel::playTrackList,
+                                        onTrackMoreClick = { optionsTrack = it },
+                                        onOpenArtist = { artist ->
+                                            viewModel.openArtist(artist.id, artist.source, artist.name)
+                                            pushScreen(AppScreen.ArtistDetail)
+                                        },
+                                        onToggleSubscribe = viewModel::toggleSubscribe,
+                                        onOpenPlaylist = { pl ->
+                                            viewModel.openRemotePlaylist(pl)
+                                            pushScreen(AppScreen.PlaylistDetail)
+                                        },
+                                        bottomContentPadding = listBottomPadding
+                                    )
+                                }
 
-                                AppScreen.Settings -> SettingsScreen(
-                                    preferences = prefs,
-                                    cacheSizeBytes = cacheSizeBytes,
-                                    downloadedCount = downloadedTracks.size,
-                                    downloadedTotalBytes = downloadedTotalBytes,
-                                    onBack = ::popScreen,
-                                    onThemeModeChange = viewModel::setThemeMode,
-                                    onAuraModeChange = viewModel::setAuraModeEnabled,
-                                    onCoverAdaptiveThemeChange = viewModel::setCoverAdaptiveTheme,
-                                    onAmoledChange = viewModel::setAmoledBlack,
-                                    onDynamicColorChange = viewModel::setDynamicColor,
-                                    onAudioQualityChange = viewModel::setAudioQuality,
-                                    onAudioFormatChange = viewModel::setAudioFormat,
-                                    onSponsorBlockChange = viewModel::setSponsorBlockEnabled,
-                                    onRadioAutoplayChange = viewModel::setRadioAutoplayEnabled,
-                                    onEqPresetChange = viewModel::setEqPreset,
-                                    onAutoplayChange = viewModel::setAutoplayNext,
-                                    onPauseListenHistoryChange = viewModel::setPauseListenHistory,
-                                    onPauseSearchHistoryChange = viewModel::setPauseSearchHistory,
-                                    onClearListenHistory = viewModel::clearListenHistory,
-                                    onClearSearchHistory = viewModel::clearSearchHistory,
-                                    onClearCache = viewModel::clearAppCache,
-                                    onOpenDownloads = {
-                                        viewModel.openSpecialLibraryCollection("DOWNLOADS")
-                                        pushScreen(AppScreen.PlaylistDetail)
-                                    },
-                                    bottomContentPadding = listBottomPadding
-                                )
+                                AppScreen.Settings -> {
+                                    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
+                                    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+                                    val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
+                                    SettingsScreen(
+                                        preferences = prefs,
+                                        cacheSizeBytes = cacheSizeBytes,
+                                        downloadedCount = downloadedTracks.size,
+                                        downloadedTotalBytes = downloadedTotalBytes,
+                                        onBack = ::popScreen,
+                                        onThemeModeChange = viewModel::setThemeMode,
+                                        onAuraModeChange = viewModel::setAuraModeEnabled,
+                                        onCoverAdaptiveThemeChange = viewModel::setCoverAdaptiveTheme,
+                                        onAmoledChange = viewModel::setAmoledBlack,
+                                        onDynamicColorChange = viewModel::setDynamicColor,
+                                        onAudioQualityChange = viewModel::setAudioQuality,
+                                        onAudioFormatChange = viewModel::setAudioFormat,
+                                        onSponsorBlockChange = viewModel::setSponsorBlockEnabled,
+                                        onRadioAutoplayChange = viewModel::setRadioAutoplayEnabled,
+                                        onEqPresetChange = viewModel::setEqPreset,
+                                        onAutoplayChange = viewModel::setAutoplayNext,
+                                        onPauseListenHistoryChange = viewModel::setPauseListenHistory,
+                                        onPauseSearchHistoryChange = viewModel::setPauseSearchHistory,
+                                        onClearListenHistory = viewModel::clearListenHistory,
+                                        onClearSearchHistory = viewModel::clearSearchHistory,
+                                        onClearCache = viewModel::clearAppCache,
+                                        onOpenDownloads = {
+                                            viewModel.openSpecialLibraryCollection("DOWNLOADS")
+                                            pushScreen(AppScreen.PlaylistDetail)
+                                        },
+                                        bottomContentPadding = listBottomPadding
+                                    )
+                                }
 
                                 AppScreen.ArtistDetail -> {
+                                    val artistDetailState by viewModel.artistDetailState.collectAsStateWithLifecycle()
+                                    val subscribedArtists by viewModel.subscribedArtists.collectAsStateWithLifecycle()
+                                    val subscribedArtistIds by viewModel.subscribedArtistIds.collectAsStateWithLifecycle()
+                                    val subscriptionGroups by viewModel.subscriptionGroups.collectAsStateWithLifecycle()
                                     val artistId = artistDetailState.artist?.id.orEmpty()
                                     val currentGroup = subscribedArtists.firstOrNull { it.artistId == artistId }?.groupName.orEmpty()
                                     ArtistDetailScreen(
@@ -909,6 +929,12 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 }
 
                                 AppScreen.PlaylistDetail -> {
+                                    val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
+                                    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
+                                    val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
+                                    val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
+                                    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
+                                    val bookmarkedPlaylistIds by viewModel.bookmarkedPlaylistIds.collectAsStateWithLifecycle()
                                     val localId = playlistDetailState.localPlaylistId
                                     val localTracksFlow = remember(localId) {
                                         if (localId != null) viewModel.observeTracksForLocalPlaylist(localId) else null
@@ -1040,6 +1066,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             ) + fadeOut(tween(180))
         ) {
             val fullPlaybackState by viewModel.playbackState.collectAsStateWithLifecycle()
+            val fullDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
             val fullActiveTrackId = fullPlaybackState.currentTrack?.id
             FullPlayerOverlay(
                 playbackEngine = viewModel.playbackEngine,
@@ -1049,7 +1076,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 radioAutoplayEnabled = prefs.radioAutoplayEnabled,
                 isLiked = fullActiveTrackId != null && likedTrackIds.contains(fullActiveTrackId),
                 isDownloaded = fullActiveTrackId != null && downloadedTrackIds.contains(fullActiveTrackId),
-                downloadProgress = fullActiveTrackId?.let { downloadProgress[it] },
+                downloadProgress = fullActiveTrackId?.let { fullDownloadProgress[it] },
                 onCollapse = { isFullPlayerExpanded = false },
                 onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
                 onSkipNext = { viewModel.playbackEngine.skipNext() },
@@ -1102,11 +1129,12 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     // Track Options Sheet
     optionsTrack?.let { track ->
         val isTrackDownloaded = downloadedTrackIds.contains(track.id)
+        val sheetDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
         TrackOptionsBottomSheet(
             track = track,
             isLiked = likedTrackIds.contains(track.id),
             isDownloaded = isTrackDownloaded,
-            downloadProgress = downloadProgress[track.id],
+            downloadProgress = sheetDownloadProgress[track.id],
             onDismiss = { optionsTrack = null },
             onPlayNext = { viewModel.playNext(track) },
             onAddToQueue = { viewModel.addToQueue(track) },
@@ -1130,6 +1158,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
     // Add to Playlist Sheet
     addToPlaylistTrack?.let { track ->
+        val localPlaylists by viewModel.localPlaylists.collectAsStateWithLifecycle()
         AddToPlaylistBottomSheet(
             playlists = localPlaylists,
             onDismiss = { addToPlaylistTrack = null },
@@ -1291,21 +1320,34 @@ private fun FloatingNavigationIsland(
                             selected -> wavePalette.wavePrimary.copy(alpha = 0.42f)
                             else -> Color.Transparent
                         }
-                        val pillBg by animateColorAsState(
-                            targetValue = targetPillBg,
-                            animationSpec = tween(220),
-                            label = "nav_pill_bg"
-                        )
-                        val iconTint by animateColorAsState(
-                            targetValue = if (selected) selectedColor else unselectedColor,
-                            animationSpec = tween(200),
-                            label = "nav_icon_tint"
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.10f else 0.95f,
-                            animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                            label = "nav_icon_scale"
-                        )
+                        val targetTint = if (selected) selectedColor else unselectedColor
+                        val pillBg = if (perf.isLowRamDevice) {
+                            targetPillBg
+                        } else {
+                            animateColorAsState(
+                                targetValue = targetPillBg,
+                                animationSpec = tween(220),
+                                label = "nav_pill_bg"
+                            ).value
+                        }
+                        val iconTint = if (perf.isLowRamDevice) {
+                            targetTint
+                        } else {
+                            animateColorAsState(
+                                targetValue = targetTint,
+                                animationSpec = tween(200),
+                                label = "nav_icon_tint"
+                            ).value
+                        }
+                        val iconScale = if (perf.isLowRamDevice) {
+                            if (selected) 1.06f else 1.0f
+                        } else {
+                            animateFloatAsState(
+                                targetValue = if (selected) 1.10f else 0.95f,
+                                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                                label = "nav_icon_scale"
+                            ).value
+                        }
 
                         Column(
                             modifier = Modifier
@@ -1353,7 +1395,7 @@ private fun FloatingNavigationIsland(
                                 tint = iconTint,
                                 modifier = Modifier
                                     .size(21.dp)
-                                    .scale(iconScale)
+                                    .then(if (iconScale != 1f) Modifier.scale(iconScale) else Modifier)
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(

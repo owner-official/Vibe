@@ -121,11 +121,11 @@ fun ArtworkImage(
 ) {
     val context = LocalContext.current
     val perf = com.example.util.LocalPerformanceProfile.current
-    val upgradedUrl = remember(url) { ArtworkUrlHelper.upgrade(url) }
-    var activeUrl by remember(upgradedUrl) { mutableStateOf(upgradedUrl) }
-    val coilModel = remember(activeUrl) { ArtworkUrlHelper.toCoilModel(activeUrl) }
-    val isLocalFile = remember(activeUrl) { ArtworkUrlHelper.isLocalUri(activeUrl) }
     val decodePx = maxDecodePx ?: perf.artworkThumbnailMaxPx
+    val upgradedUrl = remember(url, decodePx) { ArtworkUrlHelper.upgrade(url, decodePx) }
+    var activeUrl by remember(upgradedUrl) { mutableStateOf(upgradedUrl) }
+    val coilModel = remember(activeUrl, decodePx) { ArtworkUrlHelper.toCoilModel(activeUrl, decodePx) }
+    val isLocalFile = remember(activeUrl) { ArtworkUrlHelper.isLocalUri(activeUrl) }
 
     if (coilModel == null) {
         Image(
@@ -186,35 +186,46 @@ fun SonoraPillChip(
     val effectiveUnselectedBg = if (auraMode) Color(0xFF0A101E).copy(alpha = 0.88f) else unselectedContainerColor
 
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "pill_press_scale"
-    )
-    val bgColor by animateColorAsState(
-        targetValue = if (selected) effectiveSelectedBg else effectiveUnselectedBg,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "pill_bg_color"
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (selected) effectiveSelectedContent else unselectedContentColor,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "pill_text_color"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = when {
-            selected && auraMode -> Color(0xFF38E8FF).copy(alpha = 0.72f)
-            selected -> effectiveSelectedBg
-            auraMode -> Color(0xFF38E8FF).copy(alpha = 0.22f)
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
-        },
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "pill_border_color"
-    )
+    val scale = if (!perf.isLowRamDevice) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.93f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "pill_press_scale"
+        ).value
+    } else 1f
+    val targetBg = if (selected) effectiveSelectedBg else effectiveUnselectedBg
+    val targetText = if (selected) effectiveSelectedContent else unselectedContentColor
+    val targetBorder = when {
+        selected && auraMode -> Color(0xFF38E8FF).copy(alpha = 0.72f)
+        selected -> effectiveSelectedBg
+        auraMode -> Color(0xFF38E8FF).copy(alpha = 0.22f)
+        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)
+    }
+    val bgColor = if (!perf.isLowRamDevice) {
+        animateColorAsState(
+            targetValue = targetBg,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "pill_bg_color"
+        ).value
+    } else targetBg
+    val textColor = if (!perf.isLowRamDevice) {
+        animateColorAsState(
+            targetValue = targetText,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "pill_text_color"
+        ).value
+    } else targetText
+    val borderColor = if (!perf.isLowRamDevice) {
+        animateColorAsState(
+            targetValue = targetBorder,
+            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            label = "pill_border_color"
+        ).value
+    } else targetBorder
 
     val pillShape = RoundedCornerShape(50)
     Surface(
@@ -228,10 +239,14 @@ fun SonoraPillChip(
             color = if (selected && !auraMode) Color.Transparent else borderColor
         ),
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (scale != 1f) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
             .then(
                 if (selected && !perf.isLowRamDevice) {
                     Modifier.shadow(
@@ -355,20 +370,7 @@ fun TrackListRow(
     onRemoveClick: (() -> Unit)? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.982f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "track_row_scale"
-    )
-    val titleColor by animateColorAsState(
-        targetValue = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        animationSpec = tween(220),
-        label = "track_row_title_color"
-    )
+    val titleColor = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
 
     val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     val perf = com.example.util.LocalPerformanceProfile.current
@@ -419,10 +421,6 @@ fun TrackListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .padding(vertical = 2.5.dp)
             .clip(rowShape)
             .then(rowBgModifier)
@@ -508,6 +506,7 @@ fun TrackListRow(
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = stringResource(R.string.cd_album_art),
+                maxDecodePx = 192,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
@@ -644,17 +643,19 @@ fun CompactTrackCard(
     cardWidth: Dp = 156.dp
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "compact_card_scale"
-    )
     val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     val perf = com.example.util.LocalPerformanceProfile.current
+    val scale = if (!perf.isLowRamDevice) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.96f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "compact_card_scale"
+        ).value
+    } else 1f
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
@@ -695,10 +696,14 @@ fun CompactTrackCard(
         ),
         modifier = Modifier
             .width(cardWidth)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (scale != 1f) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
             .then(
                 if (!perf.isLowRamDevice) {
                     Modifier.shadow(
@@ -731,6 +736,7 @@ fun CompactTrackCard(
                 ArtworkImage(
                     url = track.artworkUrl,
                     contentDescription = track.title,
+                    maxDecodePx = if (perf.isLowRamDevice) 260 else 360,
                     modifier = Modifier.fillMaxSize(),
                     shape = artShape
                 )
@@ -847,17 +853,19 @@ fun RemotePlaylistCard(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "playlist_card_scale"
-    )
     val auraMode = com.example.ui.theme.LocalAuraModeEnabled.current
     val perf = com.example.util.LocalPerformanceProfile.current
+    val scale = if (!perf.isLowRamDevice) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.96f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "playlist_card_scale"
+        ).value
+    } else 1f
     val cardShape = RoundedCornerShape(20.dp)
     Surface(
         onClick = onClick,
@@ -885,10 +893,14 @@ fun RemotePlaylistCard(
         ),
         modifier = modifier
             .width(168.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (scale != 1f) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
             .then(
                 if (!perf.isLowRamDevice) {
                     Modifier.shadow(
@@ -921,6 +933,7 @@ fun RemotePlaylistCard(
                 ArtworkImage(
                     url = playlist.artworkUrl,
                     contentDescription = playlist.name,
+                    maxDecodePx = if (perf.isLowRamDevice) 260 else 360,
                     modifier = Modifier.fillMaxSize(),
                     shape = artShape
                 )
@@ -988,22 +1001,29 @@ fun ArtistAvatarItem(
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "artist_avatar_scale"
-    )
+    val perf = com.example.util.LocalPerformanceProfile.current
+    val scale = if (!perf.isLowRamDevice) {
+        val isPressed by interactionSource.collectIsPressedAsState()
+        animateFloatAsState(
+            targetValue = if (isPressed) 0.94f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            ),
+            label = "artist_avatar_scale"
+        ).value
+    } else 1f
     Column(
         modifier = modifier
             .width(88.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(
+                if (scale != 1f) {
+                    Modifier.graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                } else Modifier
+            )
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interactionSource,
@@ -1019,6 +1039,7 @@ fun ArtistAvatarItem(
             ArtworkImage(
                 url = artist.avatarUrl,
                 contentDescription = artist.name,
+                maxDecodePx = 200,
                 modifier = Modifier
                     .size(68.dp)
                     .then(

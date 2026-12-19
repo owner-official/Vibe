@@ -33,10 +33,10 @@ data class DevicePerformanceProfile(
             enableAmbientAnimations = true,
             coilMemoryCachePercent = 0.20,
             coilDiskCacheBytes = 100L * 1024L * 1024L,
-            coilCrossfadeMs = 180,
+            coilCrossfadeMs = 120,
             allowRgb565 = false,
-            artworkThumbnailMaxPx = 512,
-            backdropBlurSourcePx = 220,
+            artworkThumbnailMaxPx = 360,
+            backdropBlurSourcePx = 160,
             httpCacheBytes = 40L * 1024L * 1024L,
             exoMinBufferMs = 45_000,
             exoMaxBufferMs = 150_000,
@@ -47,14 +47,14 @@ data class DevicePerformanceProfile(
             isLowRamDevice = true,
             supportsCheapBlur = false,
             enableAmbientAnimations = false,
-            coilMemoryCachePercent = 0.12,
+            coilMemoryCachePercent = 0.14,
             coilDiskCacheBytes = 40L * 1024L * 1024L,
             coilCrossfadeMs = 0,
             allowRgb565 = true,
-            artworkThumbnailMaxPx = 300,
-            backdropBlurSourcePx = 128,
+            artworkThumbnailMaxPx = 240,
+            backdropBlurSourcePx = 96,
             httpCacheBytes = 20L * 1024L * 1024L,
-            exoMinBufferMs = 30_000,
+            exoMinBufferMs = 25_000,
             exoMaxBufferMs = 95_000,
             exoBackBufferMs = 10_000
         )
@@ -77,10 +77,10 @@ data class DevicePerformanceProfile(
             sdkInt: Int = Build.VERSION.SDK_INT
         ): DevicePerformanceProfile {
             val totalRamMb = if (totalRamBytes > 0L) totalRamBytes / (1024L * 1024L) else 0L
-            // Include 4GB RAM / budget-SoC phones (e.g. Samsung Galaxy F13/A13/M13) where heavy
-            // RenderEffect blurs, ARGB_8888 artwork bitmaps, and 60fps shader shadows cause hangs.
+            // Include 4 GB and 6 GB budget/mid-budget phones (e.g. Samsung Galaxy F13/A13/M13) where
+            // RenderEffect blurs, ARGB_8888 bitmaps, and heavy ambient loops cause frame drops.
             val constrained = isSystemLowRam ||
-                (totalRamMb in 1L..4_450L) ||
+                (totalRamMb in 1L..5_800L) ||
                 (memoryClassMb in 1..224) ||
                 (cpuCores in 1..4)
             return if (constrained) {

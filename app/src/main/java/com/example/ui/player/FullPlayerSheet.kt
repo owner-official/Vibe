@@ -577,17 +577,22 @@ fun FullPlayerOverlay(
                                                 }
                                             )
                                         }
-                                        .shadow(
-                                            elevation = 32.dp,
-                                            shape = coverShape,
-                                            ambientColor = accentGlow.copy(alpha = 0.48f),
-                                            spotColor = Color.Black.copy(alpha = 0.88f),
-                                            clip = false
+                                        .then(
+                                            if (!perf.isLowRamDevice) {
+                                                Modifier.shadow(
+                                                    elevation = 32.dp,
+                                                    shape = coverShape,
+                                                    ambientColor = accentGlow.copy(alpha = 0.48f),
+                                                    spotColor = Color.Black.copy(alpha = 0.88f),
+                                                    clip = false
+                                                )
+                                            } else Modifier
                                         )
                                 ) {
                                     ArtworkImage(
                                         url = track.artworkUrl,
                                         contentDescription = track.title,
+                                        maxDecodePx = if (perf.isLowRamDevice) 640 else 1080,
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .border(

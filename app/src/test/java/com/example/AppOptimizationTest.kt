@@ -47,6 +47,16 @@ class AppOptimizationTest {
         assertFalse(galaxyF13_4Gb.supportsCheapBlur)
         assertFalse(galaxyF13_4Gb.enableAmbientAnimations)
 
+        val galaxyF13_6Gb = DevicePerformanceProfile.classify(
+            isSystemLowRam = false,
+            totalRamBytes = 5600L * 1024L * 1024L,
+            memoryClassMb = 256,
+            cpuCores = 8,
+            sdkInt = Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        )
+        assertTrue(galaxyF13_6Gb.isLowRamDevice)
+        assertTrue(galaxyF13_6Gb.allowRgb565)
+
         val flagship8Gb = DevicePerformanceProfile.classify(
             isSystemLowRam = false,
             totalRamBytes = 8L * 1024L * 1024L * 1024L,

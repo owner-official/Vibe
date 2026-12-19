@@ -126,10 +126,14 @@ fun MiniPlayerBar(
     val sharedPillModifier = modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
-        .graphicsLayer {
-            translationX = animatedOffsetX * 0.32f
-            translationY = animatedOffsetY * 0.28f
-        }
+        .then(
+            if (animatedOffsetX != 0f || animatedOffsetY != 0f) {
+                Modifier.graphicsLayer {
+                    translationX = animatedOffsetX * 0.32f
+                    translationY = animatedOffsetY * 0.28f
+                }
+            } else Modifier
+        )
         .testTag("mini_player_bar")
 
     val innerContent: @Composable BoxScope.() -> Unit = {
@@ -392,13 +396,8 @@ fun MiniPlayerBar(
     }
 
     if (auraModeEnabled) {
-        val amplitude = rememberAudioAmplitude(
-            isPlaying = isActivelyPlaying,
-            audioSessionId = audioSessionId,
-            eqBands = playbackState.eqBands,
-            trackSeedKey = track.id
-        )
-        // Rich blurred aurora rainbow mist blended smoothly with song vibe in Aura Mode
+        // Rich blurred aurora rainbow mist blended smoothly with song vibe in Aura Mode;
+        // GeminiWavePill tracks SonoraAudioMeter + beat fallback internally with ZERO parent recompositions!
         val targetAuroraMix = remember(coverPalette, isActivelyPlaying, coverAdaptiveTheme) {
             if (!isActivelyPlaying) {
                 0.45f
@@ -409,13 +408,14 @@ fun MiniPlayerBar(
             }
         }
         GeminiWavePill(
-            amplitude = amplitude,
-            bassEnergy = amplitude,
+            amplitude = if (isActivelyPlaying) 0.45f else 0.04f,
+            bassEnergy = if (isActivelyPlaying) 0.50f else 0.04f,
             isPlaying = isActivelyPlaying,
             auroraMix = targetAuroraMix,
             outerGlowAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) wavePalette.wavePrimary else GeminiVividBlue,
             cornerRadius = 28.dp,
             useRealtimeAudioMeter = true,
+            trackSeedKey = track.id,
             modifier = sharedPillModifier,
             content = innerContent
         )

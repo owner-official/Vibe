@@ -89,6 +89,7 @@ fun ArtistDetailScreen(
     BackHandler(onBack = onBack)
     var showGroupDialog by remember { mutableStateOf(false) }
 
+    val perf = com.example.util.LocalPerformanceProfile.current
     val artist = state.artist
 
     LazyColumn(
@@ -107,6 +108,7 @@ fun ArtistDetailScreen(
                 ArtworkImage(
                     url = artist?.coverUrl ?: artist?.avatarUrl,
                     contentDescription = artist?.name,
+                    maxDecodePx = if (perf.isLowRamDevice) 480 else 720,
                     modifier = Modifier.fillMaxSize(),
                     shape = RoundedCornerShape(0.dp),
                     fallbackDrawable = R.drawable.img_hero_music_banner
@@ -151,9 +153,10 @@ fun ArtistDetailScreen(
                     ArtworkImage(
                         url = artist?.avatarUrl,
                         contentDescription = artist?.name,
+                        maxDecodePx = 280,
                         modifier = Modifier
                             .size(80.dp)
-                            .shadow(12.dp, CircleShape)
+                            .then(if (!perf.isLowRamDevice) Modifier.shadow(12.dp, CircleShape) else Modifier)
                             .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f), CircleShape),
                         shape = CircleShape
                     )
@@ -490,6 +493,7 @@ fun PlaylistDetailScreen(
                         )
                         .padding(16.dp)
                 ) {
+                    val detailPerf = com.example.util.LocalPerformanceProfile.current
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
@@ -497,9 +501,10 @@ fun PlaylistDetailScreen(
                         ArtworkImage(
                             url = state.artworkUrl ?: resolvedTracks.firstOrNull()?.artworkUrl,
                             contentDescription = state.title,
+                            maxDecodePx = if (detailPerf.isLowRamDevice) 320 else 480,
                             modifier = Modifier
                                 .size(112.dp)
-                                .shadow(12.dp, RoundedCornerShape(18.dp))
+                                .then(if (!detailPerf.isLowRamDevice) Modifier.shadow(12.dp, RoundedCornerShape(18.dp)) else Modifier)
                                 .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(18.dp)),
                             shape = RoundedCornerShape(18.dp)
                         )

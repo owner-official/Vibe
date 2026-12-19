@@ -24,10 +24,11 @@ object ArtworkUrlHelper {
 
     /**
      * Converts an artwork string into the fastest, most reliable Coil data model:
-     * a direct [File] for local offline covers (`file://` or `/...`), or an upgraded URL string.
+     * a direct [File] for local offline covers (`file://` or `/...`), or a size-tuned URL string.
      */
-    fun toCoilModel(rawUrl: String?): Any? {
-        val upgraded = upgrade(rawUrl) ?: return null
+    @JvmOverloads
+    fun toCoilModel(rawUrl: String?, targetMaxPx: Int = 1080): Any? {
+        val upgraded = upgrade(rawUrl, targetMaxPx) ?: return null
         if (upgraded.startsWith("file://", ignoreCase = true)) {
             val filePath = upgraded.removePrefix("file://").removePrefix("FILE://")
             val file = File(filePath)
@@ -36,7 +37,8 @@ object ArtworkUrlHelper {
         return upgraded
     }
 
-    fun upgrade(rawUrl: String?): String? {
+    @JvmOverloads
+    fun upgrade(rawUrl: String?, targetMaxPx: Int = 1080): String? {
         val raw = rawUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
 
         // Preserve local offline cover art & content URIs untouched!
@@ -58,6 +60,8 @@ object ArtworkUrlHelper {
             raw
         }
 
+        val isThumbnailRequest = targetMaxPx <= 420
+
         // 1. Google / YouTube Music FIFE artwork & artist avatars
         if (url.contains("lh3.googleusercontent.com", ignoreCase = true) ||
             url.contains("yt3.googleusercontent.com", ignoreCase = true) ||
@@ -69,16 +73,27 @@ object ArtworkUrlHelper {
                 val base = url.substring(0, eqIdx)
                 val params = url.substring(eqIdx + 1)
                 return if (params.contains("-c-k") || url.contains("yt3.", ignoreCase = true)) {
-                    "$base=s800-c-k-c0x00ffffff-no-rj"
+                    val avatarSize = when {
+                        targetMaxPx <= 220 -> 200
+                        isThumbnailRequest -> 320
+                        else -> 800
+                    }
+                    "$base=s$avatarSize-c-k-c0x00ffffff-no-rj"
                 } else {
-                    "$base=w1080-h1080-l95-rj"
+                    val thumbSize = when {
+                        targetMaxPx <= 220 -> 240
+                        isThumbnailRequest -> 360
+                        else -> 1080
+                    }
+                    val jpegQ = if (isThumbnailRequest) 84 else 95
+                    "$base=w$thumbSize-h$thumbSize-l$jpegQ-rj"
                 }
             }
             return url
         }
 
-        // 2. YouTube Video thumbnails (upgrade default/mq/hq/sd to HD maxresdefault.jpg;
-        //    ArtworkImage handles instant fallback to sddefault/hqdefault if a track lacks maxres)
+        // 2. YouTube Video thumbnails: lists use hqdefault.jpg (always exists -> zero 404 retry storms & 12x smaller);
+        //    full-screen hero art keeps maxresdefault.jpg with graceful fallback.
         val ytMatch = ytimgPathRegex.matchEntire(url)
         if (ytMatch != null) {
             val videoId = ytMatch.groupValues[3]
@@ -88,25 +103,34 @@ object ArtworkUrlHelper {
                     file.startsWith("mqdefault") ||
                     file.startsWith("hqdefault") ||
                     file.startsWith("sddefault") ||
-                    file.startsWith("hq720"))
+                    file.startsWith("hq720") ||
+                    file.startsWith("maxresdefault"))
             ) {
-                return "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
+                val variant = when {
+                    targetMaxPx <= 220 -> "mqdefault.jpg"
+                    isThumbnailRequest -> "hqdefault.jpg"
+                    else -> "maxresdefault.jpg"
+                }
+                return "https://i.ytimg.com/vi/$videoId/$variant"
             }
         }
 
-        // 3. JioSaavn CDN thumbnails -> crisp 500x500
+        // 3. JioSaavn CDN thumbnails -> 150x150 for list rows/miniplayer, crisp 500x500 for cards/hero
         if (url.contains("saavncdn.com", ignoreCase = true)) {
-            return saavnSmallSizeRegex.replace(url) { mr -> "${mr.groupValues[1]}500x500" }
+            val saavnSize = if (targetMaxPx <= 220) "150x150" else "500x500"
+            return saavnSmallSizeRegex.replace(url) { mr -> "${mr.groupValues[1]}$saavnSize" }
         }
 
-        // 4. Apple Music / iTunes artwork -> 800x800bb
+        // 4. Apple Music / iTunes artwork -> 300x300bb for thumbnails, 800x800bb for hero
         if (url.contains("mzstatic.com", ignoreCase = true)) {
-            return itunesSizeRegex.replace(url, "/800x800bb.")
+            val itunesSize = if (isThumbnailRequest) "/300x300bb." else "/800x800bb."
+            return itunesSizeRegex.replace(url, itunesSize)
         }
 
-        // 5. Deezer CDN artwork -> 1000x1000
+        // 5. Deezer CDN artwork -> 250x250 for thumbnails, 1000x1000 for hero
         if (url.contains("dzcdn.net", ignoreCase = true)) {
-            return deezerSizeRegex.replace(url, "/1000x1000-")
+            val deezerSize = if (isThumbnailRequest) "/250x250-" else "/1000x1000-"
+            return deezerSizeRegex.replace(url, deezerSize)
         }
 
         return url

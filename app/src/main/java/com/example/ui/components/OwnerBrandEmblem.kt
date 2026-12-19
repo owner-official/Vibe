@@ -139,6 +139,8 @@ fun OwnerRgbLogoOrb(
         }
     }
 
+    val scratchColors = remember(spectrum) { MutableList(spectrum.size) { Color.Transparent } }
+
     Box(
         modifier = modifier
             .size(size)
@@ -153,15 +155,18 @@ fun OwnerRgbLogoOrb(
                 val coronaRadius = baseRadius * (1.38f + 0.08f * breathPulse)
                 if (auraModeEnabled) {
                     rotate(degrees = spinDeg, pivot = center) {
-                        val glowLayers = if (perf.enableAmbientAnimations) 4 else 2
+                        val glowLayers = if (perf.enableAmbientAnimations) 2 else 1
                         for (layer in 0 until glowLayers) {
-                            val frac = layer.toFloat() / (glowLayers - 1).coerceAtLeast(1).toFloat()
-                            val r = baseRadius * (1.02f + frac * 0.24f)
-                            val strokePx = baseRadius * (0.14f + frac * 0.14f)
-                            val alpha = ((1f - frac).pow(1.65f) * 0.34f * breathPulse * boost).coerceIn(0f, 0.42f)
+                            val frac = layer.toFloat() / glowLayers.coerceAtLeast(1).toFloat()
+                            val r = baseRadius * (1.03f + frac * 0.22f)
+                            val strokePx = baseRadius * (0.16f + frac * 0.16f)
+                            val alpha = ((1f - frac * 0.6f) * 0.34f * breathPulse * boost).coerceIn(0f, 0.42f)
+                            for (idx in spectrum.indices) {
+                                scratchColors[idx] = spectrum[idx].copy(alpha = alpha)
+                            }
                             drawCircle(
                                 brush = Brush.sweepGradient(
-                                    colors = spectrum.map { it.copy(alpha = alpha) },
+                                    colors = scratchColors,
                                     center = center
                                 ),
                                 radius = r,
@@ -172,49 +177,43 @@ fun OwnerRgbLogoOrb(
                     }
                 }
 
-                // 2. Three staggered soft-blurred RGB waves expanding smoothly out from underneath the boundary (Aura Mode only)
+                // 2. Two staggered soft-blurred RGB waves expanding smoothly out from underneath the boundary (Aura Mode only)
                 if (auraModeEnabled && showWaves && perf.enableAmbientAnimations) {
-                    val waveCount = 3
-                    val maxSpread = baseRadius * if (isPlaying) 0.64f else 0.48f
+                    val waveCount = 2
+                    val maxSpread = baseRadius * if (isPlaying) 0.60f else 0.44f
 
                     for (i in 0 until waveCount) {
                         val t = (wavePhase + i.toFloat() / waveCount) % 1f
                         val waveRadius = baseRadius * 0.96f + maxSpread * t
                         val fadeIn = (t / 0.14f).coerceIn(0f, 1f)
                         val fadeOut = (1f - t).pow(2.0f)
-                        val peakAlpha = (fadeIn * fadeOut * 0.56f * boost * breathPulse).coerceIn(0f, 0.65f)
+                        val peakAlpha = (fadeIn * fadeOut * 0.54f * boost * breathPulse).coerceIn(0f, 0.62f)
                         if (peakAlpha <= 0.01f) continue
 
-                        rotate(degrees = spinDeg + i * 120f, pivot = center) {
-                            // Outer soft blurred feather
+                        rotate(degrees = spinDeg + i * 180f, pivot = center) {
+                            for (idx in spectrum.indices) {
+                                scratchColors[idx] = spectrum[idx].copy(alpha = peakAlpha * 0.40f)
+                            }
                             drawCircle(
                                 brush = Brush.sweepGradient(
-                                    colors = spectrum.map { it.copy(alpha = peakAlpha * 0.32f) },
+                                    colors = scratchColors,
                                     center = center
                                 ),
                                 radius = waveRadius,
                                 center = center,
-                                style = Stroke(width = (baseRadius * (0.24f + 0.08f * t)).coerceAtLeast(3.dp.toPx()))
+                                style = Stroke(width = (baseRadius * (0.20f + 0.07f * t)).coerceAtLeast(2.5.dp.toPx()))
                             )
-                            // Mid soft luminous wave body
+                            for (idx in spectrum.indices) {
+                                scratchColors[idx] = spectrum[idx].copy(alpha = peakAlpha * 0.80f)
+                            }
                             drawCircle(
                                 brush = Brush.sweepGradient(
-                                    colors = spectrum.map { it.copy(alpha = peakAlpha * 0.58f) },
+                                    colors = scratchColors,
                                     center = center
                                 ),
                                 radius = waveRadius,
                                 center = center,
-                                style = Stroke(width = (baseRadius * (0.11f + 0.04f * t)).coerceAtLeast(1.8.dp.toPx()))
-                            )
-                            // Bright silky crest
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    colors = spectrum.map { it.copy(alpha = peakAlpha * 0.85f) },
-                                    center = center
-                                ),
-                                radius = waveRadius,
-                                center = center,
-                                style = Stroke(width = 1.15.dp.toPx())
+                                style = Stroke(width = 1.2.dp.toPx())
                             )
                         }
                     }
