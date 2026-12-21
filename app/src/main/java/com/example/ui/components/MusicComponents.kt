@@ -386,11 +386,12 @@ fun TrackListRow(
         }
 
         val artShape = RoundedCornerShape(12.dp)
+        val perf = com.example.util.LocalPerformanceProfile.current
         Box(modifier = Modifier.size(54.dp)) {
             ArtworkImage(
                 url = track.artworkUrl,
                 contentDescription = stringResource(R.string.cd_album_art),
-                maxDecodePx = 192,
+                maxDecodePx = perf.artworkThumbnailMaxPx.coerceAtMost(192),
                 modifier = Modifier
                     .fillMaxSize()
                     .border(
@@ -550,7 +551,7 @@ fun CompactTrackCard(
                 ArtworkImage(
                     url = track.artworkUrl,
                     contentDescription = track.title,
-                    maxDecodePx = if (perf.isLowRamDevice) 260 else 360,
+                    maxDecodePx = perf.artworkThumbnailMaxPx,
                     modifier = Modifier.fillMaxSize(),
                     shape = artShape
                 )

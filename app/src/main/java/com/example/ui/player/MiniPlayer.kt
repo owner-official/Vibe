@@ -18,6 +18,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -208,18 +209,13 @@ fun MiniPlayerBar(
                             contentDescription = track.title,
                             modifier = Modifier.fillMaxSize(),
                             shape = artShape,
-                            maxDecodePx = 192
+                            maxDecodePx = perf.artworkThumbnailMaxPx.coerceAtMost(192)
                         )
                     }
 
                     Spacer(Modifier.width(12.dp))
 
-                    AnimatedContent(
-                        targetState = track,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
-                        modifier = Modifier.weight(1f),
-                        label = "mini_track_fade"
-                    ) { active ->
+                    val trackInfoBlock: @Composable (com.example.model.Track) -> Unit = { active ->
                         Column {
                             Text(
                                 text = active.title,
@@ -270,13 +266,43 @@ fun MiniPlayerBar(
                         }
                     }
 
+                    if (perf.isLowRamDevice) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            trackInfoBlock(track)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = track,
+                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                            modifier = Modifier.weight(1f),
+                            label = "mini_track_fade"
+                        ) { active ->
+                            trackInfoBlock(active)
+                        }
+                    }
+
                     Spacer(Modifier.width(4.dp))
 
-                    // Tactile Play / Pause Button (48.dp touch target)
+                    // Tactile Play / Pause Button (48.dp touch target, GPU-only spring bounce)
+                    val miniPlayInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
+                    val miniPlayScale by animateFloatAsState(
+                        targetValue = if (miniPlayPressed) 0.86f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "mini_play_press"
+                    )
                     IconButton(
                         onClick = onTogglePlayPause,
+                        interactionSource = miniPlayInteraction,
                         modifier = Modifier
                             .size(48.dp)
+                            .graphicsLayer {
+                                scaleX = miniPlayScale
+                                scaleY = miniPlayScale
+                            }
                             .testTag("mini_play_pause_button")
                     ) {
                         Box(
@@ -367,7 +393,7 @@ fun MiniPlayerBar(
                 wavePalette.wavePrimary
             } else GeminiVividBlue,
             cornerRadius = 28.dp,
-            useRealtimeAudioMeter = true,
+            useRealtimeAudioMeter = false,
             trackSeedKey = track.id,
             paused = isWavePaused,
             modifier = sharedPillModifier,

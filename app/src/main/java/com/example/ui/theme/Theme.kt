@@ -95,10 +95,12 @@ fun SonoraTheme(
     }
 
     val context = LocalContext.current
+    val perfProfile = remember(context) { DevicePerformanceProfile.detect(context) }
     val coverPalette = rememberAnimatedCoverPalette(
         artworkUrl = activeArtworkUrl,
         enabled = coverAdaptiveTheme,
-        isDark = isDark
+        isDark = isDark,
+        isLowRamDevice = perfProfile.isLowRamDevice
     )
 
     val baseScheme = when {
@@ -109,15 +111,20 @@ fun SonoraTheme(
         else -> SonoraLightColorScheme
     }
 
+    // On low-RAM devices (e.g. Samsung F13 ~1GB free), keep the root MaterialTheme colorScheme stable
+    // across song changes so tapping Play NEVER triggers a full-app recomposition cascade.
+    // MiniPlayer & FullPlayer still read live LocalCoverPalette accents directly!
+    val adaptRootScheme = coverAdaptiveTheme && coverPalette.isExtracted && !perfProfile.isLowRamDevice
+
     // Restrained Flagship Obsidian Luxury scheme: neutral dark surfaces (#07080B / #111318 / #1A1D24)
     // with whisper-subtle (6%–10%) cover-art tinting instead of muddy full-screen washes.
     val coverAdaptedScheme = if (auraModeEnabled && isDark) {
-        val auraAccent = if (coverAdaptiveTheme && coverPalette.isExtracted) {
+        val auraAccent = if (adaptRootScheme) {
             lerp(Color(0xFF66D9FF), coverPalette.accent, 0.28f)
         } else {
             Color(0xFF66D9FF)
         }
-        val auraSecondary = if (coverAdaptiveTheme && coverPalette.isExtracted) {
+        val auraSecondary = if (adaptRootScheme) {
             lerp(Color(0xFF3B82F6), coverPalette.secondary, 0.25f)
         } else {
             Color(0xFF5B8CFF)
@@ -159,7 +166,7 @@ fun SonoraTheme(
             onSecondary = Color.White,
             tertiary = Color(0xFF0891B2)
         )
-    } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
+    } else if (adaptRootScheme) {
         if (isDark) {
             val tintedContainer = lerp(baseScheme.surfaceContainer, coverPalette.midGlow, 0.08f)
             val tintedContainerLow = lerp(baseScheme.surfaceContainerLow, coverPalette.deepBackdrop, 0.07f)
@@ -224,8 +231,6 @@ fun SonoraTheme(
             insetsController.isAppearanceLightNavigationBars = !isDark
         }
     }
-
-    val perfProfile = remember(context) { DevicePerformanceProfile.detect(context) }
 
     MaterialTheme(
         colorScheme = coverAdaptedScheme,

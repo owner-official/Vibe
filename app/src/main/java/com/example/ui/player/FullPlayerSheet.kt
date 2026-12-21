@@ -289,7 +289,7 @@ fun FullPlayerOverlay(
             }
         }
 
-        // Layer 2: Single cached backdrop wash + Aura Mode concentric Ocean Semicircle Horizon arcs (zero bitmap cost!)
+        // Layer 2: Cached atmospheric scrim (Normal Mode) OR live Virtual Liquid Ocean Stage (Aura Mode)
         val topRadialColor = if (auraModeEnabled) accentGlow else wavePalette.wavePrimary
         val midRadialColor = if (auraModeEnabled) secondaryGlow else wavePalette.waveSecondary
         Box(
@@ -300,8 +300,8 @@ fun FullPlayerOverlay(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color(0xFF03060E),
-                                0.36f to lerp(Color(0xFF051126), accentGlow, 0.14f),
-                                0.72f to lerp(Color(0xFF071A36), secondaryGlow, 0.18f),
+                                0.38f to lerp(Color(0xFF051126), accentGlow, 0.14f),
+                                0.72f to lerp(Color(0xFF061935), secondaryGlow, 0.16f),
                                 1.0f to Color(0xFF030712)
                             )
                         )
@@ -321,46 +321,18 @@ fun FullPlayerOverlay(
                             )
                         )
                     } else null
-                    val auraHorizonDome = if (auraModeEnabled) {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF38E8FF).copy(alpha = 0.26f),
-                                Color(0xFF0EA5E9).copy(alpha = 0.12f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.50f, size.height * 1.02f),
-                            radius = size.width * 0.92f
-                        )
-                    } else null
                     val thinArcStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6f)
-                    val midArcStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4f)
                     onDrawBehind {
                         if (oceanBase != null) drawRect(brush = oceanBase)
                         drawRect(brush = topRadial)
                         if (darkScrim != null) drawRect(brush = darkScrim)
-                        if (auraHorizonDome != null) drawRect(brush = auraHorizonDome)
                         if (auraModeEnabled) {
+                            // Subtle glowing ocean crest arc cradling the hero artwork
                             val cx = size.width * 0.5f
-                            val cy = size.height * 1.03f
-                            val unit = size.width * 0.26f
-                            for (i in 1..4) {
-                                val r = unit * (i * 0.82f + 0.35f)
-                                drawArc(
-                                    color = (if (i % 2 == 0) Color(0xFF38E8FF) else midRadialColor)
-                                        .copy(alpha = (0.28f - i * 0.05f).coerceAtLeast(0.06f)),
-                                    startAngle = 180f,
-                                    sweepAngle = 180f,
-                                    useCenter = false,
-                                    topLeft = Offset(cx - r, cy - r),
-                                    size = Size(r * 2f, r * 2f),
-                                    style = if (i == 2) midArcStroke else thinArcStroke
-                                )
-                            }
-                            // Subtle glowing ocean crest arc behind the hero artwork
                             val artCenterY = size.height * 0.34f
                             val artRingR = size.width * 0.52f
                             drawArc(
-                                color = Color(0xFF66D9FF).copy(alpha = 0.16f),
+                                color = Color(0xFF66D9FF).copy(alpha = 0.20f),
                                 startAngle = 195f,
                                 sweepAngle = 150f,
                                 useCenter = false,
@@ -372,6 +344,19 @@ fun FullPlayerOverlay(
                     }
                 }
         )
+
+        if (auraModeEnabled) {
+            VirtualOceanWaveStage(
+                trackSeedKey = track.id,
+                isPlaying = playbackState.isPlaying && !playbackState.isBuffering,
+                accentColor = accentGlow,
+                secondaryColor = midRadialColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .align(Alignment.BottomCenter)
+            )
+        }
 
         // Foreground Responsive Player Layout
         BoxWithConstraints(

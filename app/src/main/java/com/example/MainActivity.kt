@@ -97,6 +97,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -1164,6 +1165,14 @@ private fun FloatingNavigationIsland(
                     val selected = activeTab == tab
                     val label = stringResource(tab.labelRes)
                     val iconTint = if (selected) selectedColor else unselectedColor
+                    val tabIconScale by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (selected) 1.12f else 1.0f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "nav_tab_scale_${tab.name}"
+                    )
 
                     Column(
                         modifier = Modifier
@@ -1190,7 +1199,12 @@ private fun FloatingNavigationIsland(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = label,
                             tint = iconTint,
-                            modifier = Modifier.size(21.dp)
+                            modifier = Modifier
+                                .size(21.dp)
+                                .graphicsLayer {
+                                    scaleX = tabIconScale
+                                    scaleY = tabIconScale
+                                }
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(

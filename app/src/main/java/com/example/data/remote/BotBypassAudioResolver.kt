@@ -72,6 +72,11 @@ object BotBypassAudioResolver {
 
     private const val MAX_STREAM_CACHE_ENTRIES = 64
     private const val STICKY_HEAD_START_MS = 680L
+    private const val LOW_RAM_HEAVY_RACER_DELAY_MS = 2_600L
+
+    @Volatile
+    var preferLowCpuResolution: Boolean = false
+
     private val catalogVideoIdCache = ConcurrentHashMap<String, String>()
     private val resolvedStreamCache = ConcurrentHashMap<String, CachedStreamEntry>()
     private val verifiedVideoAudioCache = ConcurrentHashMap<String, CachedStreamEntry>()
@@ -691,9 +696,15 @@ object BotBypassAudioResolver {
                     }
 
                     // Racer 3: LibreTube Full-Local (NewPipeExtractor direct YouTube M4A/Opus extraction)
+                    // On low-RAM devices (e.g. Samsung F13), delay heavy Rhino JS extraction so fast HTTP
+                    // InnerTube/Saavn racers win first without spiking CPU & heap RAM on every play tap.
                     launch(Dispatchers.IO) {
                         try {
-                            awaitTurn(HybridAudioEngine.LIBRETUBE_M4A)
+                            if (preferLowCpuResolution && activeLeader != HybridAudioEngine.LIBRETUBE_M4A) {
+                                withTimeoutOrNull(LOW_RAM_HEAVY_RACER_DELAY_MS) { leaderFinishedEmpty.await() }
+                            } else {
+                                awaitTurn(HybridAudioEngine.LIBRETUBE_M4A)
+                            }
                             val npHit = withTimeoutOrNull(8_000L) {
                                 runCatching {
                                     LibreTubeLocalExtractor.resolveDetailedStream(
@@ -722,7 +733,11 @@ object BotBypassAudioResolver {
                     if (includeVideoAudioBridge) {
                         launch(Dispatchers.IO) {
                             try {
-                                awaitTurn(HybridAudioEngine.VIDEO_AUDIO_M4A)
+                                if (preferLowCpuResolution && activeLeader != HybridAudioEngine.VIDEO_AUDIO_M4A) {
+                                    withTimeoutOrNull(LOW_RAM_HEAVY_RACER_DELAY_MS) { leaderFinishedEmpty.await() }
+                                } else {
+                                    awaitTurn(HybridAudioEngine.VIDEO_AUDIO_M4A)
+                                }
                                 val videoAudio = withTimeoutOrNull(7_800L) {
                                     YouTubeVideoClient.resolveAudioOnlyFromVideo(
                                         videoId = videoId,

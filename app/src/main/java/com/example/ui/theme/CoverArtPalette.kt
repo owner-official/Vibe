@@ -41,9 +41,11 @@ val LocalCoverPalette = compositionLocalOf { DynamicCoverPalette() }
 fun rememberAnimatedCoverPalette(
     artworkUrl: String?,
     enabled: Boolean,
-    isDark: Boolean
+    isDark: Boolean,
+    isLowRamDevice: Boolean = false
 ): DynamicCoverPalette {
     val context = LocalContext.current
+    val samplePx = if (isLowRamDevice) 32 else 48
     val defaultPalette = remember(isDark) {
         if (isDark) {
             DynamicCoverPalette(
@@ -68,7 +70,7 @@ fun rememberAnimatedCoverPalette(
 
     var targetPalette by remember(defaultPalette) { mutableStateOf(defaultPalette) }
 
-    LaunchedEffect(artworkUrl, enabled, isDark) {
+    LaunchedEffect(artworkUrl, enabled, isDark, samplePx) {
         if (!enabled || artworkUrl.isNullOrBlank()) {
             targetPalette = defaultPalette
             return@LaunchedEffect
@@ -78,12 +80,12 @@ fun rememberAnimatedCoverPalette(
                 val coilModel = com.example.util.ArtworkUrlHelper.toCoilModel(artworkUrl) ?: artworkUrl
                 val request = ImageRequest.Builder(context)
                     .data(coilModel)
-                    .size(48, 48)
+                    .size(samplePx, samplePx)
                     .allowHardware(false)
                     .build()
                 val result = context.imageLoader.execute(request)
                 val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                if (bmp != null) extractPaletteFromBitmap(bmp, isDark) else null
+                if (bmp != null) extractPaletteFromBitmap(bmp, isDark, samplePx) else null
             }.getOrNull()
         }
         targetPalette = extracted ?: defaultPalette
@@ -92,9 +94,9 @@ fun rememberAnimatedCoverPalette(
     return targetPalette
 }
 
-private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean): DynamicCoverPalette? {
-    val scaled = if (bitmap.width > 48 || bitmap.height > 48) {
-        Bitmap.createScaledBitmap(bitmap, 48, 48, true)
+private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean, maxDim: Int = 48): DynamicCoverPalette? {
+    val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+        Bitmap.createScaledBitmap(bitmap, maxDim, maxDim, false)
     } else bitmap
 
     val width = scaled.width

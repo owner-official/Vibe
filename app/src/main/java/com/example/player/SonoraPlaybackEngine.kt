@@ -27,9 +27,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -146,7 +143,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private fun acquireTransitionLocks() {
         isTransitioningTrack = true
-        runCatching { transitionWakeLock?.acquire(45_000L) }
+        runCatching { transitionWakeLock?.acquire(18_000L) }
         runCatching {
             if (transitionWifiLock?.isHeld == false) {
                 transitionWifiLock?.acquire()
@@ -154,7 +151,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }
         wifiLockTimeoutJob?.cancel()
         wifiLockTimeoutJob = scope.launch {
-            delay(45_000L)
+            delay(18_000L)
             if (transitionWifiLock?.isHeld == true) {
                 runCatching { transitionWifiLock?.release() }
             }
@@ -348,8 +345,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         //   then refills the next 1-minute window!
         // - Video Mode: continuous anti-cutoff buffering (30s..95s low-RAM / 45s..150s standard).
         val perf = perfProfile
-        SonoraAudioMeter.setConsumerGateActive(true)
-        SonoraAudioMeter.minSampleIntervalMs = if (perf.isLowRamDevice) 45L else 24L
+        com.example.data.remote.BotBypassAudioResolver.preferLowCpuResolution = perf.isLowRamDevice
         val loadControl = SonoraAdaptiveLoadControl(
             isVideoModeProvider = { _state.value.isVideoMode || isPlayerLoadedWithVideoSource },
             videoMinBufferMs = perf.exoMinBufferMs,
@@ -357,19 +353,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             backBufferMs = perf.exoBackBufferMs
         )
 
-        val renderersFactory = object : DefaultRenderersFactory(appContext) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink {
-                return DefaultAudioSink.Builder(context)
-                    .setEnableFloatOutput(enableFloatOutput)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .setAudioProcessors(arrayOf(TeeAudioProcessor(SonoraAudioMeter)))
-                    .build()
-            }
-        }
+        // Pure native ExoPlayer audio pipeline — ZERO TeeAudioProcessor PCM interception!
+        // Removes software audio-thread buffer processing & enables native audio offload on Exynos/Mali phones.
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
 
         val cur = _state.value
         ExoPlayer.Builder(appContext, renderersFactory)
@@ -393,8 +380,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             _state.update { it.copy(isPlaying = isPlaying) }
             if (isPlaying) {
                 ensureEqualizerAttached()
-            } else {
-                SonoraAudioMeter.reset()
             }
         }
 
@@ -940,8 +925,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private fun startPositionTicker() {
         scope.launch {
             while (isActive) {
-                val curState = _state.value
-                val track = curState.currentTrack
+                var curState = _state.value
+                var track = curState.currentTrack
+                if (track == null || (!exoPlayer.isPlaying && !curState.isBuffering)) {
+                    // Zero idle wakeups when paused/stopped — resume reactively on playback change
+                    _state.first { s -> s.currentTrack != null && (s.isPlaying || s.isBuffering) }
+                    curState = _state.value
+                    track = curState.currentTrack
+                }
                 if (track != null && (exoPlayer.isPlaying || curState.isBuffering)) {
                     val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val sinceSeekMs = SystemClock.elapsedRealtime() - lastSeekTimestampMs
@@ -2113,14 +2104,22 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             )
         }
             if (!isRecovery) {
-            onTrackStarted?.invoke(track) ?: run {
-                scope.launch(Dispatchers.IO) {
-                    val pauseHistory = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first().pauseListenHistory }.getOrDefault(false)
-                    runSuspendCatching { engineRepository.recordListenHistory(track, pauseHistory) }
-                }
-            }
-            // Fetch LibreTube SponsorBlock segments & LRCLIB lyrics concurrently
+            // Defer SponsorBlock, Lyrics, and listen-history DB write past track start so tapping
+            // Play never competes with stream resolution, ExoPlayer prepare, or Room reactive cascades.
             auxJob = scope.launch {
+                val historyDelayMs = if (perfProfile.isLowRamDevice) 2_400L else 1_200L
+                delay(historyDelayMs)
+                if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+                onTrackStarted?.invoke(track) ?: run {
+                    scope.launch(Dispatchers.IO) {
+                        val pauseHistory = runSuspendCatching { enginePreferencesRepo.preferencesFlow.first().pauseListenHistory }.getOrDefault(false)
+                        runSuspendCatching { engineRepository.recordListenHistory(track, pauseHistory) }
+                    }
+                }
+                if (perfProfile.isLowRamDevice) {
+                    delay(800L)
+                    if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
+                }
                 val segments = if (sponsorBlockEnabled) {
                     runSuspendCatching {
                         sponsorBlockResolver?.invoke(track) ?: engineRepository.fetchSponsorBlockSegments(track)
@@ -2275,9 +2274,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             ) {
                 if (resolved.relatedTracks.isNotEmpty()) {
                     appendRelatedToQueueIfMissing(resolved.relatedTracks)
-                } else if (!isRecovery) {
+                } else if (!isRecovery && !perfProfile.isLowRamDevice) {
                     radioAppendJob?.cancel()
                     radioAppendJob = scope.launch {
+                        delay(2_200L)
+                        if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
                         val fetched = runSuspendCatching { resolveRelatedRadioTracksSafe(track) }.getOrNull().orEmpty()
                         if (!isClosedByUser && _state.value.repeatMode == RepeatMode.OFF) {
                             appendRelatedToQueueIfMissing(fetched)

@@ -335,7 +335,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repository.listenHistory
                 .distinctUntilChangedBy { list -> list.take(3).map { it.id } }
-                .debounce(450L)
+                .debounce(2_200L)
                 .collect { history ->
                     if (history.isEmpty()) {
                         _homeState.update { it.copy(recommendedTracks = emptyList(), recommendedSeedTitle = "") }
@@ -372,7 +372,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .take(6)
                 profile.topFavoriteArtists to quickPicks
             }
-                .debounce(450L)
+                .debounce(2_000L)
                 .flowOn(Dispatchers.Default)
                 .collect { (favArtists, quickPicks) ->
                     _searchState.update {
