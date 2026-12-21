@@ -45,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,6 +76,7 @@ import com.example.ui.theme.LocalCoverPalette
 import com.example.ui.theme.MutedSilver
 import com.example.ui.theme.ObsidianSpecularBorder
 import com.example.ui.theme.ObsidianSurfaceContainerLow
+import com.example.viewmodel.MiniPlayerUiState
 import com.example.viewmodel.PlaybackProgress
 import kotlinx.coroutines.flow.StateFlow
 
@@ -100,15 +102,68 @@ fun MiniPlayerBar(
     progressFlow: StateFlow<PlaybackProgress>? = null,
     modifier: Modifier = Modifier
 ) {
-    val track = playbackState.currentTrack ?: return
+    val uiState = remember(
+        playbackState.currentTrack,
+        playbackState.isPlaying,
+        playbackState.isBuffering,
+        playbackState.errorMessage,
+        playbackState.audioSessionId,
+        audioSessionId
+    ) {
+        MiniPlayerUiState(
+            currentTrack = playbackState.currentTrack,
+            isPlaying = playbackState.isPlaying,
+            isBuffering = playbackState.isBuffering,
+            errorMessage = playbackState.errorMessage,
+            audioSessionId = if (audioSessionId != 0) audioSessionId else playbackState.audioSessionId,
+            fallbackPositionMs = playbackState.positionMs,
+            fallbackBufferedMs = playbackState.bufferedPositionMs,
+            fallbackDurationMs = playbackState.durationMs
+        )
+    }
+    MiniPlayerBar(
+        uiState = uiState,
+        onExpand = onExpand,
+        onTogglePlayPause = onTogglePlayPause,
+        onSkipNext = onSkipNext,
+        onSkipPrevious = onSkipPrevious,
+        onClose = onClose,
+        auraModeEnabled = auraModeEnabled,
+        coverAdaptiveTheme = coverAdaptiveTheme,
+        isWavePaused = isWavePaused,
+        progressFlow = progressFlow,
+        modifier = modifier
+    )
+}
+
+@Composable
+fun MiniPlayerBar(
+    uiState: MiniPlayerUiState,
+    onExpand: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onSkipPrevious: () -> Unit = {},
+    onClose: () -> Unit,
+    auraModeEnabled: Boolean = LocalAuraModeEnabled.current,
+    coverAdaptiveTheme: Boolean = true,
+    isWavePaused: Boolean = false,
+    progressFlow: StateFlow<PlaybackProgress>? = null,
+    modifier: Modifier = Modifier
+) {
+    val track = uiState.currentTrack ?: return
     val coverPalette = LocalCoverPalette.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val wavePalette = if (auraModeEnabled) {
         rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = isDarkTheme)
     } else null
 
-    val isActivelyPlaying = playbackState.isPlaying && !playbackState.isBuffering && playbackState.errorMessage == null
+    val isActivelyPlaying = uiState.isPlaying && !uiState.isBuffering && uiState.errorMessage == null
     val perf = com.example.util.LocalPerformanceProfile.current
+
+    val currentOnExpand by rememberUpdatedState(onExpand)
+    val currentOnClose by rememberUpdatedState(onClose)
+    val currentOnSkipNext by rememberUpdatedState(onSkipNext)
+    val currentOnSkipPrevious by rememberUpdatedState(onSkipPrevious)
 
     var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
     var swipeOffsetY by remember(track.id) { mutableFloatStateOf(0f) }
@@ -136,14 +191,14 @@ fun MiniPlayerBar(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .pointerInput(track.id) {
+                .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onDragStart = { swipeOffsetY = 0f },
                         onDragCancel = { swipeOffsetY = 0f },
                         onDragEnd = {
                             when {
-                                swipeOffsetY < -44f -> onExpand()
-                                swipeOffsetY > 76f -> onClose()
+                                swipeOffsetY < -44f -> currentOnExpand()
+                                swipeOffsetY > 76f -> currentOnClose()
                             }
                             swipeOffsetY = 0f
                         },
@@ -152,14 +207,14 @@ fun MiniPlayerBar(
                         }
                     )
                 }
-                .pointerInput(track.id) {
+                .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = { swipeOffsetX = 0f },
                         onDragCancel = { swipeOffsetX = 0f },
                         onDragEnd = {
                             when {
-                                swipeOffsetX < -78f -> onSkipNext()
-                                swipeOffsetX > 78f -> onSkipPrevious()
+                                swipeOffsetX < -78f -> currentOnSkipNext()
+                                swipeOffsetX > 78f -> currentOnSkipPrevious()
                             }
                             swipeOffsetX = 0f
                         },
@@ -227,7 +282,7 @@ fun MiniPlayerBar(
                                 color = IvoryText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = if (!perf.isLowRamDevice) {
+                                modifier = if (!perf.isLowRamDevice && uiState.isPlaying) {
                                     Modifier.basicMarquee(
                                         iterations = 1,
                                         initialDelayMillis = 1600,
@@ -246,8 +301,8 @@ fun MiniPlayerBar(
                                 }
                                 Text(
                                     text = when {
-                                        playbackState.errorMessage != null -> "Tap to retry audio"
-                                        playbackState.isBuffering -> "Buffering stream…"
+                                        uiState.errorMessage != null -> "Tap to retry audio"
+                                        uiState.isBuffering -> "Buffering stream…"
                                         else -> active.artistName
                                     },
                                     style = MaterialTheme.typography.bodySmall.copy(
@@ -255,8 +310,8 @@ fun MiniPlayerBar(
                                         fontWeight = FontWeight.Medium
                                     ),
                                     color = when {
-                                        playbackState.errorMessage != null -> Color(0xFFFF9DB0)
-                                        playbackState.isBuffering -> controlRim
+                                        uiState.errorMessage != null -> Color(0xFFFF9DB0)
+                                        uiState.isBuffering -> controlRim
                                         else -> MutedSilver
                                     },
                                     maxLines = 1,
@@ -317,7 +372,7 @@ fun MiniPlayerBar(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (playbackState.isBuffering) {
+                            if (uiState.isBuffering) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
@@ -325,7 +380,7 @@ fun MiniPlayerBar(
                                 )
                             } else {
                                 AnimatedContent(
-                                    targetState = playbackState.isPlaying,
+                                    targetState = uiState.isPlaying,
                                     transitionSpec = {
                                         (fadeIn(tween(120)) + scaleIn(initialScale = 0.82f)) togetherWith
                                             (fadeOut(tween(100)) + scaleOut(targetScale = 0.82f))
@@ -363,9 +418,9 @@ fun MiniPlayerBar(
                 if (!auraModeEnabled) {
                     MiniPlayerProgressFilament(
                         progressFlow = progressFlow,
-                        fallbackPositionMs = playbackState.positionMs,
-                        fallbackBufferedMs = playbackState.bufferedPositionMs,
-                        fallbackDurationMs = playbackState.durationMs,
+                        fallbackPositionMs = uiState.fallbackPositionMs,
+                        fallbackBufferedMs = uiState.fallbackBufferedMs,
+                        fallbackDurationMs = uiState.fallbackDurationMs,
                         controlAccent = controlAccent,
                         controlRim = controlRim
                     )

@@ -231,6 +231,17 @@ object YouTubeMusicInnerTubeClient {
         }
     }
 
+    /**
+     * Silently warms both mobile (`ANDROID_VR`) and web (`WEB_REMIX`) InnerTube sessions in parallel
+     * right after app launch so the very first song tap avoids an extra ~300-800ms bootstrap round-trip.
+     */
+    suspend fun prewarmSessions() = withContext(Dispatchers.IO) {
+        coroutineScope {
+            launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
+            launch(Dispatchers.IO) { runCatching { ensureSession() } }
+        }
+    }
+
     internal fun setCachedSessionsForTest(webVisitorData: String?, mobileVisitorData: String?, bootstrappedAtMs: Long) {
         cachedVisitorData = webVisitorData
         cachedMobileVisitorData = mobileVisitorData
@@ -1184,9 +1195,11 @@ object YouTubeMusicInnerTubeClient {
     ): ResolvedAudioStream? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(timeoutMs) {
             coroutineScope {
-                val mobileVdJob = launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
-                withTimeoutOrNull(900L) {
-                    mobileVdJob.join()
+                if (cachedMobileVisitorData.isNullOrBlank()) {
+                    val mobileVdJob = launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
+                    withTimeoutOrNull(320L) {
+                        mobileVdJob.join()
+                    }
                 }
 
                 val healthyClients = playerClients.filterNot { spec ->
@@ -1245,12 +1258,12 @@ object YouTubeMusicInnerTubeClient {
                     launch(Dispatchers.IO) {
                         try {
                             if (hasStickyLeader && !isStickyLeader) {
-                                // Give the sticky working InnerTube client a brief 420ms head-start
+                                // Give the sticky working InnerTube client a brief 220ms head-start
                                 // (or wake up immediately if it returns null!) to avoid unnecessary sockets.
-                                withTimeoutOrNull(420L) { stickyFinishedEmpty.await() }
+                                withTimeoutOrNull(220L) { stickyFinishedEmpty.await() }
                             }
                             if (spec.attachWebVisitorContext && webSessionJob != null) {
-                                withTimeoutOrNull(850L) { webSessionJob.join() }
+                                withTimeoutOrNull(450L) { webSessionJob.join() }
                             }
                             val resolved = resolveAudioViaSingleClient(
                                 spec = spec,
@@ -1283,8 +1296,8 @@ object YouTubeMusicInnerTubeClient {
                     val iosSpec = playerClients.firstOrNull { it.clientName == "IOS" }
                     launch(Dispatchers.IO) {
                         try {
-                            // Give progressive M4A/Opus a 600ms head start before bringing in segmented iOS HLS
-                            kotlinx.coroutines.delay(600L)
+                            // Give progressive M4A/Opus a 350ms head start before bringing in segmented iOS HLS
+                            kotlinx.coroutines.delay(350L)
                             if (iosSpec != null) {
                                 val hlsResolved = resolveAudioViaSingleClient(
                                     spec = iosSpec,

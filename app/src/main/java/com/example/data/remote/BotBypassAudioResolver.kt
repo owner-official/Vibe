@@ -10,6 +10,7 @@ import com.example.model.TrackSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -71,8 +73,10 @@ object BotBypassAudioResolver {
     }
 
     private const val MAX_STREAM_CACHE_ENTRIES = 64
-    private const val STICKY_HEAD_START_MS = 680L
-    private const val LOW_RAM_HEAVY_RACER_DELAY_MS = 2_600L
+    private const val STICKY_HEAD_START_MS = 280L
+    private const val LOW_RAM_HEAVY_RACER_DELAY_MS = 1_600L
+    private val probeUriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
+    private val probeClenUrlRegex = Regex("""[?&]clen=(\d+)""")
 
     @Volatile
     var preferLowCpuResolution: Boolean = false
@@ -761,11 +765,11 @@ object BotBypassAudioResolver {
                     }
 
                     // Racer 5: Staggered Invidious / Piped Proxy Rescue inside Stage 0
-                    // Wakes up after 2.0s (or immediately if leader finishes empty) so carrier/ISP IPs
+                    // Wakes up after 1.35s (or immediately if leader finishes empty) so carrier/ISP IPs
                     // where YouTube enforces strict PO-tokens still resolve YouTube audio swiftly!
                     launch(Dispatchers.IO) {
                         try {
-                            withTimeoutOrNull(2_000L) { leaderFinishedEmpty.await() }
+                            withTimeoutOrNull(1_350L) { leaderFinishedEmpty.await() }
                             val proxyHit = withTimeoutOrNull(6_800L) {
                                 coroutineScope {
                                     val proxyCh = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
@@ -1337,6 +1341,8 @@ object BotBypassAudioResolver {
         val isHls = isHlsStream(stream)
         val isGoogleVideo = !isHls && url.contains("googlevideo.com", ignoreCase = true) &&
             url.contains("videoplayback", ignoreCase = true)
+        val clenFromUrl = probeClenUrlRegex.find(url)
+            ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 
         fun buildProbeHeaders(reqBuilder: Request.Builder, targetUrl: String = url) {
             val effectiveHeaders = LibreTubeLocalExtractor.resolveEffectiveHeadersForUrl(
@@ -1372,22 +1378,36 @@ object BotBypassAudioResolver {
                     val mCt = mResp.header("Content-Type").orEmpty().lowercase()
                     if (mCt.contains("text/html") || mCt.contains("application/json")) return@use false
                     mResp.body?.byteStream()?.use { input ->
-                        input.read(ByteArray(256)) > 0
+                        input.read(ByteArray(64)) > 0
                     } == true
                 }
             }.getOrDefault(false)
         }
 
         fun executeProbe(useQueryRange: Boolean): Boolean {
+            val upfrontMidRange = if (isGoogleVideo && clenFromUrl > 512_000L) {
+                YouTubeVideoClient.buildMidStreamProbeRange(clenFromUrl)
+            } else {
+                null
+            }
+            // Run mid-stream range check concurrently with the head probe whenever `clen` is known,
+            // saving a full network round-trip on every YouTube stream start.
+            val midProbeFuture = upfrontMidRange?.let { midRange ->
+                CompletableFuture.supplyAsync(
+                    { executeMidStreamProbe(midRange.first, midRange.second, useQueryRange) },
+                    Dispatchers.IO.asExecutor()
+                )
+            }
+
             val headOutcome = runCatching {
                 val probeUrl = if (isGoogleVideo && useQueryRange) {
-                    com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, 0L, 16383L)
+                    com.example.player.YouTubeChunkedDataSource.withRangeQueryParam(url, 0L, 4095L)
                 } else {
                     url
                 }
                 val reqBuilder = Request.Builder().url(probeUrl)
                 if (!isHls && !(isGoogleVideo && useQueryRange)) {
-                    reqBuilder.header("Range", if (isGoogleVideo) "bytes=0-16383" else "bytes=0-4095")
+                    reqBuilder.header("Range", "bytes=0-4095")
                 }
                 buildProbeHeaders(reqBuilder, probeUrl)
                 NetworkModule.fastProbeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -1401,19 +1421,20 @@ object BotBypassAudioResolver {
                         if (!playlistText.contains("#EXTM3U")) {
                             return@use (false to 0L)
                         }
-                        val uriAttrRegex = Regex("""URI="(https?://[^"]+)"""")
                         val firstChild = playlistText.lineSequence().firstNotNullOfOrNull { rawLine ->
                             val line = rawLine.trim()
                             when {
                                 line.startsWith("http") -> line
                                 line.contains("URI=\"http", ignoreCase = true) ->
-                                    uriAttrRegex.find(line)?.groupValues?.getOrNull(1)
+                                    probeUriAttrRegex.find(line)?.groupValues?.getOrNull(1)
                                 else -> null
                             }
                         }
                         if (!firstChild.isNullOrBlank()) {
                             val childOk = runCatching {
-                                val cReq = Request.Builder().url(firstChild)
+                                val cReq = Request.Builder()
+                                    .url(firstChild)
+                                    .header("Range", "bytes=0-1023")
                                 buildProbeHeaders(cReq, firstChild)
                                 NetworkModule.fastProbeHttpClient.newCall(cReq.build()).execute().use { cr ->
                                     cr.code in 200..299
@@ -1424,14 +1445,12 @@ object BotBypassAudioResolver {
                     } else if (isGoogleVideo) {
                         val hasInitialPayload = runCatching {
                             resp.body?.byteStream()?.use { input ->
-                                input.read(ByteArray(256)) > 0
+                                input.read(ByteArray(64)) > 0
                             } == true
                         }.getOrDefault(false)
                         if (!hasInitialPayload) return@use (false to 0L)
                     }
 
-                    val clenFromUrl = Regex("""[?&]clen=(\d+)""").find(url)
-                        ?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
                     val contentRange = resp.header("Content-Range").orEmpty()
                     val totalBytes = when {
                         clenFromUrl > 0L -> clenFromUrl
@@ -1457,8 +1476,17 @@ object BotBypassAudioResolver {
                 }
             }.getOrDefault(false to 0L)
 
-            if (!headOutcome.first) return false
-            if (isGoogleVideo && headOutcome.second > 512_000L) {
+            if (!headOutcome.first) {
+                midProbeFuture?.cancel(true)
+                return false
+            }
+            if (midProbeFuture != null && upfrontMidRange != null) {
+                val midOk = runCatching { midProbeFuture.get() }.getOrDefault(false)
+                if (!midOk) {
+                    Log.w(BYPASS_TAG, "Rejected mid-stream 403/unseekable audio URL at byte ${upfrontMidRange.first} (${stream.resolvedVia})")
+                    return false
+                }
+            } else if (isGoogleVideo && headOutcome.second > 512_000L) {
                 val midRange = YouTubeVideoClient.buildMidStreamProbeRange(headOutcome.second)
                 if (midRange != null && !executeMidStreamProbe(midRange.first, midRange.second, useQueryRange)) {
                     Log.w(BYPASS_TAG, "Rejected mid-stream 403/unseekable audio URL at byte ${midRange.first} (${stream.resolvedVia})")

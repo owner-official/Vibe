@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
+import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -33,9 +34,19 @@ data class DynamicCoverPalette(
 
 val LocalCoverPalette = compositionLocalOf { DynamicCoverPalette() }
 
+private object CoverPaletteMemoryCache {
+    private val cache = object : LruCache<String, DynamicCoverPalette>(32) {}
+
+    fun get(key: String): DynamicCoverPalette? = synchronized(cache) { cache.get(key) }
+
+    fun put(key: String, palette: DynamicCoverPalette) {
+        synchronized(cache) { cache.put(key, palette) }
+    }
+}
+
 /**
  * Extracts a vivid, balanced, WCAG-contrast-safe dynamic theme palette directly from the
- * currently playing track's album cover art and animates transitions smoothly across song changes.
+ * currently playing track's album cover art, backed by an in-memory LRU cache.
  */
 @Composable
 fun rememberAnimatedCoverPalette(
@@ -68,11 +79,20 @@ fun rememberAnimatedCoverPalette(
         }
     }
 
-    var targetPalette by remember(defaultPalette) { mutableStateOf(defaultPalette) }
+    val cacheKey = remember(artworkUrl, enabled, isDark, samplePx) {
+        if (!enabled || artworkUrl.isNullOrBlank()) null else "$artworkUrl|$isDark|$samplePx"
+    }
+    var targetPalette by remember(cacheKey, defaultPalette) {
+        mutableStateOf((cacheKey?.let { CoverPaletteMemoryCache.get(it) }) ?: defaultPalette)
+    }
 
-    LaunchedEffect(artworkUrl, enabled, isDark, samplePx) {
-        if (!enabled || artworkUrl.isNullOrBlank()) {
+    LaunchedEffect(cacheKey, defaultPalette) {
+        if (cacheKey == null || artworkUrl.isNullOrBlank()) {
             targetPalette = defaultPalette
+            return@LaunchedEffect
+        }
+        CoverPaletteMemoryCache.get(cacheKey)?.let { cached ->
+            targetPalette = cached
             return@LaunchedEffect
         }
         val extracted = withContext(Dispatchers.IO) {
@@ -88,6 +108,9 @@ fun rememberAnimatedCoverPalette(
                 if (bmp != null) extractPaletteFromBitmap(bmp, isDark, samplePx) else null
             }.getOrNull()
         }
+        if (extracted != null) {
+            CoverPaletteMemoryCache.put(cacheKey, extracted)
+        }
         targetPalette = extracted ?: defaultPalette
     }
 
@@ -95,13 +118,17 @@ fun rememberAnimatedCoverPalette(
 }
 
 private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean, maxDim: Int = 48): DynamicCoverPalette? {
-    val scaled = if (bitmap.width > maxDim || bitmap.height > maxDim) {
+    val createdScaled = bitmap.width > maxDim || bitmap.height > maxDim
+    val scaled = if (createdScaled) {
         Bitmap.createScaledBitmap(bitmap, maxDim, maxDim, false)
     } else bitmap
 
     val width = scaled.width
     val height = scaled.height
-    if (width <= 0 || height <= 0) return null
+    if (width <= 0 || height <= 0) {
+        if (createdScaled && !scaled.isRecycled) scaled.recycle()
+        return null
+    }
 
     // Quantize pixels into 24 hue buckets (15 degrees each) weighted by colorfulness & prominence
     val hueCount = 24
@@ -112,7 +139,13 @@ private fun extractPaletteFromBitmap(bitmap: Bitmap, isDark: Boolean, maxDim: In
     val hsl = FloatArray(3)
 
     val pixels = IntArray(width * height)
-    scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+    try {
+        scaled.getPixels(pixels, 0, width, 0, 0, width, height)
+    } finally {
+        if (createdScaled && !scaled.isRecycled) {
+            scaled.recycle()
+        }
+    }
 
     var fallbackR = 0.0
     var fallbackG = 0.0

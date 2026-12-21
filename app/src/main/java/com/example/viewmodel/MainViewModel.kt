@@ -60,6 +60,18 @@ data class PlaybackProgress(
 )
 
 @Immutable
+data class MiniPlayerUiState(
+    val currentTrack: Track? = null,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val errorMessage: String? = null,
+    val audioSessionId: Int = 0,
+    val fallbackPositionMs: Long = 0L,
+    val fallbackBufferedMs: Long = 0L,
+    val fallbackDurationMs: Long = 0L
+)
+
+@Immutable
 data class HomeUiState(
     val selectedGenre: String = "All",
     val isLoading: Boolean = true,
@@ -158,12 +170,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackState: StateFlow<PlaybackState> = playbackEngine.state
 
-    // Split 260ms position ticks from miniplayer metadata so MiniPlayerBar & GeminiWavePill
-    // do not recompose 4x/sec while audio is playing (eliminates GC churn on Samsung F13).
+    // Split 260ms position ticks from metadata so FullPlayerOverlay avoids unnecessary recompositions.
     val miniPlayerMetaState: StateFlow<PlaybackState> = playbackState
         .map { it.copy(positionMs = 0L, bufferedPositionMs = 0L) }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlaybackState())
+
+    // Ultra-slim state specifically for MiniPlayerBar so lyrics/SponsorBlock/queue/sleep-timer/duration
+    // updates mid-song NEVER recompose the MiniPlayer pill!
+    val miniPlayerState: StateFlow<MiniPlayerUiState> = playbackState
+        .map {
+            MiniPlayerUiState(
+                currentTrack = it.currentTrack,
+                isPlaying = it.isPlaying,
+                isBuffering = it.isBuffering,
+                errorMessage = it.errorMessage,
+                audioSessionId = it.audioSessionId
+            )
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MiniPlayerUiState())
 
     val playbackProgressFlow: StateFlow<PlaybackProgress> = playbackEngine.progressFlow
 
@@ -327,8 +353,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Quietly cache cover art locally for any previously downloaded songs missing offline covers
-        viewModelScope.launch {
+        // Pre-warm InnerTube visitorData/sessions silently so the very first Play tap has zero cold-start stall
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(220L)
+            com.example.data.remote.YouTubeMusicInnerTubeClient.prewarmSessions()
+        }
+
+        // Stagger offline artwork backfill past initial feed render & first song tap
+        viewModelScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(2_600L)
             runCatching { repository.backfillMissingDownloadCovers() }
         }
 
@@ -388,7 +421,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // without contending against duplicate Trends/Settings/Artist network calls!
         loadHomeFeed("All")
         viewModelScope.launch {
-            kotlinx.coroutines.delay(650L)
+            kotlinx.coroutines.delay(1_800L)
             loadDiscoverArtists()
             refreshCacheSize()
         }

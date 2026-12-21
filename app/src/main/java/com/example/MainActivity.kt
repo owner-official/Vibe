@@ -317,12 +317,13 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         runCatching { context.startActivity(Intent.createChooser(intent, "Share track")) }
     }
 
-    val openArtistFromTrack: (Track) -> Unit = { track ->
-        viewModel.openArtist(track.artistId, track.source, track.artistName)
-        pushScreen(AppScreen.ArtistDetail)
+    val openArtistFromTrack: (Track) -> Unit = remember(viewModel) {
+        { track ->
+            viewModel.openArtist(track.artistId, track.source, track.artistName)
+            pushScreen(AppScreen.ArtistDetail)
+        }
     }
 
-    val coverPalette = LocalCoverPalette.current
     val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val navBarBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
@@ -340,60 +341,25 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         val useNavRail = maxWidth >= 600.dp
         val showFloatingNavDock = !useNavRail && currentScreen == AppScreen.RootTabs
 
-        val listBottomPadding = PaddingValues(
-            bottom = navBarBottomInset + when {
-                showFloatingNavDock && hasMiniPlayer -> 186.dp
-                showFloatingNavDock -> 104.dp
-                hasMiniPlayer -> 116.dp
-                else -> 28.dp
-            }
-        )
-
-        // Single-pass cached ambient backdrop (eliminates 4x full-screen overdraw on budget Mali-G52 GPUs)
-        val bgColor = MaterialTheme.colorScheme.background
-        val primaryGlow = if (prefs.coverAdaptiveTheme && activeTrackId != null) {
-            coverPalette.accent
-        } else {
-            MaterialTheme.colorScheme.primary
-        }
-        val glowAlpha = if (prefs.amoledBlack) 0.06f else 0.09f
-        val isAura = prefs.auraModeEnabled
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val topGlow = Brush.radialGradient(
-                        colors = listOf(
-                            (if (isAura) Color(0xFF38E8FF) else primaryGlow).copy(alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.22f, size.height * 0.05f),
-                        radius = size.width * 0.78f
-                    )
-                    val bottomOcean = if (isAura) {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF0EA5E9).copy(alpha = if (isDarkTheme) 0.11f else 0.04f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.50f, size.height * 0.99f),
-                            radius = size.width * 0.80f
-                        )
-                    } else null
-                    val subtleBottomFade = if (!isAura && prefs.coverAdaptiveTheme && activeTrackId != null) {
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.34f to bgColor.copy(alpha = 0.86f)
-                            )
-                        )
-                    } else null
-                    onDrawBehind {
-                        drawRect(brush = topGlow)
-                        if (subtleBottomFade != null) drawRect(brush = subtleBottomFade)
-                        if (bottomOcean != null) drawRect(brush = bottomOcean)
-                    }
+        val listBottomPadding = remember(navBarBottomInset, showFloatingNavDock, hasMiniPlayer) {
+            PaddingValues(
+                bottom = navBarBottomInset + when {
+                    showFloatingNavDock && hasMiniPlayer -> 186.dp
+                    showFloatingNavDock -> 104.dp
+                    hasMiniPlayer -> 116.dp
+                    else -> 28.dp
                 }
+            )
+        }
+
+        // Single-pass cached ambient backdrop isolated in its own leaf composable so cover-art
+        // palette updates NEVER recompose SonoraAppRoot, TopAppBar, or scrolling lists.
+        AmbientGlowBackdrop(
+            coverAdaptiveTheme = prefs.coverAdaptiveTheme,
+            hasActiveTrack = activeTrackId != null,
+            amoledBlack = prefs.amoledBlack,
+            isAura = prefs.auraModeEnabled,
+            isDarkTheme = isDarkTheme
         )
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -475,7 +441,6 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                 ),
                                 title = {
                                     OwnerBrandTitle(
-                                        accentColor = coverPalette.accent,
                                         isPlaying = isPlaying,
                                         auraModeEnabled = prefs.auraModeEnabled,
                                         onToggleAuraMode = viewModel::toggleAuraMode
@@ -922,15 +887,19 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180)),
                         modifier = Modifier.zIndex(1f)
                     ) {
-                        val miniPlaybackState by viewModel.miniPlayerMetaState.collectAsStateWithLifecycle()
+                        val miniUiState by viewModel.miniPlayerState.collectAsStateWithLifecycle()
+                        val onExpandMini = remember { { isFullPlayerExpanded = true } }
+                        val onToggleMiniPlay = remember(viewModel) { { viewModel.playbackEngine.togglePlayPause() } }
+                        val onMiniNext = remember(viewModel) { { viewModel.playbackEngine.skipNext() } }
+                        val onMiniPrev = remember(viewModel) { { viewModel.playbackEngine.skipPrevious() } }
+                        val onMiniClose = remember(viewModel) { { viewModel.playbackEngine.stopAndClear() } }
                         MiniPlayerBar(
-                            playbackState = miniPlaybackState,
-                            onExpand = { isFullPlayerExpanded = true },
-                            onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
-                            onSkipNext = { viewModel.playbackEngine.skipNext() },
-                            onSkipPrevious = { viewModel.playbackEngine.skipPrevious() },
-                            onClose = { viewModel.playbackEngine.stopAndClear() },
-                            audioSessionId = miniPlaybackState.audioSessionId,
+                            uiState = miniUiState,
+                            onExpand = onExpandMini,
+                            onTogglePlayPause = onToggleMiniPlay,
+                            onSkipNext = onMiniNext,
+                            onSkipPrevious = onMiniPrev,
+                            onClose = onMiniClose,
                             auraModeEnabled = prefs.auraModeEnabled,
                             coverAdaptiveTheme = prefs.coverAdaptiveTheme,
                             isWavePaused = isFullPlayerExpanded,
@@ -1083,6 +1052,62 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
         )
     }
+}
+
+@Composable
+private fun AmbientGlowBackdrop(
+    coverAdaptiveTheme: Boolean,
+    hasActiveTrack: Boolean,
+    amoledBlack: Boolean,
+    isAura: Boolean,
+    isDarkTheme: Boolean
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    val primaryGlow = if (!isAura && coverAdaptiveTheme && hasActiveTrack) {
+        LocalCoverPalette.current.accent
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    val glowAlpha = if (amoledBlack) 0.06f else 0.09f
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val topGlow = Brush.radialGradient(
+                    colors = listOf(
+                        (if (isAura) Color(0xFF38E8FF) else primaryGlow).copy(
+                            alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f
+                        ),
+                        Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.22f, size.height * 0.05f),
+                    radius = size.width * 0.78f
+                )
+                val bottomOcean = if (isAura) {
+                    Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF0EA5E9).copy(alpha = if (isDarkTheme) 0.11f else 0.04f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.50f, size.height * 0.99f),
+                        radius = size.width * 0.80f
+                    )
+                } else null
+                val subtleBottomFade = if (!isAura && coverAdaptiveTheme && hasActiveTrack) {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            0.34f to bgColor.copy(alpha = 0.86f)
+                        )
+                    )
+                } else null
+                onDrawBehind {
+                    drawRect(brush = topGlow)
+                    if (subtleBottomFade != null) drawRect(brush = subtleBottomFade)
+                    if (bottomOcean != null) drawRect(brush = bottomOcean)
+                }
+            }
+    )
 }
 
 /**

@@ -214,12 +214,13 @@ fun ShimmeringBrandText(
  */
 @Composable
 fun OwnerBrandTitle(
-    accentColor: Color,
+    accentColor: Color? = null,
     isPlaying: Boolean = false,
     auraModeEnabled: Boolean = com.example.ui.theme.LocalAuraModeEnabled.current,
     onToggleAuraMode: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val resolvedAccent = accentColor ?: com.example.ui.theme.LocalCoverPalette.current.accent
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Row(
@@ -246,7 +247,7 @@ fun OwnerBrandTitle(
             OwnerRgbLogoOrb(
                 size = 42.dp,
                 isPlaying = isPlaying,
-                accentColor = accentColor,
+                accentColor = resolvedAccent,
                 showWaves = auraModeEnabled,
                 auraModeEnabled = auraModeEnabled,
                 ringWidth = if (auraModeEnabled) 2.dp else 1.2.dp
@@ -258,7 +259,7 @@ fun OwnerBrandTitle(
         Column(verticalArrangement = Arrangement.Center) {
             ShimmeringBrandText(
                 text = stringResource(R.string.app_name),
-                accentColor = if (auraModeEnabled) ElectricCyan else accentColor,
+                accentColor = if (auraModeEnabled) ElectricCyan else resolvedAccent,
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,

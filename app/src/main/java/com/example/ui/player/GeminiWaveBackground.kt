@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -25,7 +26,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -463,42 +464,58 @@ fun GeminiWavePill(
             .fillMaxWidth()
             .clip(pillShape)
             .background(Color(0xFF03060F))
-            .drawBehind {
-                drawSpriteOcean(
-                    domeSprite = domeSprite,
-                    backSprite = backSprite,
-                    heroSprite = heroSprite,
-                    glintSprite = glintSprite,
-                    abyssBrush = abyssBrush,
-                    domeColorFilter = domeColorFilter,
-                    backColorFilter = backColorFilter,
-                    heroColorFilter = heroColorFilter,
-                    glintColorFilter = glintColorFilter,
-                    t = animTimeState.floatValue,
-                    bass = bassState.floatValue,
-                    mid = midState.floatValue,
-                    treble = trebleState.floatValue,
-                    beat = beatState.floatValue,
-                    act = activeState.value,
-                    isPillCompact = true
-                )
-            }
-            .drawWithContent {
-                drawContent()
-                val cr = cornerRadiusDp.toPx()
-                val pulseAlpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
-                    (0.45f + 0.55f * activeState.value)).coerceIn(0.28f, 0.96f)
-                drawRoundRect(
-                    brush = borderBrush,
-                    topLeft = Offset(0.6f, 0.6f),
-                    size = Size(size.width - 1.2f, size.height - 1.2f),
-                    cornerRadius = CornerRadius(cr, cr),
-                    alpha = pulseAlpha,
-                    style = borderStroke
-                )
-            }
     ) {
-        content()
+        // Isolated wave sprite backdrop layer (never invalidates foreground content RenderNode)
+        Spacer(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    drawSpriteOcean(
+                        domeSprite = domeSprite,
+                        backSprite = backSprite,
+                        heroSprite = heroSprite,
+                        glintSprite = glintSprite,
+                        abyssBrush = abyssBrush,
+                        domeColorFilter = domeColorFilter,
+                        backColorFilter = backColorFilter,
+                        heroColorFilter = heroColorFilter,
+                        glintColorFilter = glintColorFilter,
+                        t = animTimeState.floatValue,
+                        bass = bassState.floatValue,
+                        mid = midState.floatValue,
+                        treble = trebleState.floatValue,
+                        beat = beatState.floatValue,
+                        act = activeState.value,
+                        isPillCompact = true
+                    )
+                }
+        )
+        // Dedicated hardware RenderNode layer for MiniPlayer artwork, title, and buttons
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer()
+        ) {
+            content()
+        }
+        // Isolated pulsing top specular border overlay
+        Spacer(
+            modifier = Modifier
+                .matchParentSize()
+                .drawBehind {
+                    val cr = cornerRadiusDp.toPx()
+                    val pulseAlpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
+                        (0.45f + 0.55f * activeState.value)).coerceIn(0.28f, 0.96f)
+                    drawRoundRect(
+                        brush = borderBrush,
+                        topLeft = Offset(0.6f, 0.6f),
+                        size = Size(size.width - 1.2f, size.height - 1.2f),
+                        cornerRadius = CornerRadius(cr, cr),
+                        alpha = pulseAlpha,
+                        style = borderStroke
+                    )
+                }
+        )
     }
 }
 

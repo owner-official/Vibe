@@ -985,7 +985,7 @@ class YouTubeChunkedDataSource(
         // Compact rolling chunks (~20-30s each) so ExoPlayer caps forward buffering cleanly at 1 minute
         // and refills smoothly when 30 seconds of buffered audio remains!
         private const val INITIAL_CHUNK_SIZE_BYTES = 384L * 1024L
-        private const val SUBSEQUENT_CHUNK_SIZE_BYTES = 512L * 1024L
+        private const val SUBSEQUENT_CHUNK_SIZE_BYTES = 1536L * 1024L
         private const val VIDEO_INITIAL_CHUNK_SIZE_BYTES = 1024L * 1024L
         private const val VIDEO_CHUNK_SIZE_BYTES = 3L * 1024L * 1024L
         private const val VIDEO_SINGLE_SHOT_MAX_BYTES = 12L * 1024L * 1024L
