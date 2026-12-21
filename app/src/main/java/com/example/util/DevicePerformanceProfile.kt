@@ -47,16 +47,16 @@ data class DevicePerformanceProfile(
             isLowRamDevice = true,
             supportsCheapBlur = false,
             enableAmbientAnimations = false,
-            coilMemoryCachePercent = 0.14,
-            coilDiskCacheBytes = 40L * 1024L * 1024L,
+            coilMemoryCachePercent = 0.08,
+            coilDiskCacheBytes = 32L * 1024L * 1024L,
             coilCrossfadeMs = 0,
             allowRgb565 = true,
-            artworkThumbnailMaxPx = 240,
-            backdropBlurSourcePx = 96,
-            httpCacheBytes = 20L * 1024L * 1024L,
-            exoMinBufferMs = 25_000,
+            artworkThumbnailMaxPx = 180,
+            backdropBlurSourcePx = 48,
+            httpCacheBytes = 16L * 1024L * 1024L,
+            exoMinBufferMs = 15_000,
             exoMaxBufferMs = 95_000,
-            exoBackBufferMs = 10_000
+            exoBackBufferMs = 6_000
         )
 
         @Volatile

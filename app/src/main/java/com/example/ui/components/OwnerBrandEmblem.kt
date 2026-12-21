@@ -104,11 +104,23 @@ fun OwnerRgbLogoOrb(
                 )
 
                 if (auraModeEnabled && showWaves) {
-                    drawCircle(
-                        color = ElectricCyan.copy(alpha = 0.24f * boost),
-                        radius = baseRadius * 1.24f,
-                        center = center,
-                        style = Stroke(width = 1.2.dp.toPx())
+                    drawArc(
+                        color = Color(0xFF38E8FF).copy(alpha = 0.42f * boost),
+                        startAngle = 190f,
+                        sweepAngle = 160f,
+                        useCenter = false,
+                        topLeft = androidx.compose.ui.geometry.Offset(center.x - baseRadius * 1.26f, center.y - baseRadius * 1.26f),
+                        size = androidx.compose.ui.geometry.Size(baseRadius * 2.52f, baseRadius * 2.52f),
+                        style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = Color(0xFF0EA5E9).copy(alpha = 0.24f * boost),
+                        startAngle = 15f,
+                        sweepAngle = 150f,
+                        useCenter = false,
+                        topLeft = androidx.compose.ui.geometry.Offset(center.x - baseRadius * 1.38f, center.y - baseRadius * 1.38f),
+                        size = androidx.compose.ui.geometry.Size(baseRadius * 2.76f, baseRadius * 2.76f),
+                        style = Stroke(width = 1.0.dp.toPx(), cap = StrokeCap.Round)
                     )
                 }
             }

@@ -84,6 +84,11 @@ object SonoraAudioMeter : TeeAudioProcessor.AudioBufferSink {
     private var lpLowMidState: Float = 0f
     private var lpHighMidState: Float = 0f
 
+    private var cachedEffRate: Float = -1f
+    private var cachedAlphaBass: Float = 0.1f
+    private var cachedAlphaLowMid: Float = 0.25f
+    private var cachedAlphaHighMid: Float = 0.45f
+
     private var envPeakRms: Float = 0.08f
     private var envFloorRms: Float = 0f
     private var envPeakBass: Float = 0.06f
@@ -102,6 +107,7 @@ object SonoraAudioMeter : TeeAudioProcessor.AudioBufferSink {
             lpBassState = 0f
             lpLowMidState = 0f
             lpHighMidState = 0f
+            cachedEffRate = -1f
             envPeakRms = 0.08f
             envFloorRms = 0f
             envPeakBass = 0.06f
@@ -141,19 +147,30 @@ object SonoraAudioMeter : TeeAudioProcessor.AudioBufferSink {
         if (remaining < frameBytes) return
 
         val totalFrames = remaining / frameBytes
-        // Evaluate up to ~384 frames so Nyquist stays high enough for clean 4-band separation
-        // while keeping CPU cost well under ~15 microseconds with zero heap allocations.
-        val stepFrames = if (totalFrames <= 512) 1 else (totalFrames / 384).coerceAtLeast(1)
+        // Evaluate up to ~192 frames for crisp 4-band separation with minimal Cortex-A55 CPU overhead
+        val stepFrames = if (totalFrames <= 256) 1 else (totalFrames / 192).coerceAtLeast(1)
         val stepBytes = stepFrames * frameBytes
 
         val effRate = (sampleRate.toFloat() / stepFrames.toFloat()).coerceAtLeast(800f)
-        val fBass = 175f.coerceAtMost(effRate * 0.16f)
-        val fLowMid = 680f.coerceAtMost(effRate * 0.28f)
-        val fHighMid = 2_100f.coerceAtMost(effRate * 0.42f)
-
-        val alphaBass = (1f - exp(-2f * PI.toFloat() * fBass / effRate)).coerceIn(0.03f, 0.72f)
-        val alphaLowMid = (1f - exp(-2f * PI.toFloat() * fLowMid / effRate)).coerceIn(0.08f, 0.85f)
-        val alphaHighMid = (1f - exp(-2f * PI.toFloat() * fHighMid / effRate)).coerceIn(0.18f, 0.94f)
+        val alphaBass: Float
+        val alphaLowMid: Float
+        val alphaHighMid: Float
+        if (effRate == cachedEffRate) {
+            alphaBass = cachedAlphaBass
+            alphaLowMid = cachedAlphaLowMid
+            alphaHighMid = cachedAlphaHighMid
+        } else {
+            val fBass = 175f.coerceAtMost(effRate * 0.16f)
+            val fLowMid = 680f.coerceAtMost(effRate * 0.28f)
+            val fHighMid = 2_100f.coerceAtMost(effRate * 0.42f)
+            alphaBass = (1f - exp(-2f * PI.toFloat() * fBass / effRate)).coerceIn(0.03f, 0.72f)
+            alphaLowMid = (1f - exp(-2f * PI.toFloat() * fLowMid / effRate)).coerceIn(0.08f, 0.85f)
+            alphaHighMid = (1f - exp(-2f * PI.toFloat() * fHighMid / effRate)).coerceIn(0.18f, 0.94f)
+            cachedEffRate = effRate
+            cachedAlphaBass = alphaBass
+            cachedAlphaLowMid = alphaLowMid
+            cachedAlphaHighMid = alphaHighMid
+        }
 
         var sumSq = 0.0
         var bassSq = 0.0

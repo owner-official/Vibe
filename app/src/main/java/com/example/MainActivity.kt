@@ -348,84 +348,52 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
             }
         )
 
-        // Lightweight adaptive radial ambient wash behind the app (zero root-window RenderEffect blur)
-        if (prefs.coverAdaptiveTheme && activeTrackId != null) {
-            val bgColor = MaterialTheme.colorScheme.background
-            val accentColor = coverPalette.accent
-            val accentAlpha = if (prefs.amoledBlack) 0.07f else 0.10f
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val accentRadial = Brush.radialGradient(
+        // Single-pass cached ambient backdrop (eliminates 4x full-screen overdraw on budget Mali-G52 GPUs)
+        val bgColor = MaterialTheme.colorScheme.background
+        val primaryGlow = if (prefs.coverAdaptiveTheme && activeTrackId != null) {
+            coverPalette.accent
+        } else {
+            MaterialTheme.colorScheme.primary
+        }
+        val glowAlpha = if (prefs.amoledBlack) 0.06f else 0.09f
+        val isAura = prefs.auraModeEnabled
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val topGlow = Brush.radialGradient(
+                        colors = listOf(
+                            (if (isAura) Color(0xFF38E8FF) else primaryGlow).copy(alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.05f),
+                        radius = size.width * 0.78f
+                    )
+                    val bottomOcean = if (isAura) {
+                        Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = accentAlpha),
+                                Color(0xFF0EA5E9).copy(alpha = if (isDarkTheme) 0.11f else 0.04f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.18f, size.height * 0.06f),
-                            radius = size.width * 0.85f
-                        )
-                        val verticalFade = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.Transparent,
-                                0.28f to bgColor.copy(alpha = 0.72f),
-                                0.46f to bgColor
-                            )
-                        )
-                        onDrawBehind {
-                            drawRect(brush = accentRadial)
-                            drawRect(brush = verticalFade)
-                        }
-                    }
-            )
-        } else {
-            val primaryGlow = MaterialTheme.colorScheme.primary
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val radialGlow = Brush.radialGradient(
-                            colors = listOf(primaryGlow.copy(alpha = 0.08f), Color.Transparent),
-                            center = Offset(size.width * 0.16f, size.height * 0.06f),
+                            center = Offset(size.width * 0.50f, size.height * 0.99f),
                             radius = size.width * 0.80f
                         )
-                        onDrawBehind {
-                            drawRect(brush = radialGlow)
-                        }
-                    }
-            )
-        }
-
-        // Restrained Aura Mode sapphire atmospheric glow (cached Brushes, zero per-frame allocations)
-        if (prefs.auraModeEnabled) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithCache {
-                        val topAura = Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF66D9FF).copy(alpha = if (isDarkTheme) 0.08f else 0.04f),
-                                Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.04f else 0.02f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.16f, size.height * 0.04f),
-                            radius = size.width * 0.74f
+                    } else null
+                    val subtleBottomFade = if (!isAura && prefs.coverAdaptiveTheme && activeTrackId != null) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.34f to bgColor.copy(alpha = 0.86f)
+                            )
                         )
-                        val bottomAura = Brush.radialGradient(
-                            colors = listOf(
-                                Color(0xFF2979FF).copy(alpha = if (isDarkTheme) 0.07f else 0.03f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.50f, size.height * 0.96f),
-                            radius = size.width * 0.78f
-                        )
-                        onDrawBehind {
-                            drawRect(brush = topAura)
-                            drawRect(brush = bottomAura)
-                        }
+                    } else null
+                    onDrawBehind {
+                        drawRect(brush = topGlow)
+                        if (subtleBottomFade != null) drawRect(brush = subtleBottomFade)
+                        if (bottomOcean != null) drawRect(brush = bottomOcean)
                     }
-            )
-        }
+                }
+        )
 
         Row(modifier = Modifier.fillMaxSize()) {
             if (useNavRail && currentScreen == AppScreen.RootTabs) {

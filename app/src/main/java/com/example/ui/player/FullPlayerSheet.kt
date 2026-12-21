@@ -249,83 +249,125 @@ fun FullPlayerOverlay(
             )
             .testTag("full_player_screen")
     ) {
-        // Layer 1: Once-per-track 64px software-stack-blurred album backdrop (zero live RenderEffect GPU blur cost!)
-        val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
-        val ctx = LocalContext.current
-        var blurredBackdropBitmap by remember(backdropArtModel) { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(backdropArtModel) {
-            if (backdropArtModel == null) {
-                blurredBackdropBitmap = null
-                return@LaunchedEffect
+        // Layer 1: In Normal Mode use once-per-track software-stack-blurred album backdrop (32px on low-RAM, 64px standard).
+        // In Aura Mode skip the blurred photo bitmap completely and render the pure-vector Ocean Semicircle Horizon stage!
+        if (!auraModeEnabled) {
+            val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
+            val ctx = LocalContext.current
+            val blurSizePx = if (perf.isLowRamDevice) 32 else 64
+            val blurRadius = if (perf.isLowRamDevice) 6 else 14
+            var blurredBackdropBitmap by remember(backdropArtModel, blurSizePx) { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(backdropArtModel, blurSizePx) {
+                if (backdropArtModel == null) {
+                    blurredBackdropBitmap = null
+                    return@LaunchedEffect
+                }
+                blurredBackdropBitmap = withContext(Dispatchers.Default) {
+                    runCatching {
+                        val req = ImageRequest.Builder(ctx)
+                            .data(backdropArtModel)
+                            .size(blurSizePx, blurSizePx)
+                            .allowHardware(false)
+                            .build()
+                        val res = ctx.imageLoader.execute(req)
+                        val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+                        if (bmp != null) {
+                            (fastStackBlur(bmp, radius = blurRadius) ?: bmp).asImageBitmap()
+                        } else null
+                    }.getOrNull()
+                }
             }
-            blurredBackdropBitmap = withContext(Dispatchers.Default) {
-                runCatching {
-                    val req = ImageRequest.Builder(ctx)
-                        .data(backdropArtModel)
-                        .size(64, 64)
-                        .allowHardware(false)
-                        .build()
-                    val res = ctx.imageLoader.execute(req)
-                    val bmp = ((res as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
-                    if (bmp != null) {
-                        (fastStackBlur(bmp, radius = 14) ?: bmp).asImageBitmap()
-                    } else null
-                }.getOrNull()
+            blurredBackdropBitmap?.let { blurredImg ->
+                Image(
+                    bitmap = blurredImg,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(0.76f)
+                )
             }
-        }
-        blurredBackdropBitmap?.let { blurredImg ->
-            Image(
-                bitmap = blurredImg,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(if (auraModeEnabled) 0.56f else 0.78f)
-            )
         }
 
-        // Layer 2: Cinematic Frosted Scrim + Cached Adaptive Depth (+ Aura bottom horizon glow)
+        // Layer 2: Single cached backdrop wash + Aura Mode concentric Ocean Semicircle Horizon arcs (zero bitmap cost!)
         val topRadialColor = if (auraModeEnabled) accentGlow else wavePalette.wavePrimary
         val midRadialColor = if (auraModeEnabled) secondaryGlow else wavePalette.waveSecondary
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithCache {
-                    val topRadial = Brush.radialGradient(
-                        colors = listOf(topRadialColor.copy(alpha = 0.25f), Color.Transparent),
-                        center = Offset(size.width * 0.24f, size.height * 0.22f),
-                        radius = size.width * 0.95f
-                    )
-                    val midRadial = Brush.radialGradient(
-                        colors = listOf(midRadialColor.copy(alpha = 0.19f), Color.Transparent),
-                        center = Offset(size.width * 0.84f, size.height * 0.56f),
-                        radius = size.width * 0.85f
-                    )
-                    val darkScrim = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Black.copy(alpha = 0.22f),
-                            0.45f to Color.Black.copy(alpha = 0.40f),
-                            0.82f to Color.Black.copy(alpha = 0.72f),
-                            1.0f to Color.Black.copy(alpha = 0.88f)
+                    val oceanBase = if (auraModeEnabled) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color(0xFF03060E),
+                                0.36f to lerp(Color(0xFF051126), accentGlow, 0.14f),
+                                0.72f to lerp(Color(0xFF071A36), secondaryGlow, 0.18f),
+                                1.0f to Color(0xFF030712)
+                            )
                         )
+                    } else null
+                    val topRadial = Brush.radialGradient(
+                        colors = listOf(topRadialColor.copy(alpha = if (auraModeEnabled) 0.28f else 0.22f), Color.Transparent),
+                        center = Offset(size.width * 0.24f, size.height * 0.20f),
+                        radius = size.width * 0.90f
                     )
-                    val auraHorizon = if (auraModeEnabled) {
+                    val darkScrim = if (!auraModeEnabled) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Black.copy(alpha = 0.24f),
+                                0.45f to Color.Black.copy(alpha = 0.42f),
+                                0.85f to Color.Black.copy(alpha = 0.76f),
+                                1.0f to Color.Black.copy(alpha = 0.90f)
+                            )
+                        )
+                    } else null
+                    val auraHorizonDome = if (auraModeEnabled) {
                         Brush.radialGradient(
                             colors = listOf(
-                                com.example.ui.theme.ElectricCyan.copy(alpha = 0.16f),
-                                Color(0xFF2979FF).copy(alpha = 0.10f),
+                                Color(0xFF38E8FF).copy(alpha = 0.26f),
+                                Color(0xFF0EA5E9).copy(alpha = 0.12f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.50f, size.height * 0.98f),
+                            center = Offset(size.width * 0.50f, size.height * 1.02f),
                             radius = size.width * 0.92f
                         )
                     } else null
+                    val thinArcStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.6f)
+                    val midArcStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.4f)
                     onDrawBehind {
+                        if (oceanBase != null) drawRect(brush = oceanBase)
                         drawRect(brush = topRadial)
-                        drawRect(brush = midRadial)
-                        drawRect(brush = darkScrim)
-                        if (auraHorizon != null) {
-                            drawRect(brush = auraHorizon)
+                        if (darkScrim != null) drawRect(brush = darkScrim)
+                        if (auraHorizonDome != null) drawRect(brush = auraHorizonDome)
+                        if (auraModeEnabled) {
+                            val cx = size.width * 0.5f
+                            val cy = size.height * 1.03f
+                            val unit = size.width * 0.26f
+                            for (i in 1..4) {
+                                val r = unit * (i * 0.82f + 0.35f)
+                                drawArc(
+                                    color = (if (i % 2 == 0) Color(0xFF38E8FF) else midRadialColor)
+                                        .copy(alpha = (0.28f - i * 0.05f).coerceAtLeast(0.06f)),
+                                    startAngle = 180f,
+                                    sweepAngle = 180f,
+                                    useCenter = false,
+                                    topLeft = Offset(cx - r, cy - r),
+                                    size = Size(r * 2f, r * 2f),
+                                    style = if (i == 2) midArcStroke else thinArcStroke
+                                )
+                            }
+                            // Subtle glowing ocean crest arc behind the hero artwork
+                            val artCenterY = size.height * 0.34f
+                            val artRingR = size.width * 0.52f
+                            drawArc(
+                                color = Color(0xFF66D9FF).copy(alpha = 0.16f),
+                                startAngle = 195f,
+                                sweepAngle = 150f,
+                                useCenter = false,
+                                topLeft = Offset(cx - artRingR, artCenterY - artRingR),
+                                size = Size(artRingR * 2f, artRingR * 2f),
+                                style = thinArcStroke
+                            )
                         }
                     }
                 }

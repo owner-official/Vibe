@@ -220,7 +220,7 @@ fun HomeScreen(
                         shape = heroShape
                     )
             ) {
-                val heroDecodePx = if (perf.isLowRamDevice) 480 else 720
+                val heroDecodePx = if (perf.isLowRamDevice) 360 else 720
                 val heroArtModel = remember(spotlightTrack?.artworkUrl, heroDecodePx) {
                     ArtworkUrlHelper.toCoilModel(spotlightTrack?.artworkUrl, heroDecodePx)
                 }
@@ -472,7 +472,7 @@ fun HomeScreen(
                                             ArtworkImage(
                                                 url = track.artworkUrl,
                                                 contentDescription = track.title,
-                                                maxDecodePx = 192,
+                                                maxDecodePx = if (com.example.util.LocalPerformanceProfile.current.isLowRamDevice) 144 else 192,
                                                 modifier = Modifier.fillMaxSize(),
                                                 shape = tileArtShape
                                             )
