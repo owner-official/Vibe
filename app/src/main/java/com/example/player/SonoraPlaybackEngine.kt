@@ -78,6 +78,15 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     private val _state = MutableStateFlow(PlaybackState())
     val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
+    private val _progressState = MutableStateFlow(com.example.viewmodel.PlaybackProgress())
+    val progressFlow: StateFlow<com.example.viewmodel.PlaybackProgress> = _progressState.asStateFlow()
+
+    private val perfProfile by lazy {
+        com.example.util.DevicePerformanceProfile.detect(appContext)
+    }
+
+    private var lastStateProgressSyncAtMs: Long = 0L
+
     private val _appCloseEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val appCloseEvents: SharedFlow<Unit> = _appCloseEvents.asSharedFlow()
 
@@ -338,7 +347,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         // - Audio Mode (ALL songs): exact 1-min fetch (60s cap), pauses until 30s crosses (<30s left),
         //   then refills the next 1-minute window!
         // - Video Mode: continuous anti-cutoff buffering (30s..95s low-RAM / 45s..150s standard).
-        val perf = com.example.util.DevicePerformanceProfile.detect(appContext)
+        val perf = perfProfile
+        SonoraAudioMeter.setConsumerGateActive(true)
+        SonoraAudioMeter.minSampleIntervalMs = if (perf.isLowRamDevice) 45L else 24L
         val loadControl = SonoraAdaptiveLoadControl(
             isVideoModeProvider = { _state.value.isVideoMode || isPlayerLoadedWithVideoSource },
             videoMinBufferMs = perf.exoMinBufferMs,
@@ -512,18 +523,26 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             BotBypassAudioResolver.reportPlaybackSuccess(resolved)
                         }
                     }
+                    val readyBufPos = exoPlayer.bufferedPosition.coerceAtLeast(0L)
+                    _progressState.value = com.example.viewmodel.PlaybackProgress(
+                        positionMs = curExoPos,
+                        bufferedPositionMs = readyBufPos,
+                        durationMs = dur
+                    )
                     _state.update {
                         it.copy(
                             isBuffering = false,
                             durationMs = dur,
-                            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(0L),
+                            bufferedPositionMs = readyBufPos,
                             errorMessage = null
                         )
                     }
-                    // Silently warm the next track's stream URL once the current track is ready
+                    // Silently warm the next track's stream URL once the current track is ready.
+                    // On low-RAM devices skip eager startup prefetch to avoid CPU/JSON spikes right
+                    // as playback starts; the near-end warmup (~22s before end) still preloads smoothly.
                     val curSnap = _state.value
                     val curTrack = curSnap.currentTrack
-                    if (curTrack != null && curTrack.id != lastPrefetchedForTrackId) {
+                    if (!perfProfile.isLowRamDevice && curTrack != null && curTrack.id != lastPrefetchedForTrackId) {
                         val nextTrack = curSnap.queue.getOrNull(curSnap.currentIndex + 1)
                         if (nextTrack != null && !nextTrack.isLocal) {
                             lastPrefetchedForTrackId = curTrack.id
@@ -938,7 +957,19 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     val bufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(pos)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
-                    if (curState.positionMs != pos || curState.bufferedPositionMs != bufferedPos || curState.durationMs != dur) {
+                    val prevProg = _progressState.value
+                    if (prevProg.positionMs != pos || prevProg.bufferedPositionMs != bufferedPos || prevProg.durationMs != dur) {
+                        _progressState.value = com.example.viewmodel.PlaybackProgress(
+                            positionMs = pos,
+                            bufferedPositionMs = bufferedPos,
+                            durationMs = dur
+                        )
+                    }
+                    val nowTickMs = SystemClock.elapsedRealtime()
+                    val shouldSyncState = curState.durationMs != dur ||
+                        (nowTickMs - lastStateProgressSyncAtMs) >= 2_000L
+                    if (shouldSyncState && (curState.positionMs != pos || curState.bufferedPositionMs != bufferedPos || curState.durationMs != dur)) {
+                        lastStateProgressSyncAtMs = nowTickMs
                         _state.update {
                             it.copy(
                                 positionMs = pos,
@@ -1071,7 +1102,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             onStreamFallbackNotice?.invoke("SponsorBlock skipped ${hit.displayLabel}")
                         }
                     }
-                    delay(260L)
+                    delay(if (perfProfile.isLowRamDevice) 450L else 300L)
                 } else {
                     delay(550L)
                 }
@@ -1696,6 +1727,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         totalVideoBufferingStartedAtMs = 0L
         lastStallCheckBufferedMs = -1L
         val unbufferedJump = clamped > exoPlayer.bufferedPosition || exoPlayer.playbackState == Player.STATE_ENDED
+        _progressState.value = com.example.viewmodel.PlaybackProgress(
+            positionMs = clamped,
+            bufferedPositionMs = exoPlayer.bufferedPosition.coerceAtLeast(clamped),
+            durationMs = dur
+        )
         _state.update {
             it.copy(
                 positionMs = clamped,

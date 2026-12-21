@@ -116,16 +116,26 @@ fun HomeScreen(
         // 1. Sleek Quick Search Capsule Trigger (Obsidian surface + 0.8dp hairline)
         item(key = "home_quick_search") {
             val pillShape = RoundedCornerShape(50)
+            val searchPrimary = MaterialTheme.colorScheme.primary
+            val searchBorderBrush = remember(searchPrimary) {
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        searchPrimary.copy(alpha = 0.36f),
+                        ObsidianSpecularBorder,
+                        Color.White.copy(alpha = 0.22f)
+                    )
+                )
+            }
             Surface(
                 onClick = onOpenSearch,
                 shape = pillShape,
                 color = ObsidianSurfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
-                border = BorderStroke(0.8.dp, ObsidianSpecularBorder),
+                border = BorderStroke(0.9.dp, searchBorderBrush),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .height(48.dp)
+                    .height(50.dp)
                     .testTag("home_quick_search_bar")
             ) {
                 Row(

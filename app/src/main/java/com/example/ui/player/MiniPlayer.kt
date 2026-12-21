@@ -390,25 +390,41 @@ fun MiniPlayerBar(
                 .background(containerBg)
                 .drawWithCache {
                     val topGlossBrush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.05f),
-                            Color.Transparent
+                        colorStops = arrayOf(
+                            0.0f to Color.White.copy(alpha = 0.08f),
+                            0.28f to Color.White.copy(alpha = 0.02f),
+                            0.80f to Color.Transparent,
+                            1.0f to Color.Black.copy(alpha = 0.16f)
                         )
                     )
                     val dynamicRadialBrush = if (isDynamic) {
                         Brush.radialGradient(
                             colors = listOf(
-                                accentTint.copy(alpha = 0.09f),
+                                accentTint.copy(alpha = 0.14f),
+                                accentTint.copy(alpha = 0.04f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width * 0.18f, size.height * 0.50f),
-                            radius = size.width * 0.52f
+                            center = Offset(size.width * 0.14f, size.height * 0.50f),
+                            radius = size.width * 0.58f
+                        )
+                    } else null
+                    val rightAccentWhisper = if (isDynamic) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                coverPalette.secondary.copy(alpha = 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.90f, size.height * 0.50f),
+                            radius = size.width * 0.36f
                         )
                     } else null
                     onDrawBehind {
                         drawRect(brush = topGlossBrush)
                         if (dynamicRadialBrush != null) {
                             drawRect(brush = dynamicRadialBrush)
+                        }
+                        if (rightAccentWhisper != null) {
+                            drawRect(brush = rightAccentWhisper)
                         }
                     }
                 }
@@ -504,6 +520,17 @@ private fun MiniPlayerProgressFilament(
                 topLeft = Offset.Zero,
                 size = Size(fillW, h),
                 cornerRadius = radius
+            )
+            val headCenter = Offset(fillW.coerceIn(h, size.width - h), h / 2f)
+            drawCircle(
+                color = controlAccent.copy(alpha = 0.45f),
+                radius = h * 1.9f,
+                center = headCenter
+            )
+            drawCircle(
+                color = Color.White,
+                radius = h * 0.9f,
+                center = headCenter
             )
         }
     }

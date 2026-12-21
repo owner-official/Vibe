@@ -418,77 +418,86 @@ fun GeminiWavePill(
         }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (isPlaying) {
-                var lastNanos = 0L
-                var simTime = trackTiming.first
-                val beatsPerSec = trackTiming.second
-                while (isActive) {
-                    withFrameNanos { nanos ->
-                        if (lastNanos != 0L) {
-                            val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                            val hasLivePcm = useRealtimeAudioMeter &&
-                                SonoraAudioMeter.readSpectrumInto(true, spectrumScratch)
+                if (useRealtimeAudioMeter) {
+                    SonoraAudioMeter.acquireConsumer()
+                }
+                try {
+                    var lastNanos = 0L
+                    var simTime = trackTiming.first
+                    val beatsPerSec = trackTiming.second
+                    while (isActive) {
+                        withFrameNanos { nanos ->
+                            if (lastNanos != 0L) {
+                                val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
+                                val hasLivePcm = useRealtimeAudioMeter &&
+                                    SonoraAudioMeter.readSpectrumInto(true, spectrumScratch)
 
-                            val targetAmp: Float
-                            val targetBass: Float
-                            val targetLowMid: Float
-                            val targetHighMid: Float
-                            val targetTreble: Float
-                            val targetBeat: Float
+                                val targetAmp: Float
+                                val targetBass: Float
+                                val targetLowMid: Float
+                                val targetHighMid: Float
+                                val targetTreble: Float
+                                val targetBeat: Float
 
-                            if (hasLivePcm) {
-                                targetAmp = spectrumScratch[0]
-                                targetBass = spectrumScratch[1]
-                                targetLowMid = spectrumScratch[2]
-                                targetHighMid = spectrumScratch[3]
-                                targetTreble = spectrumScratch[4]
-                                targetBeat = spectrumScratch[5]
-                            } else if (amplitude > 0.08f && !useRealtimeAudioMeter) {
-                                val a = amplitude.coerceIn(0f, 1f)
-                                val b = bassEnergy.coerceIn(0f, 1f)
-                                targetAmp = a
-                                targetBass = b
-                                targetLowMid = (a * 0.92f).coerceIn(0f, 1f)
-                                targetHighMid = (a * 0.84f).coerceIn(0f, 1f)
-                                targetTreble = (a * 0.72f).coerceIn(0f, 1f)
-                                targetBeat = b
-                            } else {
-                                simTime += dt
-                                val beatPhase = (simTime * beatsPerSec) % 1f
-                                val attack = (beatPhase / 0.14f).coerceIn(0f, 1f)
-                                val kick = attack * exp(-beatPhase * 4.0f)
-                                val halfBeat = 0.5f + 0.5f * cos(simTime * beatsPerSec * PI.toFloat() + 0.4f)
-                                val vocalWave = 0.5f + 0.5f * sin(simTime * 2.1f + trackTiming.first)
-                                val hatPulse = 0.5f + 0.5f * sin(simTime * beatsPerSec * 2f * PI.toFloat() + 1.1f)
-                                val swell = 0.5f + 0.5f * sin(simTime * 0.58f + trackTiming.first)
+                                if (hasLivePcm) {
+                                    targetAmp = spectrumScratch[0]
+                                    targetBass = spectrumScratch[1]
+                                    targetLowMid = spectrumScratch[2]
+                                    targetHighMid = spectrumScratch[3]
+                                    targetTreble = spectrumScratch[4]
+                                    targetBeat = spectrumScratch[5]
+                                } else if (amplitude > 0.08f && !useRealtimeAudioMeter) {
+                                    val a = amplitude.coerceIn(0f, 1f)
+                                    val b = bassEnergy.coerceIn(0f, 1f)
+                                    targetAmp = a
+                                    targetBass = b
+                                    targetLowMid = (a * 0.92f).coerceIn(0f, 1f)
+                                    targetHighMid = (a * 0.84f).coerceIn(0f, 1f)
+                                    targetTreble = (a * 0.72f).coerceIn(0f, 1f)
+                                    targetBeat = b
+                                } else {
+                                    simTime += dt
+                                    val beatPhase = (simTime * beatsPerSec) % 1f
+                                    val attack = (beatPhase / 0.14f).coerceIn(0f, 1f)
+                                    val kick = attack * exp(-beatPhase * 4.0f)
+                                    val halfBeat = 0.5f + 0.5f * cos(simTime * beatsPerSec * PI.toFloat() + 0.4f)
+                                    val vocalWave = 0.5f + 0.5f * sin(simTime * 2.1f + trackTiming.first)
+                                    val hatPulse = 0.5f + 0.5f * sin(simTime * beatsPerSec * 2f * PI.toFloat() + 1.1f)
+                                    val swell = 0.5f + 0.5f * sin(simTime * 0.58f + trackTiming.first)
 
-                                targetBass = (0.14f + kick * 0.68f + swell * 0.14f).coerceIn(0.10f, 0.96f)
-                                targetLowMid = (0.16f + halfBeat.pow(1.4f) * 0.52f + swell * 0.24f).coerceIn(0.12f, 0.92f)
-                                targetHighMid = (0.15f + vocalWave.pow(1.3f) * 0.54f + kick * 0.22f).coerceIn(0.10f, 0.90f)
-                                targetTreble = (0.12f + hatPulse.pow(1.8f) * 0.56f + swell * 0.20f).coerceIn(0.08f, 0.88f)
-                                targetBeat = (kick * 0.85f).coerceIn(0.05f, 0.95f)
-                                targetAmp = ((targetBass + targetLowMid + targetHighMid + targetTreble) * 0.25f)
-                                    .coerceIn(0.12f, 0.94f)
+                                    targetBass = (0.14f + kick * 0.68f + swell * 0.14f).coerceIn(0.10f, 0.96f)
+                                    targetLowMid = (0.16f + halfBeat.pow(1.4f) * 0.52f + swell * 0.24f).coerceIn(0.12f, 0.92f)
+                                    targetHighMid = (0.15f + vocalWave.pow(1.3f) * 0.54f + kick * 0.22f).coerceIn(0.10f, 0.90f)
+                                    targetTreble = (0.12f + hatPulse.pow(1.8f) * 0.56f + swell * 0.20f).coerceIn(0.08f, 0.88f)
+                                    targetBeat = (kick * 0.85f).coerceIn(0.05f, 0.95f)
+                                    targetAmp = ((targetBass + targetLowMid + targetHighMid + targetTreble) * 0.25f)
+                                        .coerceIn(0.12f, 0.94f)
+                                }
+
+                                val nextAmp = smoothBand(smoothedAmpState.floatValue, targetAmp, 0.50f, 0.17f)
+                                val nextBass = smoothBand(smoothedBassState.floatValue, targetBass, 0.62f, 0.19f)
+                                val nextLowMid = smoothBand(smoothedLowMidState.floatValue, targetLowMid, 0.56f, 0.20f)
+                                val nextHighMid = smoothBand(smoothedHighMidState.floatValue, targetHighMid, 0.54f, 0.21f)
+                                val nextTreble = smoothBand(smoothedTrebleState.floatValue, targetTreble, 0.58f, 0.23f)
+                                val nextBeat = smoothBand(smoothedBeatState.floatValue, targetBeat, 0.68f, 0.16f)
+
+                                smoothedAmpState.floatValue = nextAmp
+                                smoothedBassState.floatValue = nextBass
+                                smoothedLowMidState.floatValue = nextLowMid
+                                smoothedHighMidState.floatValue = nextHighMid
+                                smoothedTrebleState.floatValue = nextTreble
+                                smoothedBeatState.floatValue = nextBeat
+                                waveTimeState.floatValue += dt * (1.02f + 0.72f * maxOf(nextAmp, nextBeat))
                             }
-
-                            val nextAmp = smoothBand(smoothedAmpState.floatValue, targetAmp, 0.50f, 0.17f)
-                            val nextBass = smoothBand(smoothedBassState.floatValue, targetBass, 0.62f, 0.19f)
-                            val nextLowMid = smoothBand(smoothedLowMidState.floatValue, targetLowMid, 0.56f, 0.20f)
-                            val nextHighMid = smoothBand(smoothedHighMidState.floatValue, targetHighMid, 0.54f, 0.21f)
-                            val nextTreble = smoothBand(smoothedTrebleState.floatValue, targetTreble, 0.58f, 0.23f)
-                            val nextBeat = smoothBand(smoothedBeatState.floatValue, targetBeat, 0.68f, 0.16f)
-
-                            smoothedAmpState.floatValue = nextAmp
-                            smoothedBassState.floatValue = nextBass
-                            smoothedLowMidState.floatValue = nextLowMid
-                            smoothedHighMidState.floatValue = nextHighMid
-                            smoothedTrebleState.floatValue = nextTreble
-                            smoothedBeatState.floatValue = nextBeat
-                            waveTimeState.floatValue += dt * (1.02f + 0.72f * maxOf(nextAmp, nextBeat))
+                            lastNanos = nanos
                         }
-                        lastNanos = nanos
+                        val frameDelayMs = if (perf.isLowRamDevice) 50L else 18L
+                        delay(frameDelayMs)
                     }
-                    val frameDelayMs = if (perf.isLowRamDevice) 28L else 18L
-                    delay(frameDelayMs)
+                } finally {
+                    if (useRealtimeAudioMeter) {
+                        SonoraAudioMeter.releaseConsumer()
+                    }
                 }
             } else {
                 var settleFrames = 0
@@ -508,7 +517,7 @@ fun GeminiWavePill(
                         lastNanos = nanos
                     }
                     settleFrames++
-                    delay(if (perf.isLowRamDevice) 28L else 18L)
+                    delay(if (perf.isLowRamDevice) 50L else 18L)
                 }
                 smoothedAmpState.floatValue = 0.05f
                 smoothedBassState.floatValue = 0.05f
@@ -521,8 +530,10 @@ fun GeminiWavePill(
     }
 
     val pillShape = RoundedCornerShape(cornerRadius)
-    // Pre-baked once: full-boundary RGB blurred aura radiating softly around all edges & corners
-    val rgbBoundaryHaloBitmap = remember { bakeRgbBlurredBoundaryHaloBitmap() }
+    // Pre-baked once: full-boundary RGB blurred aura radiating softly around all edges & corners (skipped on low-RAM to avoid full-pill overdraw)
+    val rgbBoundaryHaloBitmap = remember(perf.isLowRamDevice) {
+        if (perf.isLowRamDevice) null else bakeRgbBlurredBoundaryHaloBitmap()
+    }
     val staticRgbBorderBrush = remember {
         Brush.horizontalGradient(
             colors = listOf(
@@ -540,25 +551,29 @@ fun GeminiWavePill(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .drawBehind {
-                // Read animated states strictly inside drawBehind -> 0 composable recompositions!
-                val surge = maxOf(smoothedAmpState.floatValue, smoothedBassState.floatValue, smoothedBeatState.floatValue)
-                val act = smoothActiveState.value
-                val glowAlpha = ((0.44f + 0.46f * surge) * (0.42f + 0.58f * act)).coerceIn(0f, 0.94f)
-                val sidePad = 20.dp.toPx() + 4.dp.toPx() * surge
-                val topPad = 12.dp.toPx() + 3.dp.toPx() * surge
-                val bottomPad = 16.dp.toPx() + 6.dp.toPx() * surge
-                val wPx = (size.width + sidePad * 2f).roundToInt().coerceAtLeast(1)
-                val hPx = (size.height + topPad + bottomPad).roundToInt().coerceAtLeast(1)
+            .then(
+                if (rgbBoundaryHaloBitmap != null) {
+                    Modifier.drawBehind {
+                        // Read animated states strictly inside drawBehind -> 0 composable recompositions!
+                        val surge = maxOf(smoothedAmpState.floatValue, smoothedBassState.floatValue, smoothedBeatState.floatValue)
+                        val act = smoothActiveState.value
+                        val glowAlpha = ((0.44f + 0.46f * surge) * (0.42f + 0.58f * act)).coerceIn(0f, 0.94f)
+                        val sidePad = 20.dp.toPx() + 4.dp.toPx() * surge
+                        val topPad = 12.dp.toPx() + 3.dp.toPx() * surge
+                        val bottomPad = 16.dp.toPx() + 6.dp.toPx() * surge
+                        val wPx = (size.width + sidePad * 2f).roundToInt().coerceAtLeast(1)
+                        val hPx = (size.height + topPad + bottomPad).roundToInt().coerceAtLeast(1)
 
-                drawImage(
-                    image = rgbBoundaryHaloBitmap,
-                    dstOffset = IntOffset(-sidePad.roundToInt(), -topPad.roundToInt()),
-                    dstSize = IntSize(wPx, hPx),
-                    alpha = glowAlpha,
-                    filterQuality = FilterQuality.Low
-                )
-            }
+                        drawImage(
+                            image = rgbBoundaryHaloBitmap,
+                            dstOffset = IntOffset(-sidePad.roundToInt(), -topPad.roundToInt()),
+                            dstSize = IntSize(wPx, hPx),
+                            alpha = glowAlpha,
+                            filterQuality = FilterQuality.Low
+                        )
+                    }
+                } else Modifier
+            )
             .clip(pillShape)
             .background(ObsidianPillBg)
             .border(
@@ -593,7 +608,8 @@ fun GeminiWavePill(
                     trebleProvider = { smoothedTrebleState.floatValue },
                     beatProvider = { smoothedBeatState.floatValue },
                     auroraProvider = { smoothAuroraState.value },
-                    activeProvider = { smoothActiveState.value }
+                    activeProvider = { smoothActiveState.value },
+                    lowRamMode = perf.isLowRamDevice
                 )
         }
 
@@ -660,11 +676,14 @@ private fun Modifier.legacyCanvasGeminiWave(
     trebleProvider: () -> Float,
     beatProvider: () -> Float,
     auroraProvider: () -> Float,
-    activeProvider: () -> Float
+    activeProvider: () -> Float,
+    lowRamMode: Boolean = false
 ): Modifier {
     // Baked ONCE; zero per-frame Brush or gradient allocations on budget / API < 33 devices!
     val domeBitmap = remember { bakeWhiteGaussianDomeBitmap() }
-    val innerRgbBoundaryBitmap = remember { bakeRgbInnerBoundaryBitmap() }
+    val innerRgbBoundaryBitmap = remember(lowRamMode) {
+        if (lowRamMode) null else bakeRgbInnerBoundaryBitmap()
+    }
     val topFeatherBrush = remember {
         Brush.verticalGradient(
             colorStops = arrayOf(
@@ -714,9 +733,9 @@ private fun Modifier.legacyCanvasGeminiWave(
         val tintFlankR = lerp(GeminiVividBlue, Color(0xFF8B5CF6), auroraMix * 0.78f)
         val tintWallR = lerp(GeminiCobaltHaze, Color(0xFFFFC857), auroraMix * 0.76f)
 
-        val wallW = (w * 0.38f).roundToInt().coerceAtLeast(1)
+        val wallW = (w * (if (lowRamMode) 0.46f else 0.38f)).roundToInt().coerceAtLeast(1)
         val flankW = (w * 0.44f).roundToInt().coerceAtLeast(1)
-        val centerW = (w * 0.58f).roundToInt().coerceAtLeast(1)
+        val centerW = (w * (if (lowRamMode) 0.66f else 0.58f)).roundToInt().coerceAtLeast(1)
 
         val hWallL = (h * (0.24f + 0.74f * wallEnergyL) * activeScale).roundToInt().coerceAtLeast(1)
         val hFlankL = (h * (0.20f + 0.62f * flankEnergyL) * activeScale).roundToInt().coerceAtLeast(1)
@@ -742,24 +761,26 @@ private fun Modifier.legacyCanvasGeminiWave(
             colorFilter = ColorFilter.tint(tintWallR),
             filterQuality = FilterQuality.Low
         )
-        // 3. Left mid-shoulder water swell
-        drawImage(
-            image = domeBitmap,
-            dstOffset = IntOffset((w * fracFlankL - flankW * 0.5f).roundToInt(), (h - hFlankL).roundToInt()),
-            dstSize = IntSize(flankW, hFlankL),
-            alpha = ((0.38f + 0.46f * flankEnergyL) * activeScale).coerceIn(0f, 1f),
-            colorFilter = ColorFilter.tint(tintFlankL),
-            filterQuality = FilterQuality.Low
-        )
-        // 4. Right mid-shoulder water swell
-        drawImage(
-            image = domeBitmap,
-            dstOffset = IntOffset((w * fracFlankR - flankW * 0.5f).roundToInt(), (h - hFlankR).roundToInt()),
-            dstSize = IntSize(flankW, hFlankR),
-            alpha = ((0.38f + 0.46f * flankEnergyR) * activeScale).coerceIn(0f, 1f),
-            colorFilter = ColorFilter.tint(tintFlankR),
-            filterQuality = FilterQuality.Low
-        )
+        if (!lowRamMode) {
+            // 3. Left mid-shoulder water swell
+            drawImage(
+                image = domeBitmap,
+                dstOffset = IntOffset((w * fracFlankL - flankW * 0.5f).roundToInt(), (h - hFlankL).roundToInt()),
+                dstSize = IntSize(flankW, hFlankL),
+                alpha = ((0.38f + 0.46f * flankEnergyL) * activeScale).coerceIn(0f, 1f),
+                colorFilter = ColorFilter.tint(tintFlankL),
+                filterQuality = FilterQuality.Low
+            )
+            // 4. Right mid-shoulder water swell
+            drawImage(
+                image = domeBitmap,
+                dstOffset = IntOffset((w * fracFlankR - flankW * 0.5f).roundToInt(), (h - hFlankR).roundToInt()),
+                dstSize = IntSize(flankW, hFlankR),
+                alpha = ((0.38f + 0.46f * flankEnergyR) * activeScale).coerceIn(0f, 1f),
+                colorFilter = ColorFilter.tint(tintFlankR),
+                filterQuality = FilterQuality.Low
+            )
+        }
         // 5. Focused MID hero water crest
         drawImage(
             image = domeBitmap,
@@ -781,16 +802,20 @@ private fun Modifier.legacyCanvasGeminiWave(
             filterQuality = FilterQuality.Low
         )
 
-        drawRect(brush = topFeatherBrush)
+        if (!lowRamMode) {
+            drawRect(brush = topFeatherBrush)
+        }
 
         // 7. Blurred RGB inner-boundary glow hugging the rounded pill perimeter
-        drawImage(
-            image = innerRgbBoundaryBitmap,
-            dstOffset = IntOffset.Zero,
-            dstSize = IntSize(w.roundToInt(), h.roundToInt()),
-            alpha = ((0.46f + 0.44f * maxOf(amp, beat)) * activeScale).coerceIn(0f, 0.90f),
-            filterQuality = FilterQuality.Low
-        )
+        if (innerRgbBoundaryBitmap != null) {
+            drawImage(
+                image = innerRgbBoundaryBitmap,
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(w.roundToInt(), h.roundToInt()),
+                alpha = ((0.46f + 0.44f * maxOf(amp, beat)) * activeScale).coerceIn(0f, 0.90f),
+                filterQuality = FilterQuality.Low
+            )
+        }
     }
 }
 

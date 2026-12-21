@@ -165,10 +165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlaybackState())
 
-    val playbackProgressFlow: StateFlow<PlaybackProgress> = playbackState
-        .map { PlaybackProgress(it.positionMs, it.bufferedPositionMs, it.durationMs) }
-        .distinctUntilChanged()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), PlaybackProgress())
+    val playbackProgressFlow: StateFlow<PlaybackProgress> = playbackEngine.progressFlow
 
     val likedTracks: StateFlow<List<Track>> = repository.likedTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

@@ -210,6 +210,8 @@ class SonoraPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val notifArtPx = if (com.example.util.DevicePerformanceProfile.detect(applicationContext).isLowRamDevice) 256 else 512
+
         // Coil-backed BitmapLoader guarantees album cover art renders reliably in Android Media Notification
         val coilBitmapLoader = object : BitmapLoader {
             override fun supportsMimeType(mimeType: String): Boolean = true
@@ -220,7 +222,7 @@ class SonoraPlaybackService : MediaSessionService() {
                 serviceScope.launch {
                     try {
                         if (future.isCancelled) return@launch
-                        val bmp = runCatching { decodeSampledBitmapFromBytes(data, 512) }.getOrNull()
+                        val bmp = runCatching { decodeSampledBitmapFromBytes(data, notifArtPx) }.getOrNull()
                         if (!future.isDone) {
                             if (bmp != null) {
                                 future.set(bmp)
@@ -245,7 +247,7 @@ class SonoraPlaybackService : MediaSessionService() {
                             runCatching {
                                 uri.path?.let { path ->
                                     val file = java.io.File(path)
-                                    if (file.exists() && file.length() > 0L) decodeSampledBitmapFromFile(file, 512) else null
+                                    if (file.exists() && file.length() > 0L) decodeSampledBitmapFromFile(file, notifArtPx) else null
                                 }
                             }.getOrNull()
                         } else null
@@ -258,7 +260,7 @@ class SonoraPlaybackService : MediaSessionService() {
                             }
                             val req = ImageRequest.Builder(applicationContext)
                                 .data(model)
-                                .size(512, 512)
+                                .size(notifArtPx, notifArtPx)
                                 .allowHardware(false)
                                 .build()
                             val res = applicationContext.imageLoader.execute(req)

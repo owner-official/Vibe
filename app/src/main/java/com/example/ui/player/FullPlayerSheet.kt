@@ -553,6 +553,16 @@ fun FullPlayerOverlay(
                                             )
                                         }
                                 ) {
+                                    val artworkRimBrush = remember(accentGlow, secondaryGlow) {
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                Color.White.copy(alpha = 0.34f),
+                                                accentGlow.copy(alpha = 0.24f),
+                                                Color.White.copy(alpha = 0.10f),
+                                                secondaryGlow.copy(alpha = 0.22f)
+                                            )
+                                        )
+                                    }
                                     ArtworkImage(
                                         url = track.artworkUrl,
                                         contentDescription = track.title,
@@ -560,8 +570,8 @@ fun FullPlayerOverlay(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .border(
-                                                width = 0.8.dp,
-                                                color = com.example.ui.theme.ObsidianSpecularBorder,
+                                                width = 1.dp,
+                                                brush = artworkRimBrush,
                                                 shape = coverShape
                                             ),
                                         shape = coverShape
@@ -596,11 +606,13 @@ fun FullPlayerOverlay(
                                 color = onPlayerPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee(
-                                    iterations = 1,
-                                    initialDelayMillis = 1500,
-                                    repeatDelayMillis = 2400
-                                )
+                                modifier = if (!perf.isLowRamDevice) {
+                                    Modifier.basicMarquee(
+                                        iterations = 1,
+                                        initialDelayMillis = 1500,
+                                        repeatDelayMillis = 2400
+                                    )
+                                } else Modifier
                             )
                             Spacer(Modifier.height(3.dp))
                             Text(
@@ -1359,13 +1371,17 @@ private fun InlineLyricsStageCard(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val livePosMs = progressFlow?.collectAsStateWithLifecycle()?.value?.positionMs ?: fallbackPositionMs
+    val liveProgressState = progressFlow?.collectAsStateWithLifecycle()
     val shape = RoundedCornerShape(22.dp)
     val listState = rememberLazyListState()
     val lines = lyrics?.syncedLines.orEmpty()
-    val activeIdx = remember(lines, livePosMs, lyrics?.isSynced) {
-        if (lyrics?.isSynced == true) lines.indexOfLast { it.timeMs != null && it.timeMs <= livePosMs }
-        else -1
+    val isSynced = lyrics?.isSynced == true
+    val activeIdx by remember(lines, isSynced, fallbackPositionMs) {
+        androidx.compose.runtime.derivedStateOf {
+            val posMs = liveProgressState?.value?.positionMs ?: fallbackPositionMs
+            if (isSynced) lines.indexOfLast { it.timeMs != null && it.timeMs <= posMs }
+            else -1
+        }
     }
 
     LaunchedEffect(activeIdx) {

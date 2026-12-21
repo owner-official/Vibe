@@ -7,6 +7,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
@@ -24,6 +25,36 @@ import kotlin.math.sqrt
  */
 @OptIn(UnstableApi::class)
 object SonoraAudioMeter : TeeAudioProcessor.AudioBufferSink {
+
+    @Volatile
+    private var consumerGateActive: Boolean = false
+    private val activeConsumers = AtomicInteger(0)
+
+    /**
+     * Minimum milliseconds between PCM buffer analyses. Set to 0L by default so unit tests
+     * always analyze every buffer; playback engine raises this on real devices to reduce CPU load.
+     */
+    @Volatile
+    var minSampleIntervalMs: Long = 0L
+
+    fun setConsumerGateActive(active: Boolean) {
+        consumerGateActive = active
+    }
+
+    fun acquireConsumer() {
+        activeConsumers.incrementAndGet()
+    }
+
+    fun releaseConsumer() {
+        while (true) {
+            val cur = activeConsumers.get()
+            if (cur <= 0) break
+            if (activeConsumers.compareAndSet(cur, cur - 1)) break
+        }
+        if (activeConsumers.get() == 0) {
+            reset()
+        }
+    }
 
     @Volatile
     private var sampleRateHz: Int = 44_100
@@ -83,8 +114,18 @@ object SonoraAudioMeter : TeeAudioProcessor.AudioBufferSink {
     }
 
     override fun handleBuffer(buffer: ByteBuffer) {
+        // Zero-cost early return when no visualizer UI (Aura Mode wave) is actively observing
+        if (consumerGateActive && activeConsumers.get() <= 0) return
+
         val remaining = buffer.remaining()
         if (remaining <= 0) return
+
+        val minInterval = minSampleIntervalMs
+        if (minInterval > 0L) {
+            val now = SystemClock.elapsedRealtime()
+            val last = lastSampleAtMs
+            if (last > 0L && (now - last) in 0L until minInterval) return
+        }
 
         val ch = channelCount.coerceAtLeast(1)
         val encoding = pcmEncoding
