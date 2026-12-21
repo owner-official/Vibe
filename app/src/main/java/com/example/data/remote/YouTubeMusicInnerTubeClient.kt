@@ -1185,7 +1185,6 @@ object YouTubeMusicInnerTubeClient {
         withTimeoutOrNull(timeoutMs) {
             coroutineScope {
                 val mobileVdJob = launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
-                val webSessionJob = launch(Dispatchers.IO) { runCatching { ensureSession() } }
                 withTimeoutOrNull(900L) {
                     mobileVdJob.join()
                 }
@@ -1198,7 +1197,7 @@ object YouTubeMusicInnerTubeClient {
                 }
 
                 val stickyKey = preferredInnerTubeClientKey
-                val orderedClients = when {
+                val sortedClients = when {
                     preferHls -> healthyClients.sortedBy {
                         val key = "${it.clientName}:${it.clientVersion}"
                         when {
@@ -1208,9 +1207,28 @@ object YouTubeMusicInnerTubeClient {
                         }
                     }
                     !stickyKey.isNullOrBlank() -> healthyClients.sortedBy {
-                        if ("${it.clientName}:${it.clientVersion}" == stickyKey) 0 else 1
+                        when {
+                            "${it.clientName}:${it.clientVersion}" == stickyKey -> 0
+                            it.clientName == "ANDROID_VR" -> 1
+                            it.clientName == "IOS" -> 2
+                            it.clientName == "TVHTML5_SIMPLY" -> 3
+                            else -> 4
+                        }
                     }
                     else -> healthyClients
+                }
+                val clientCap = if (BotBypassAudioResolver.preferLowCpuResolution) 4 else 0
+                val orderedClients = if (clientCap > 0 && sortedClients.size > clientCap) {
+                    sortedClients.take(clientCap)
+                } else {
+                    sortedClients
+                }
+
+                val needsWebSession = orderedClients.any { it.attachWebVisitorContext }
+                val webSessionJob = if (needsWebSession) {
+                    launch(Dispatchers.IO) { runCatching { ensureSession() } }
+                } else {
+                    null
                 }
 
                 val hasStickyLeader = !preferHls && !stickyKey.isNullOrBlank() &&
@@ -1231,7 +1249,7 @@ object YouTubeMusicInnerTubeClient {
                                 // (or wake up immediately if it returns null!) to avoid unnecessary sockets.
                                 withTimeoutOrNull(420L) { stickyFinishedEmpty.await() }
                             }
-                            if (spec.attachWebVisitorContext) {
+                            if (spec.attachWebVisitorContext && webSessionJob != null) {
                                 withTimeoutOrNull(850L) { webSessionJob.join() }
                             }
                             val resolved = resolveAudioViaSingleClient(

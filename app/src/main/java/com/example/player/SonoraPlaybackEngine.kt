@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.Equalizer
 import android.net.Uri
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -82,8 +81,6 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         com.example.util.DevicePerformanceProfile.detect(appContext)
     }
 
-    private var lastStateProgressSyncAtMs: Long = 0L
-
     private val _appCloseEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val appCloseEvents: SharedFlow<Unit> = _appCloseEvents.asSharedFlow()
 
@@ -124,52 +121,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         }.getOrNull()
     }
 
-    private val transitionWifiLock: WifiManager.WifiLock? by lazy {
-        runCatching {
-            val wm = appContext.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            @Suppress("DEPRECATION")
-            val lockType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
-            }
-            wm?.createWifiLock(lockType, "OwnersVibe::TrackTransitionWifi")?.apply {
-                setReferenceCounted(false)
-            }
-        }.getOrNull()
-    }
-
-    private var wifiLockTimeoutJob: Job? = null
-
     private fun acquireTransitionLocks() {
         isTransitioningTrack = true
         runCatching { transitionWakeLock?.acquire(18_000L) }
-        runCatching {
-            if (transitionWifiLock?.isHeld == false) {
-                transitionWifiLock?.acquire()
-            }
-        }
-        wifiLockTimeoutJob?.cancel()
-        wifiLockTimeoutJob = scope.launch {
-            delay(18_000L)
-            if (transitionWifiLock?.isHeld == true) {
-                runCatching { transitionWifiLock?.release() }
-            }
-        }
     }
 
     private fun releaseTransitionLocks() {
         isTransitioningTrack = false
-        wifiLockTimeoutJob?.cancel()
-        wifiLockTimeoutJob = null
         runCatching {
             if (transitionWakeLock?.isHeld == true) {
                 transitionWakeLock?.release()
-            }
-        }
-        runCatching {
-            if (transitionWifiLock?.isHeld == true) {
-                transitionWifiLock?.release()
             }
         }
     }
@@ -956,17 +917,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             durationMs = dur
                         )
                     }
-                    val nowTickMs = SystemClock.elapsedRealtime()
-                    val shouldSyncState = curState.durationMs != dur ||
-                        (nowTickMs - lastStateProgressSyncAtMs) >= 2_000L
-                    if (shouldSyncState && (curState.positionMs != pos || curState.bufferedPositionMs != bufferedPos || curState.durationMs != dur)) {
-                        lastStateProgressSyncAtMs = nowTickMs
+                    if (curState.durationMs != dur) {
                         _state.update {
-                            it.copy(
-                                positionMs = pos,
-                                bufferedPositionMs = bufferedPos,
-                                durationMs = dur
-                            )
+                            if (it.durationMs == dur) it else it.copy(durationMs = dur)
                         }
                     }
 
@@ -1022,7 +975,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             lastStallCheckBufferedMs = -1L
 
                             if (curState.isVideoMode) {
-                                val recoveryPos = resolveRecoveryPositionMs(rawPos, curState.positionMs)
+                                val recoveryPos = resolveRecoveryPositionMs(rawPos, pos)
                                 val stallType = if (continuousCapHit) "trickle throttle" else "stall"
                                 recoverNativeVideoPlayback(
                                     track = track,
@@ -1031,7 +984,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                                     reason = "$stallType at ${recoveryPos / 1000}s"
                                 )
                             } else if (currentAttemptStage < MAX_RECOVERY_STAGE) {
-                                val recoveryPos = resolveRecoveryPositionMs(rawPos, curState.positionMs)
+                                val recoveryPos = resolveRecoveryPositionMs(rawPos, pos)
                                 val stallType = if (continuousCapHit) "trickle throttle" else "stall"
                                 currentResolvedStream?.let { BotBypassAudioResolver.reportPlaybackFailure(it) }
                                 BotBypassAudioResolver.evictCachedTrackStream(
@@ -1089,11 +1042,18 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             skippedSegmentUuids.add(hit.uuid)
                             val targetMs = if (dur > 0L && hit.endMs >= dur - 800L) dur else hit.endMs
                             exoPlayer.seekTo(targetMs)
-                            _state.update { it.copy(positionMs = targetMs) }
+                            _progressState.value = _progressState.value.copy(positionMs = targetMs, durationMs = dur)
                             onStreamFallbackNotice?.invoke("SponsorBlock skipped ${hit.displayLabel}")
                         }
                     }
-                    delay(if (perfProfile.isLowRamDevice) 450L else 300L)
+                    val hasProgressObserver = _progressState.subscriptionCount.value > 0
+                    val tickDelayMs = when {
+                        exoPlayer.playbackState == Player.STATE_BUFFERING -> if (perfProfile.isLowRamDevice) 500L else 350L
+                        !hasProgressObserver -> 2_000L
+                        perfProfile.isLowRamDevice -> 450L
+                        else -> 300L
+                    }
+                    delay(tickDelayMs)
                 } else {
                     delay(550L)
                 }
@@ -1965,6 +1925,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
      */
     fun shutdownAndCloseApp() {
         isClosedByUser = true
+        mediaServiceStarted = false
         stopAndClear(stopService = true)
         _appCloseEvents.tryEmit(Unit)
     }
@@ -1980,6 +1941,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     }
 
     private fun stopPlaybackServiceAndNotification() {
+        mediaServiceStarted = false
         runCatching {
             appContext.stopService(Intent(appContext, SonoraPlaybackService::class.java))
         }
@@ -2223,10 +2185,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
             exoPlayer.setSeekParameters(SeekParameters.DEFAULT)
             runCatching {
-                exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
-                    .build()
+                val curParams = exoPlayer.trackSelectionParameters
+                if (!curParams.disabledTrackTypes.contains(C.TRACK_TYPE_VIDEO)) {
+                    exoPlayer.trackSelectionParameters = curParams
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                        .build()
+                }
             }
 
             val codecBadge = buildString {
@@ -2359,6 +2324,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
 
     private var controllerFuture: com.google.common.util.concurrent.ListenableFuture<androidx.media3.session.MediaController>? = null
 
+    @Volatile
+    private var mediaServiceStarted: Boolean = false
+
     private fun ensureMediaSessionConnected() {
         if (isClosedByUser) return
         runCatching {
@@ -2371,11 +2339,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 controllerFuture = androidx.media3.session.MediaController.Builder(appContext, token).buildAsync()
             }
         }
-        runCatching {
-            val serviceIntent = Intent(appContext, SonoraPlaybackService::class.java)
-            androidx.core.content.ContextCompat.startForegroundService(appContext, serviceIntent)
-        }.onFailure { err ->
-            Log.d("SonoraPlayer", "Deferred foreground start while backgrounded (MediaController keeps service bound): ${err.message}")
+        if (!mediaServiceStarted) {
+            runCatching {
+                val serviceIntent = Intent(appContext, SonoraPlaybackService::class.java)
+                androidx.core.content.ContextCompat.startForegroundService(appContext, serviceIntent)
+                mediaServiceStarted = true
+            }.onFailure { err ->
+                Log.d("SonoraPlayer", "Deferred foreground start while backgrounded (MediaController keeps service bound): ${err.message}")
+            }
         }
     }
 

@@ -82,6 +82,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -1090,34 +1091,31 @@ private fun FullPlayerProgressSection(
     onSeekTo: (Long) -> Unit,
     onOpenQualitySheet: () -> Unit
 ) {
-    val liveProgress = progressFlow?.collectAsStateWithLifecycle()?.value
-        ?: PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
+    val fallbackState = rememberUpdatedState(
+        PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
+    )
+    val progressState: State<PlaybackProgress> = progressFlow?.collectAsStateWithLifecycle() ?: fallbackState
 
-    var isScrubbing by remember(trackId) { mutableStateOf(false) }
-    var scrubFraction by remember(trackId) { mutableFloatStateOf(0f) }
-
-    val effectiveDurationMs = liveProgress.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
-    val durationFloat = effectiveDurationMs.coerceAtLeast(1L).toFloat()
-    val liveFraction = (liveProgress.positionMs.toFloat() / durationFloat).coerceIn(0f, 1f)
-    val bufferedFraction = (liveProgress.bufferedPositionMs.toFloat() / durationFloat).coerceIn(liveFraction, 1f)
-    val activeFraction = if (isScrubbing) scrubFraction else liveFraction
-    val displayPosMs = if (isScrubbing) (scrubFraction * durationFloat).toLong() else liveProgress.positionMs
+    val isScrubbingState = remember(trackId) { mutableStateOf(false) }
+    val scrubFractionState = remember(trackId) { mutableFloatStateOf(0f) }
 
     SonoraAudioScrubber(
-        fraction = activeFraction,
-        bufferedFraction = bufferedFraction,
-        isScrubbing = isScrubbing,
+        progressState = progressState,
+        fallbackDurationMs = fallbackDurationMs,
+        isScrubbingState = isScrubbingState,
+        scrubFractionState = scrubFractionState,
         wavePalette = wavePalette,
         onScrubStartOrMove = { f ->
-            isScrubbing = true
-            scrubFraction = f
+            isScrubbingState.value = true
+            scrubFractionState.floatValue = f
         },
         onScrubFinish = { f ->
-            scrubFraction = f
-            if (effectiveDurationMs > 0L) {
-                onSeekTo((f * effectiveDurationMs.toFloat()).toLong())
+            scrubFractionState.floatValue = f
+            val effectiveDur = progressState.value.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+            if (effectiveDur > 0L) {
+                onSeekTo((f * effectiveDur.toFloat()).toLong())
             }
-            isScrubbing = false
+            isScrubbingState.value = false
         },
         modifier = Modifier
             .fillMaxWidth()
@@ -1131,9 +1129,11 @@ private fun FullPlayerProgressSection(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = formatMillis(displayPosMs),
-            style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+        LiveProgressTimestampText(
+            progressState = progressState,
+            fallbackDurationMs = fallbackDurationMs,
+            isScrubbingState = isScrubbingState,
+            scrubFractionState = scrubFractionState,
             color = onPlayerSecondary
         )
 
@@ -1177,12 +1177,48 @@ private fun FullPlayerProgressSection(
             )
         }
 
-        Text(
-            text = formatMillis(effectiveDurationMs),
-            style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+        LiveDurationText(
+            progressState = progressState,
+            fallbackDurationMs = fallbackDurationMs,
             color = onPlayerSecondary
         )
     }
+}
+
+@Composable
+private fun LiveProgressTimestampText(
+    progressState: State<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    isScrubbingState: State<Boolean>,
+    scrubFractionState: State<Float>,
+    color: Color
+) {
+    val prog = progressState.value
+    val effectiveDurationMs = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val displayPosMs = if (isScrubbingState.value) {
+        (scrubFractionState.value * effectiveDurationMs.coerceAtLeast(1L).toFloat()).toLong()
+    } else {
+        prog.positionMs
+    }
+    Text(
+        text = formatMillis(displayPosMs),
+        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+        color = color
+    )
+}
+
+@Composable
+private fun LiveDurationText(
+    progressState: State<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    color: Color
+) {
+    val effectiveDurationMs = progressState.value.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    Text(
+        text = formatMillis(effectiveDurationMs),
+        style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
+        color = color
+    )
 }
 
 /**
@@ -1193,14 +1229,16 @@ private fun FullPlayerProgressSection(
  */
 @Composable
 private fun SonoraAudioScrubber(
-    fraction: Float,
-    bufferedFraction: Float = 0f,
-    isScrubbing: Boolean,
+    progressState: State<PlaybackProgress>,
+    fallbackDurationMs: Long,
+    isScrubbingState: State<Boolean>,
+    scrubFractionState: State<Float>,
     wavePalette: MusicAdaptiveWavePalette,
     onScrubStartOrMove: (Float) -> Unit,
     onScrubFinish: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isScrubbing = isScrubbingState.value
     val trackHeight by animateDpAsState(
         targetValue = if (isScrubbing) 7.5.dp else 4.dp,
         animationSpec = spring(stiffness = Spring.StiffnessMedium),
@@ -1212,7 +1250,7 @@ private fun SonoraAudioScrubber(
         label = "scrubber_thumb"
     )
 
-    var lastDragFraction by remember { mutableFloatStateOf(fraction) }
+    val lastDragFraction = remember { mutableFloatStateOf(0f) }
     val latestOnScrubStartOrMove by rememberUpdatedState(onScrubStartOrMove)
     val latestOnScrubFinish by rememberUpdatedState(onScrubFinish)
 
@@ -1233,7 +1271,7 @@ private fun SonoraAudioScrubber(
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
-                    lastDragFraction = target
+                    lastDragFraction.floatValue = target
                     latestOnScrubStartOrMove(target)
                     latestOnScrubFinish(target)
                 }
@@ -1242,17 +1280,17 @@ private fun SonoraAudioScrubber(
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->
                         val target = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
-                        lastDragFraction = target
+                        lastDragFraction.floatValue = target
                         latestOnScrubStartOrMove(target)
                     },
                     onHorizontalDrag = { change, _ ->
                         change.consume()
                         val target = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 0.992f)
-                        lastDragFraction = target
+                        lastDragFraction.floatValue = target
                         latestOnScrubStartOrMove(target)
                     },
-                    onDragEnd = { latestOnScrubFinish(lastDragFraction.coerceIn(0f, 0.992f)) },
-                    onDragCancel = { latestOnScrubFinish(lastDragFraction.coerceIn(0f, 0.992f)) }
+                    onDragEnd = { latestOnScrubFinish(lastDragFraction.floatValue.coerceIn(0f, 0.992f)) },
+                    onDragCancel = { latestOnScrubFinish(lastDragFraction.floatValue.coerceIn(0f, 0.992f)) }
                 )
             },
         contentAlignment = Alignment.Center
@@ -1262,6 +1300,13 @@ private fun SonoraAudioScrubber(
                 .fillMaxWidth()
                 .height(24.dp)
         ) {
+            val prog = progressState.value
+            val durFloat = (prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs).coerceAtLeast(1L).toFloat()
+            val liveFraction = (prog.positionMs.toFloat() / durFloat).coerceIn(0f, 1f)
+            val bufferedFraction = (prog.bufferedPositionMs.toFloat() / durFloat).coerceIn(liveFraction, 1f)
+            val scrubbingNow = isScrubbingState.value
+            val activeFraction = if (scrubbingNow) scrubFractionState.value else liveFraction
+
             val h = trackHeight.toPx()
             val cy = size.height / 2f
             val corner = CornerRadius(h / 2f, h / 2f)
@@ -1285,7 +1330,7 @@ private fun SonoraAudioScrubber(
                 )
             }
 
-            val activeW = (size.width * fraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
+            val activeW = (size.width * activeFraction.coerceIn(0f, 1f)).coerceIn(0f, size.width)
             if (activeW > 0f) {
                 drawRoundRect(
                     brush = progressBrush,
@@ -1297,7 +1342,7 @@ private fun SonoraAudioScrubber(
 
             val r = thumbRadius.toPx()
             val thumbX = activeW.coerceIn(r, (size.width - r).coerceAtLeast(r))
-            if (isScrubbing) {
+            if (scrubbingNow) {
                 drawCircle(
                     color = wavePalette.wavePrimary.copy(alpha = 0.34f),
                     radius = r * 1.85f,

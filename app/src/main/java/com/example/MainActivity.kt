@@ -887,21 +887,23 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 // Soft bottom scrim so floating MiniPlayer Island & Navigation Island pop cleanly
                 if (hasMiniPlayer || showFloatingNavDock) {
                     val bottomScrimBg = MaterialTheme.colorScheme.background
-                    val bottomScrimBrush = remember(bottomScrimBg) {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Transparent,
-                                bottomScrimBg.copy(alpha = 0.72f),
-                                bottomScrimBg.copy(alpha = 0.94f)
-                            )
-                        )
-                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .height(if (hasMiniPlayer && showFloatingNavDock) 190.dp else 112.dp)
-                            .background(bottomScrimBrush)
+                            .drawWithCache {
+                                val scrimBrush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        bottomScrimBg.copy(alpha = 0.72f),
+                                        bottomScrimBg.copy(alpha = 0.94f)
+                                    )
+                                )
+                                onDrawBehind {
+                                    drawRect(scrimBrush)
+                                }
+                            }
                     )
                 }
 
