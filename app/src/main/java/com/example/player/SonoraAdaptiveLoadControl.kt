@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @OptIn(UnstableApi::class)
 class SonoraAdaptiveLoadControl private constructor(
     private val isVideoModeProvider: () -> Boolean,
+    private val maxAudioAllocatorBytes: Int,
     private val delegate: DefaultLoadControl
 ) : LoadControl {
 
@@ -41,9 +42,11 @@ class SonoraAdaptiveLoadControl private constructor(
         isVideoModeProvider: () -> Boolean,
         videoMinBufferMs: Int,
         videoMaxBufferMs: Int,
-        backBufferMs: Int
+        backBufferMs: Int,
+        maxAudioAllocatorBytes: Int = DEFAULT_MAX_AUDIO_ALLOCATOR_BYTES
     ) : this(
         isVideoModeProvider = isVideoModeProvider,
+        maxAudioAllocatorBytes = maxAudioAllocatorBytes,
         delegate = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 videoMinBufferMs,
@@ -114,7 +117,7 @@ class SonoraAdaptiveLoadControl private constructor(
             return true
         }
         if (bufferedUs > 5_000_000L &&
-            delegate.getAllocator(parameters.playerId).totalBytesAllocated >= MAX_AUDIO_ALLOCATOR_BYTES
+            delegate.getAllocator(parameters.playerId).totalBytesAllocated >= maxAudioAllocatorBytes
         ) {
             loadingState.set(false)
             return false
@@ -145,7 +148,7 @@ class SonoraAdaptiveLoadControl private constructor(
         const val AUDIO_MAX_BUFFER_MS = 60_000
         const val AUDIO_MIN_BUFFER_US = AUDIO_MIN_BUFFER_MS * 1_000L
         const val AUDIO_MAX_BUFFER_US = AUDIO_MAX_BUFFER_MS * 1_000L
-        private const val MAX_AUDIO_ALLOCATOR_BYTES = 24 * 1024 * 1024
+        private const val DEFAULT_MAX_AUDIO_ALLOCATOR_BYTES = 8 * 1024 * 1024
         private const val BUFFER_FOR_PLAYBACK_MS = 650
         private const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS = 1_500
 

@@ -282,15 +282,15 @@ private object OceanWaveSprites {
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f,
-                h * 0.20f,
+                h * 0.16f,
                 0f,
                 h.toFloat(),
                 intArrayOf(
-                    0xDCFFFFFF.toInt(),
-                    0x88FFFFFF.toInt(),
-                    0x40FFFFFF
+                    0xECFFFFFF.toInt(),
+                    0x99FFFFFF.toInt(),
+                    0x48FFFFFF
                 ),
-                floatArrayOf(0.0f, 0.42f, 1.0f),
+                floatArrayOf(0.0f, 0.44f, 1.0f),
                 Shader.TileMode.CLAMP
             )
         }
@@ -299,20 +299,20 @@ private object OceanWaveSprites {
         // Subtle secondary internal caustic ribbon giving silky liquid-glass depth
         val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = strokeGlowPx * 0.52f
+            strokeWidth = strokeGlowPx * 0.62f
             strokeCap = Paint.Cap.ROUND
-            color = 0x5EFFFFFF
-            maskFilter = BlurMaskFilter(strokeGlowPx * 0.45f, BlurMaskFilter.Blur.NORMAL)
+            color = 0x70FFFFFF
+            maskFilter = BlurMaskFilter(strokeGlowPx * 0.50f, BlurMaskFilter.Blur.NORMAL)
         }
         c.drawPath(causticPath, causticPaint)
 
         // True Gaussian volumetric subsurface bloom along the curling crest
         val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = strokeGlowPx
+            strokeWidth = strokeGlowPx * 1.1f
             strokeCap = Paint.Cap.ROUND
-            color = 0xB8FFFFFF.toInt()
-            maskFilter = BlurMaskFilter(strokeGlowPx * 0.78f, BlurMaskFilter.Blur.NORMAL)
+            color = 0xCCFFFFFF.toInt()
+            maskFilter = BlurMaskFilter(strokeGlowPx * 0.82f, BlurMaskFilter.Blur.NORMAL)
         }
         c.drawPath(crestPath, bloomPaint)
 
@@ -368,6 +368,8 @@ fun GeminiWavePill(
     isPlaying: Boolean,
     auroraMix: Float = 0.72f,
     outerGlowAccent: Color = GeminiVividBlue,
+    secondaryGlowAccent: Color = GeminiSkyCyan,
+    useAdaptiveTheme: Boolean = false,
     cornerRadius: Dp = 28.dp,
     useRealtimeAudioMeter: Boolean = false,
     trackSeedKey: String = "",
@@ -450,35 +452,68 @@ fun GeminiWavePill(
     val backSprite = remember { OceanWaveSprites.backWave() }
     val glintSprite = remember { OceanWaveSprites.glint() }
 
-    val deepOcean = remember(outerGlowAccent) { lerp(Color(0xFF030818), outerGlowAccent, 0.14f) }
-    val aquaGlow = remember(outerGlowAccent) { lerp(Color(0xFF38E8FF), outerGlowAccent, 0.22f) }
-    val indigoAurora = remember(outerGlowAccent) { lerp(Color(0xFF4F46E5), outerGlowAccent, 0.28f) }
+    val deepOcean = remember(outerGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color(0xFF04050B), outerGlowAccent, 0.24f)
+        else lerp(Color(0xFF030818), outerGlowAccent, 0.14f)
+    }
+    val abyssBottom = remember(secondaryGlowAccent, outerGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color(0xFF050712), lerp(outerGlowAccent, secondaryGlowAccent, 0.45f), 0.36f)
+        else lerp(deepOcean, Color(0xFF082E59), 0.72f)
+    }
+    val domeTint = remember(outerGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(outerGlowAccent, Color.White, 0.14f)
+        else lerp(Color(0xFF38E8FF), outerGlowAccent, 0.22f)
+    }
+    val backTint = remember(outerGlowAccent, secondaryGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(secondaryGlowAccent, outerGlowAccent, 0.28f)
+        else lerp(lerp(Color(0xFF4F46E5), outerGlowAccent, 0.28f), Color(0xFF0284C7), 0.50f)
+    }
+    val heroTint = remember(outerGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(outerGlowAccent, Color.White, 0.24f)
+        else lerp(lerp(Color(0xFF38E8FF), outerGlowAccent, 0.22f), Color(0xFF7AEBFF), 0.35f)
+    }
+    val glintTint = remember(outerGlowAccent, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color.White, outerGlowAccent, 0.20f)
+        else Color(0xFFEAFBFF)
+    }
 
-    val abyssBrush = remember(deepOcean) {
+    val abyssBrush = remember(deepOcean, abyssBottom) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to Color(0xFF03060F),
-                0.55f to deepOcean,
-                1.0f to lerp(deepOcean, Color(0xFF082E59), 0.72f)
+                0.0f to Color(0xFF03050C),
+                0.52f to deepOcean,
+                1.0f to abyssBottom
             )
         )
     }
-    val borderBrush = remember(aquaGlow, indigoAurora) {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color(0xFF0EA5E9).copy(alpha = 0.44f),
-                aquaGlow.copy(alpha = 0.92f),
-                Color(0xFFEAFBFF).copy(alpha = 0.84f),
-                indigoAurora.copy(alpha = 0.76f),
-                Color(0xFF0EA5E9).copy(alpha = 0.44f)
+    val borderBrush = remember(heroTint, backTint, glintTint, useAdaptiveTheme) {
+        if (useAdaptiveTheme) {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    backTint.copy(alpha = 0.48f),
+                    heroTint.copy(alpha = 0.94f),
+                    glintTint.copy(alpha = 0.88f),
+                    backTint.copy(alpha = 0.80f),
+                    backTint.copy(alpha = 0.44f)
+                )
             )
-        )
+        } else {
+            Brush.horizontalGradient(
+                colors = listOf(
+                    Color(0xFF0EA5E9).copy(alpha = 0.44f),
+                    heroTint.copy(alpha = 0.92f),
+                    Color(0xFFEAFBFF).copy(alpha = 0.84f),
+                    backTint.copy(alpha = 0.76f),
+                    Color(0xFF0EA5E9).copy(alpha = 0.44f)
+                )
+            )
+        }
     }
     // BlendMode.Modulate uses native hardware texture multiply on pure-white sprites (zero SrcIn shader overhead!)
-    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow, BlendMode.Modulate) }
-    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.50f), BlendMode.Modulate) }
-    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f), BlendMode.Modulate) }
-    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF), BlendMode.Modulate) }
+    val domeColorFilter = remember(domeTint) { ColorFilter.tint(domeTint, BlendMode.Modulate) }
+    val backColorFilter = remember(backTint) { ColorFilter.tint(backTint, BlendMode.Modulate) }
+    val heroColorFilter = remember(heroTint) { ColorFilter.tint(heroTint, BlendMode.Modulate) }
+    val glintColorFilter = remember(glintTint) { ColorFilter.tint(glintTint, BlendMode.Modulate) }
     val borderStroke = remember { Stroke(width = 1.15f) }
     val cornerRadiusDp = cornerRadius
 
@@ -486,7 +521,7 @@ fun GeminiWavePill(
         modifier = modifier
             .fillMaxWidth()
             .clip(pillShape)
-            .background(Color(0xFF03060F))
+            .background(Color(0xFF03050C))
     ) {
         // Isolated wave sprite backdrop layer (never invalidates foreground content RenderNode)
         Spacer(
@@ -558,6 +593,7 @@ fun VirtualOceanWaveStage(
     isPlaying: Boolean,
     accentColor: Color,
     secondaryColor: Color,
+    useAdaptiveTheme: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val perf = LocalPerformanceProfile.current
@@ -625,24 +661,45 @@ fun VirtualOceanWaveStage(
     val backSprite = remember { OceanWaveSprites.backWave() }
     val glintSprite = remember { OceanWaveSprites.glint() }
 
-    val deepOcean = remember(accentColor) { lerp(Color(0xFF030712), accentColor, 0.12f) }
-    val aquaGlow = remember(accentColor) { lerp(Color(0xFF38E8FF), accentColor, 0.22f) }
-    val indigoAurora = remember(secondaryColor) { lerp(Color(0xFF4F46E5), secondaryColor, 0.28f) }
+    val deepOcean = remember(accentColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color(0xFF04050B), accentColor, 0.24f)
+        else lerp(Color(0xFF030712), accentColor, 0.12f)
+    }
+    val abyssBottom = remember(accentColor, secondaryColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color(0xFF050712), lerp(accentColor, secondaryColor, 0.45f), 0.38f)
+        else Color(0xFF051F3E)
+    }
+    val domeTint = remember(accentColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(accentColor, Color.White, 0.14f)
+        else lerp(Color(0xFF38E8FF), accentColor, 0.22f)
+    }
+    val backTint = remember(accentColor, secondaryColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(secondaryColor, accentColor, 0.26f)
+        else lerp(lerp(Color(0xFF4F46E5), secondaryColor, 0.28f), Color(0xFF0284C7), 0.48f)
+    }
+    val heroTint = remember(accentColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(accentColor, Color.White, 0.24f)
+        else lerp(lerp(Color(0xFF38E8FF), accentColor, 0.22f), Color(0xFF7AEBFF), 0.35f)
+    }
+    val glintTint = remember(accentColor, useAdaptiveTheme) {
+        if (useAdaptiveTheme) lerp(Color.White, accentColor, 0.20f)
+        else Color(0xFFEAFBFF)
+    }
 
-    val abyssBrush = remember(deepOcean) {
+    val abyssBrush = remember(deepOcean, abyssBottom) {
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.0f to Color.Transparent,
-                0.42f to deepOcean.copy(alpha = 0.28f),
-                0.85f to deepOcean.copy(alpha = 0.84f),
-                1.0f to Color(0xFF051F3E)
+                0.42f to deepOcean.copy(alpha = 0.30f),
+                0.84f to deepOcean.copy(alpha = 0.84f),
+                1.0f to abyssBottom
             )
         )
     }
-    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow, BlendMode.Modulate) }
-    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.48f), BlendMode.Modulate) }
-    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f), BlendMode.Modulate) }
-    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF), BlendMode.Modulate) }
+    val domeColorFilter = remember(domeTint) { ColorFilter.tint(domeTint, BlendMode.Modulate) }
+    val backColorFilter = remember(backTint) { ColorFilter.tint(backTint, BlendMode.Modulate) }
+    val heroColorFilter = remember(heroTint) { ColorFilter.tint(heroTint, BlendMode.Modulate) }
+    val glintColorFilter = remember(glintTint) { ColorFilter.tint(glintTint, BlendMode.Modulate) }
 
     Box(
         modifier = modifier.drawBehind {
@@ -699,14 +756,15 @@ private fun DrawScope.drawSpriteOcean(
     // 1. Abyssal depth wash
     drawRect(brush = abyssBrush)
 
-    // 2. Pulsing volumetric Gaussian semicircle ocean horizon dome
-    val domeW = (w * (0.86f + 0.24f * maxOf(bass, beat))).roundToInt().coerceAtLeast(1)
-    val domeH = (h * (if (isPillCompact) (0.72f + 0.36f * energy) else (0.56f + 0.24f * energy))).roundToInt().coerceAtLeast(1)
+    // 2. Pulsing volumetric Gaussian semicircle ocean horizon dome with gentle breathing
+    val domeBreath = 1f + 0.045f * sin(t * 0.5f)
+    val domeW = (w * (0.86f + 0.24f * maxOf(bass, beat)) * domeBreath).roundToInt().coerceAtLeast(1)
+    val domeH = (h * (if (isPillCompact) (0.74f + 0.34f * energy) else (0.58f + 0.24f * energy)) * domeBreath).roundToInt().coerceAtLeast(1)
     drawImage(
         image = domeSprite,
         dstOffset = IntOffset(((w - domeW) * 0.5f).roundToInt(), (h - domeH + (domeH * 0.08f)).roundToInt()),
         dstSize = IntSize(domeW, domeH),
-        alpha = ((0.38f + 0.44f * maxOf(bass, beat)) * act).coerceIn(0.08f, 0.90f),
+        alpha = ((0.40f + 0.44f * maxOf(bass, beat)) * act).coerceIn(0.08f, 0.92f),
         colorFilter = domeColorFilter,
         filterQuality = FilterQuality.Low
     )

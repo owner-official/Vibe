@@ -51,9 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -66,7 +64,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.model.PlaybackState
 import com.example.ui.components.ArtworkImage
@@ -82,10 +79,10 @@ import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Dual-Mode Flagship Obsidian Luxury MiniPlayer Pill:
- * - **Normal Mode (Default)**: Deep `#111318` Obsidian pill with `0.8.dp` hairline specular border
- *   and isolated `2.dp` playback progress filament.
- * - **Aura Mode (Toggled via top-left profile orb)**: Activates [GeminiWavePill] with 60 FPS
- *   real-time audio-reactive liquid-silk wave and soft blurred halo.
+ * - **Normal Mode (Default)**: Deep `#111318` Obsidian pill with `0.85.dp` hairline specular border
+ *   and zero bottom progress line / zero tick redraws while collapsed.
+ * - **Aura Mode (Toggled via top-left profile orb)**: Activates [GeminiWavePill] with VSYNC-locked
+ *   song-adaptive GPU ocean sprite wave and soft horizon glow.
  */
 @Composable
 fun MiniPlayerBar(
@@ -245,7 +242,7 @@ fun MiniPlayerBar(
                             start = 10.dp,
                             end = 6.dp,
                             top = 10.dp,
-                            bottom = if (auraModeEnabled) 10.dp else 8.dp
+                            bottom = 10.dp
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -413,30 +410,19 @@ fun MiniPlayerBar(
                         )
                     }
                 }
-
-                // Song progress filament shown ONLY in Normal Mode; Aura Mode keeps the bottom wave pure
-                if (!auraModeEnabled) {
-                    MiniPlayerProgressFilament(
-                        progressFlow = progressFlow,
-                        fallbackPositionMs = uiState.fallbackPositionMs,
-                        fallbackBufferedMs = uiState.fallbackBufferedMs,
-                        fallbackDurationMs = uiState.fallbackDurationMs,
-                        controlAccent = controlAccent,
-                        controlRim = controlRim
-                    )
-                }
             }
         }
     }
 
     if (auraModeEnabled) {
+        val useAdaptiveWave = coverAdaptiveTheme && coverPalette.isExtracted && wavePalette != null
         val targetAuroraMix = remember(coverPalette, isActivelyPlaying, coverAdaptiveTheme) {
             if (!isActivelyPlaying) {
-                0.38f
+                0.42f
             } else if (coverAdaptiveTheme && coverPalette.isExtracted) {
-                0.76f
+                0.86f
             } else {
-                0.82f
+                0.84f
             }
         }
         GeminiWavePill(
@@ -444,9 +430,9 @@ fun MiniPlayerBar(
             bassEnergy = if (isActivelyPlaying) 0.50f else 0.04f,
             isPlaying = isActivelyPlaying,
             auroraMix = targetAuroraMix,
-            outerGlowAccent = if (coverAdaptiveTheme && coverPalette.isExtracted && wavePalette != null) {
-                wavePalette.wavePrimary
-            } else GeminiVividBlue,
+            outerGlowAccent = if (useAdaptiveWave) wavePalette?.wavePrimary ?: GeminiVividBlue else GeminiVividBlue,
+            secondaryGlowAccent = if (useAdaptiveWave) wavePalette?.waveSecondary ?: GeminiSkyCyan else GeminiSkyCyan,
+            useAdaptiveTheme = useAdaptiveWave,
             cornerRadius = 28.dp,
             useRealtimeAudioMeter = false,
             trackSeedKey = track.id,
@@ -547,81 +533,5 @@ private fun LiquidBreathingOrb(
             center = c,
             radius = 2.6.dp.toPx()
         )
-    }
-}
-
-@Composable
-private fun MiniPlayerProgressFilament(
-    progressFlow: StateFlow<PlaybackProgress>?,
-    fallbackPositionMs: Long,
-    fallbackBufferedMs: Long,
-    fallbackDurationMs: Long,
-    controlAccent: Color,
-    controlRim: Color
-) {
-    // Collected as a State handle and read strictly inside Canvas draw phase -> zero recompositions!
-    val liveProgressState = progressFlow?.collectAsStateWithLifecycle()
-
-    val fillBrush = remember(controlAccent) {
-        Brush.horizontalGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.85f),
-                controlAccent
-            )
-        )
-    }
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 26.dp, end = 26.dp, bottom = 3.dp)
-            .height(2.dp)
-    ) {
-        val liveProgress = liveProgressState?.value
-            ?: PlaybackProgress(fallbackPositionMs, fallbackBufferedMs, fallbackDurationMs)
-        val rawProgress = if (liveProgress.durationMs > 0L) {
-            (liveProgress.positionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else 0f
-        val rawBuffered = if (liveProgress.durationMs > 0L) {
-            (liveProgress.bufferedPositionMs.toFloat() / liveProgress.durationMs.toFloat()).coerceIn(rawProgress, 1f)
-        } else 0f
-
-        val h = size.height
-        val radius = CornerRadius(h / 2f, h / 2f)
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.10f),
-            topLeft = Offset.Zero,
-            size = size,
-            cornerRadius = radius
-        )
-        val bufferedW = (size.width * rawBuffered).coerceIn(0f, size.width)
-        if (bufferedW > 0f) {
-            drawRoundRect(
-                color = controlRim.copy(alpha = 0.28f),
-                topLeft = Offset.Zero,
-                size = Size(bufferedW, h),
-                cornerRadius = radius
-            )
-        }
-        val fillW = (size.width * rawProgress).coerceIn(0f, size.width)
-        if (fillW > 0f) {
-            drawRoundRect(
-                brush = fillBrush,
-                topLeft = Offset.Zero,
-                size = Size(fillW, h),
-                cornerRadius = radius
-            )
-            val headCenter = Offset(fillW.coerceIn(h, size.width - h), h / 2f)
-            drawCircle(
-                color = controlAccent.copy(alpha = 0.45f),
-                radius = h * 1.9f,
-                center = headCenter
-            )
-            drawCircle(
-                color = Color.White,
-                radius = h * 0.9f,
-                center = headCenter
-            )
-        }
     }
 }

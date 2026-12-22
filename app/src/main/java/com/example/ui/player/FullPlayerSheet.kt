@@ -206,12 +206,24 @@ fun FullPlayerOverlay(
 
     val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
     val deepBackdrop = if (auraModeEnabled) {
-        lerp(com.example.ui.theme.ObsidianBg, coverPalette.deepBackdrop, 0.25f)
+        lerp(com.example.ui.theme.ObsidianBg, coverPalette.deepBackdrop, 0.36f)
     } else {
         lerp(com.example.ui.theme.ObsidianBg, coverPalette.deepBackdrop, 0.48f)
     }
-    val accentGlow = if (auraModeEnabled) lerp(coverPalette.accent, com.example.ui.theme.ElectricCyan, 0.32f) else coverPalette.accent
-    val secondaryGlow = if (auraModeEnabled) lerp(coverPalette.secondary, Color(0xFF3B82F6), 0.30f) else coverPalette.secondary
+    val accentGlow = if (auraModeEnabled && coverPalette.isExtracted) {
+        coverPalette.accent
+    } else if (auraModeEnabled) {
+        com.example.ui.theme.ElectricCyan
+    } else {
+        coverPalette.accent
+    }
+    val secondaryGlow = if (auraModeEnabled && coverPalette.isExtracted) {
+        coverPalette.secondary
+    } else if (auraModeEnabled) {
+        Color(0xFF3B82F6)
+    } else {
+        coverPalette.secondary
+    }
     val wavePalette = rememberMusicAdaptiveWavePalette(coverPalette = coverPalette, isDarkTheme = true)
 
     val perf = com.example.util.LocalPerformanceProfile.current
@@ -303,15 +315,15 @@ fun FullPlayerOverlay(
                     val oceanBase = if (auraModeEnabled) {
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color(0xFF03060E),
-                                0.38f to lerp(Color(0xFF051126), accentGlow, 0.14f),
-                                0.72f to lerp(Color(0xFF061935), secondaryGlow, 0.16f),
-                                1.0f to Color(0xFF030712)
+                                0.0f to Color(0xFF03050C),
+                                0.38f to lerp(Color(0xFF050814), accentGlow, 0.24f),
+                                0.72f to lerp(Color(0xFF050916), secondaryGlow, 0.26f),
+                                1.0f to Color(0xFF03050C)
                             )
                         )
                     } else null
                     val topRadial = Brush.radialGradient(
-                        colors = listOf(topRadialColor.copy(alpha = if (auraModeEnabled) 0.28f else 0.22f), Color.Transparent),
+                        colors = listOf(topRadialColor.copy(alpha = if (auraModeEnabled) 0.30f else 0.22f), Color.Transparent),
                         center = Offset(size.width * 0.24f, size.height * 0.20f),
                         radius = size.width * 0.90f
                     )
@@ -331,12 +343,12 @@ fun FullPlayerOverlay(
                         drawRect(brush = topRadial)
                         if (darkScrim != null) drawRect(brush = darkScrim)
                         if (auraModeEnabled) {
-                            // Subtle glowing ocean crest arc cradling the hero artwork
+                            // Subtle glowing ocean crest arc cradling the hero artwork in the song's adaptive color
                             val cx = size.width * 0.5f
                             val artCenterY = size.height * 0.34f
                             val artRingR = size.width * 0.52f
                             drawArc(
-                                color = Color(0xFF66D9FF).copy(alpha = 0.20f),
+                                color = accentGlow.copy(alpha = 0.26f),
                                 startAngle = 195f,
                                 sweepAngle = 150f,
                                 useCenter = false,
@@ -353,8 +365,9 @@ fun FullPlayerOverlay(
             VirtualOceanWaveStage(
                 trackSeedKey = track.id,
                 isPlaying = playbackState.isPlaying && !playbackState.isBuffering,
-                accentColor = accentGlow,
-                secondaryColor = midRadialColor,
+                accentColor = if (coverPalette.isExtracted) wavePalette.wavePrimary else accentGlow,
+                secondaryColor = if (coverPalette.isExtracted) wavePalette.waveSecondary else midRadialColor,
+                useAdaptiveTheme = coverPalette.isExtracted,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(320.dp)

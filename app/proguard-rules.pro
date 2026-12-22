@@ -6,10 +6,9 @@
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
 -keep class kotlin.Metadata { *; }
 
-# Keep domain models & network DTOs (Moshi reflective & generated adapters)
+# Keep domain models & remote DTOs (Moshi generated adapters)
 -keep class com.example.model.** { *; }
 -keep class com.example.data.remote.** { *; }
--keep class com.example.data.local.** { *; }
 -keepclassmembers class * {
     @com.squareup.moshi.Json <fields>;
 }
@@ -46,8 +45,7 @@
 -dontwarn java.lang.invoke.**
 -dontwarn org.w3c.dom.**
 
-# AndroidX Media3 (ExoPlayer & MediaSessionService)
--keep class androidx.media3.** { *; }
+# AndroidX Media3 (relies on official AAR consumer ProGuard rules so R8 can shrink unused classes)
 -keep class com.example.player.SonoraPlaybackService { *; }
 -dontwarn androidx.media3.**
 

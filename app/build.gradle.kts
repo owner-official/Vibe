@@ -70,6 +70,9 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+  androidResources {
+    localeFilters += listOf("en")
+  }
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

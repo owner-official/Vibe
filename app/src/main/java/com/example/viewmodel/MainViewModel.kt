@@ -416,13 +416,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 profile.topFavoriteArtists to quickPicks
             }
                 .debounce(4_500L)
+                .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .collect { (favArtists, quickPicks) ->
-                    _searchState.update {
-                        it.copy(
-                            personalizedArtists = favArtists,
-                            personalizedQuickPicks = quickPicks
-                        )
+                    _searchState.update { cur ->
+                        if (cur.personalizedArtists == favArtists && cur.personalizedQuickPicks == quickPicks) {
+                            cur
+                        } else {
+                            cur.copy(
+                                personalizedArtists = favArtists,
+                                personalizedQuickPicks = quickPicks
+                            )
+                        }
                     }
                 }
         }

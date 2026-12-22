@@ -1063,11 +1063,16 @@ private fun AmbientGlowBackdrop(
     isDarkTheme: Boolean
 ) {
     val bgColor = MaterialTheme.colorScheme.background
-    val primaryGlow = if (!isAura && coverAdaptiveTheme && hasActiveTrack) {
-        LocalCoverPalette.current.accent
+    val coverPalette = LocalCoverPalette.current
+    val useAdaptive = coverAdaptiveTheme && hasActiveTrack && coverPalette.isExtracted
+    val primaryGlow = if (useAdaptive) {
+        coverPalette.accent
+    } else if (isAura) {
+        Color(0xFF38E8FF)
     } else {
         MaterialTheme.colorScheme.primary
     }
+    val secondaryGlow = if (useAdaptive) coverPalette.secondary else Color(0xFF0EA5E9)
     val glowAlpha = if (amoledBlack) 0.06f else 0.09f
     Box(
         modifier = Modifier
@@ -1075,7 +1080,7 @@ private fun AmbientGlowBackdrop(
             .drawWithCache {
                 val topGlow = Brush.radialGradient(
                     colors = listOf(
-                        (if (isAura) Color(0xFF38E8FF) else primaryGlow).copy(
+                        primaryGlow.copy(
                             alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f
                         ),
                         Color.Transparent
@@ -1086,14 +1091,14 @@ private fun AmbientGlowBackdrop(
                 val bottomOcean = if (isAura) {
                     Brush.radialGradient(
                         colors = listOf(
-                            Color(0xFF0EA5E9).copy(alpha = if (isDarkTheme) 0.11f else 0.04f),
+                            secondaryGlow.copy(alpha = if (isDarkTheme) 0.12f else 0.04f),
                             Color.Transparent
                         ),
                         center = Offset(size.width * 0.50f, size.height * 0.99f),
                         radius = size.width * 0.80f
                     )
                 } else null
-                val subtleBottomFade = if (!isAura && coverAdaptiveTheme && hasActiveTrack) {
+                val subtleBottomFade = if (!isAura && useAdaptive) {
                     Brush.verticalGradient(
                         colorStops = arrayOf(
                             0.0f to Color.Transparent,

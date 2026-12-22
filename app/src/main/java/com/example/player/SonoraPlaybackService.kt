@@ -271,7 +271,10 @@ class SonoraPlaybackService : MediaSessionService() {
                             if (bmp != null) {
                                 future.set(bmp)
                             } else {
-                                val fallback = BitmapFactory.decodeResource(resources, R.drawable.img_default_album_art)
+                                val opts = BitmapFactory.Options().apply {
+                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                }
+                                val fallback = BitmapFactory.decodeResource(resources, R.drawable.img_default_album_art, opts)
                                 if (fallback != null) future.set(fallback)
                                 else future.setException(IllegalStateException("Could not load cover artwork"))
                             }
