@@ -37,6 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -86,12 +89,30 @@ fun TrendsScreen(
         // Editorial Live Top Charts Banner
         item(key = "trends_banner") {
             val shape = RoundedCornerShape(22.dp)
+            val bannerPrimary = MaterialTheme.colorScheme.primary
+            val bannerSecondary = MaterialTheme.colorScheme.secondary
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp)
                     .clip(shape)
                     .background(ObsidianSurfaceContainerLow)
+                    .drawWithCache {
+                        val wash = Brush.radialGradient(
+                            colors = listOf(bannerPrimary.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(size.width * 0.08f, size.height * 0.20f),
+                            radius = size.width * 0.72f
+                        )
+                        val sideGlow = Brush.radialGradient(
+                            colors = listOf(bannerSecondary.copy(alpha = 0.12f), Color.Transparent),
+                            center = Offset(size.width * 0.92f, size.height * 0.85f),
+                            radius = size.width * 0.56f
+                        )
+                        onDrawBehind {
+                            drawRect(wash)
+                            drawRect(sideGlow)
+                        }
+                    }
                     .border(
                         width = 0.8.dp,
                         color = ObsidianSpecularBorder,
@@ -104,17 +125,17 @@ fun TrendsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        color = bannerPrimary.copy(alpha = 0.18f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .size(52.dp)
-                            .border(0.8.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+                            .border(0.8.dp, bannerPrimary.copy(alpha = 0.44f), RoundedCornerShape(14.dp))
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Filled.Whatshot,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = bannerPrimary,
                                 modifier = Modifier.size(28.dp)
                             )
                         }
@@ -128,7 +149,7 @@ fun TrendsScreen(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 1.sp
                             ),
-                            color = MaterialTheme.colorScheme.primary
+                            color = bannerPrimary
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -284,7 +305,18 @@ fun TrendsScreen(
                                 ),
                                 modifier = Modifier.width(154.dp)
                             ) {
-                                Column(modifier = Modifier.padding(9.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .drawWithCache {
+                                            val medalGlow = Brush.radialGradient(
+                                                colors = listOf(medalColor.copy(alpha = 0.16f), Color.Transparent),
+                                                center = Offset(size.width * 0.18f, size.height * 0.10f),
+                                                radius = size.width * 0.90f
+                                            )
+                                            onDrawBehind { drawRect(medalGlow) }
+                                        }
+                                        .padding(9.dp)
+                                ) {
                                     val artShape = RoundedCornerShape(12.dp)
                                     Box(
                                         modifier = Modifier

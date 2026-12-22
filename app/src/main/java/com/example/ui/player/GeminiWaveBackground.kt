@@ -26,9 +26,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -64,6 +66,7 @@ internal val GeminiCobaltHaze = Color(0xFF0C3B8A)
 
 private const val ENVELOPE_SAMPLES = 256
 private const val TWO_PI_F = (2.0 * PI).toFloat()
+private const val OCEAN_WRAP_PERIOD = TWO_PI_F * 10f
 
 /**
  * Pre-computed seamless looping virtual musical dynamics table generated ONCE per track ID (<0.2ms).
@@ -220,12 +223,19 @@ private object OceanWaveSprites {
         }
         c.drawCircle(cx, cy, w * 0.44f, ring2)
 
+        val outerCrispRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+            color = 0xAAFFFFFF.toInt()
+        }
+        c.drawCircle(cx, cy, w * 0.34f, outerCrispRim)
+
         return bmp.asImageBitmap()
     }
 
     /**
      * Bakes a seamless tileable asymmetrical trochoidal ocean wave silhouette + genuine
-     * Gaussian-blurred bioluminescent crest glow + razor-crisp white foam edge ONCE.
+     * Gaussian-blurred bioluminescent crest glow + layered subsurface caustic ribbon + razor-crisp foam edge ONCE.
      */
     private fun bakeSilkyWaveCrest(
         w: Int,
@@ -235,13 +245,13 @@ private object OceanWaveSprites {
         phase: Float,
         strokeGlowPx: Float
     ): ImageBitmap {
-        // Tile width = 2x logical cycle so scrolling horizontally wraps with zero seam
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = AndroidCanvas(bmp)
 
         val fillPath = AndroidPath()
         val crestPath = AndroidPath()
-        val steps = 48
+        val causticPath = AndroidPath()
+        val steps = 56
         val baseY = h * 0.56f
         val ampPx = h * peakAmp * 0.42f
 
@@ -251,32 +261,34 @@ private object OceanWaveSprites {
             val th = u * TWO_PI_F * crestCycles + phase
             val th2 = u * TWO_PI_F * (crestCycles * 2f) - phase * 0.7f
             val hRaw = sin(th) * 0.68f + sin(th2) * 0.32f
-            // Asymmetrical curling peak (sharper crest, smoother trough)
             val sharp = if (hRaw > 0f) hRaw * (0.88f + 0.36f * hRaw) else hRaw * 0.70f
             val y = (baseY - sharp * ampPx).coerceIn(h * 0.14f, h * 0.92f)
+            val causticY = (y + h * 0.16f + sin(th * 1.4f + 0.9f) * h * 0.035f).coerceIn(h * 0.22f, h * 0.96f)
             if (i == 0) {
                 fillPath.moveTo(0f, h.toFloat())
                 fillPath.lineTo(x, y)
                 crestPath.moveTo(x, y)
+                causticPath.moveTo(x, causticY)
             } else {
                 fillPath.lineTo(x, y)
                 crestPath.lineTo(x, y)
+                causticPath.lineTo(x, causticY)
             }
         }
         fillPath.lineTo(w.toFloat(), h.toFloat())
         fillPath.close()
 
-        // Translucent silky body gradient (white tinted dynamically via ColorFilter.tint at draw time)
+        // Translucent silky body gradient (pure white tinted natively via BlendMode.Modulate at draw time)
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f,
-                h * 0.22f,
+                h * 0.20f,
                 0f,
                 h.toFloat(),
                 intArrayOf(
-                    0xD8FFFFFF.toInt(),
-                    0x80FFFFFF.toInt(),
-                    0x38FFFFFF
+                    0xDCFFFFFF.toInt(),
+                    0x88FFFFFF.toInt(),
+                    0x40FFFFFF
                 ),
                 floatArrayOf(0.0f, 0.42f, 1.0f),
                 Shader.TileMode.CLAMP
@@ -284,13 +296,23 @@ private object OceanWaveSprites {
         }
         c.drawPath(fillPath, bodyPaint)
 
+        // Subtle secondary internal caustic ribbon giving silky liquid-glass depth
+        val causticPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = strokeGlowPx * 0.52f
+            strokeCap = Paint.Cap.ROUND
+            color = 0x5EFFFFFF
+            maskFilter = BlurMaskFilter(strokeGlowPx * 0.45f, BlurMaskFilter.Blur.NORMAL)
+        }
+        c.drawPath(causticPath, causticPaint)
+
         // True Gaussian volumetric subsurface bloom along the curling crest
         val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = strokeGlowPx
             strokeCap = Paint.Cap.ROUND
-            color = 0xAAFFFFFF.toInt()
-            maskFilter = BlurMaskFilter(strokeGlowPx * 0.75f, BlurMaskFilter.Blur.NORMAL)
+            color = 0xB8FFFFFF.toInt()
+            maskFilter = BlurMaskFilter(strokeGlowPx * 0.78f, BlurMaskFilter.Blur.NORMAL)
         }
         c.drawPath(crestPath, bloomPaint)
 
@@ -396,7 +418,7 @@ fun GeminiWavePill(
                             midState.floatValue = nextMid
                             trebleState.floatValue = nextTreble
                             beatState.floatValue = nextBeat
-                            animTimeState.floatValue += dt * (1.0f + 0.52f * nextBeat)
+                            animTimeState.floatValue = (animTimeState.floatValue + dt * (1.0f + 0.52f * nextBeat)) % OCEAN_WRAP_PERIOD
                         }
                     }
                 }
@@ -413,7 +435,7 @@ fun GeminiWavePill(
                             midState.floatValue += (0.12f - midState.floatValue) * 0.16f
                             trebleState.floatValue += (0.10f - trebleState.floatValue) * 0.16f
                             beatState.floatValue += (0.04f - beatState.floatValue) * 0.20f
-                            animTimeState.floatValue += dt * 0.24f
+                            animTimeState.floatValue = (animTimeState.floatValue + dt * 0.24f) % OCEAN_WRAP_PERIOD
                             settleCount++
                         }
                     }
@@ -422,7 +444,7 @@ fun GeminiWavePill(
         }
     }
 
-    val pillShape = RoundedCornerShape(cornerRadius)
+    val pillShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val domeSprite = remember { OceanWaveSprites.domeHalo() }
     val heroSprite = remember { OceanWaveSprites.waveCrest() }
     val backSprite = remember { OceanWaveSprites.backWave() }
@@ -444,18 +466,19 @@ fun GeminiWavePill(
     val borderBrush = remember(aquaGlow, indigoAurora) {
         Brush.horizontalGradient(
             colors = listOf(
-                Color(0xFF0EA5E9).copy(alpha = 0.40f),
-                aquaGlow.copy(alpha = 0.88f),
-                Color(0xFFEAFBFF).copy(alpha = 0.78f),
-                indigoAurora.copy(alpha = 0.72f),
-                Color(0xFF0EA5E9).copy(alpha = 0.40f)
+                Color(0xFF0EA5E9).copy(alpha = 0.44f),
+                aquaGlow.copy(alpha = 0.92f),
+                Color(0xFFEAFBFF).copy(alpha = 0.84f),
+                indigoAurora.copy(alpha = 0.76f),
+                Color(0xFF0EA5E9).copy(alpha = 0.44f)
             )
         )
     }
-    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow) }
-    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.50f)) }
-    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f)) }
-    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF)) }
+    // BlendMode.Modulate uses native hardware texture multiply on pure-white sprites (zero SrcIn shader overhead!)
+    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow, BlendMode.Modulate) }
+    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.50f), BlendMode.Modulate) }
+    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f), BlendMode.Modulate) }
+    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF), BlendMode.Modulate) }
     val borderStroke = remember { Stroke(width = 1.15f) }
     val cornerRadiusDp = cornerRadius
 
@@ -498,22 +521,28 @@ fun GeminiWavePill(
         ) {
             content()
         }
-        // Isolated pulsing top specular border overlay
+        // Cached specular border overlay pulsing strictly via GPU RenderNode alpha (zero per-frame stroke redraw!)
         Spacer(
             modifier = Modifier
                 .matchParentSize()
-                .drawBehind {
-                    val cr = cornerRadiusDp.toPx()
-                    val pulseAlpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
+                .graphicsLayer {
+                    alpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
                         (0.45f + 0.55f * activeState.value)).coerceIn(0.28f, 0.96f)
-                    drawRoundRect(
-                        brush = borderBrush,
-                        topLeft = Offset(0.6f, 0.6f),
-                        size = Size(size.width - 1.2f, size.height - 1.2f),
-                        cornerRadius = CornerRadius(cr, cr),
-                        alpha = pulseAlpha,
-                        style = borderStroke
-                    )
+                }
+                .drawWithCache {
+                    val cr = cornerRadiusDp.toPx()
+                    val topLeft = Offset(0.6f, 0.6f)
+                    val strokeSize = Size(size.width - 1.2f, size.height - 1.2f)
+                    val corner = CornerRadius(cr, cr)
+                    onDrawBehind {
+                        drawRoundRect(
+                            brush = borderBrush,
+                            topLeft = topLeft,
+                            size = strokeSize,
+                            cornerRadius = corner,
+                            style = borderStroke
+                        )
+                    }
                 }
         )
     }
@@ -549,7 +578,7 @@ fun VirtualOceanWaveStage(
 
     LaunchedEffect(isPlaying, envelope, perf.isLowRamDevice, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 30_000_000L else 0L
+            val minStepNanos = if (perf.isLowRamDevice) 32_000_000L else 0L
             var lastNanos = 0L
             var loopPhase = (animTimeState.floatValue % 1f)
             if (isPlaying) {
@@ -565,7 +594,7 @@ fun VirtualOceanWaveStage(
                             midState.floatValue = smoothWave(midState.floatValue, envelope.sampleMid(loopPhase), 0.34f, 0.18f)
                             trebleState.floatValue = smoothWave(trebleState.floatValue, envelope.sampleTreble(loopPhase), 0.40f, 0.20f)
                             beatState.floatValue = smoothWave(beatState.floatValue, envelope.sampleBeat(loopPhase), 0.54f, 0.14f)
-                            animTimeState.floatValue += dt * (0.92f + 0.46f * beatState.floatValue)
+                            animTimeState.floatValue = (animTimeState.floatValue + dt * (0.92f + 0.46f * beatState.floatValue)) % OCEAN_WRAP_PERIOD
                         }
                     }
                 }
@@ -582,7 +611,7 @@ fun VirtualOceanWaveStage(
                             midState.floatValue += (0.14f - midState.floatValue) * 0.14f
                             trebleState.floatValue += (0.10f - trebleState.floatValue) * 0.14f
                             beatState.floatValue += (0.04f - beatState.floatValue) * 0.18f
-                            animTimeState.floatValue += dt * 0.20f
+                            animTimeState.floatValue = (animTimeState.floatValue + dt * 0.20f) % OCEAN_WRAP_PERIOD
                             settleCount++
                         }
                     }
@@ -610,10 +639,10 @@ fun VirtualOceanWaveStage(
             )
         )
     }
-    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow) }
-    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.48f)) }
-    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f)) }
-    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF)) }
+    val domeColorFilter = remember(aquaGlow) { ColorFilter.tint(aquaGlow, BlendMode.Modulate) }
+    val backColorFilter = remember(indigoAurora) { ColorFilter.tint(lerp(indigoAurora, Color(0xFF0284C7), 0.48f), BlendMode.Modulate) }
+    val heroColorFilter = remember(aquaGlow) { ColorFilter.tint(lerp(aquaGlow, Color(0xFF7AEBFF), 0.35f), BlendMode.Modulate) }
+    val glintColorFilter = remember { ColorFilter.tint(Color(0xFFEAFBFF), BlendMode.Modulate) }
 
     Box(
         modifier = modifier.drawBehind {
@@ -640,8 +669,8 @@ fun VirtualOceanWaveStage(
 }
 
 /**
- * Draws the entire photorealistic volumetric ocean using ONLY 5 hardware-textured quads (`drawImage`).
- * ZERO dynamic Path tessellation, ZERO wide Bezier strokes, ZERO blur shaders!
+ * Draws the entire photorealistic volumetric ocean using ONLY 5 hardware-textured quads (`drawImage`)
+ * with native GPU `BlendMode.Modulate` tinting and tight overscan.
  */
 private fun DrawScope.drawSpriteOcean(
     domeSprite: ImageBitmap,
@@ -671,54 +700,54 @@ private fun DrawScope.drawSpriteOcean(
     drawRect(brush = abyssBrush)
 
     // 2. Pulsing volumetric Gaussian semicircle ocean horizon dome
-    val domeW = (w * (0.88f + 0.32f * maxOf(bass, beat))).roundToInt().coerceAtLeast(1)
-    val domeH = (h * (if (isPillCompact) (0.72f + 0.42f * energy) else (0.58f + 0.28f * energy))).roundToInt().coerceAtLeast(1)
+    val domeW = (w * (0.86f + 0.24f * maxOf(bass, beat))).roundToInt().coerceAtLeast(1)
+    val domeH = (h * (if (isPillCompact) (0.72f + 0.36f * energy) else (0.56f + 0.24f * energy))).roundToInt().coerceAtLeast(1)
     drawImage(
         image = domeSprite,
         dstOffset = IntOffset(((w - domeW) * 0.5f).roundToInt(), (h - domeH + (domeH * 0.08f)).roundToInt()),
         dstSize = IntSize(domeW, domeH),
-        alpha = ((0.36f + 0.44f * maxOf(bass, beat)) * act).coerceIn(0.08f, 0.88f),
+        alpha = ((0.38f + 0.44f * maxOf(bass, beat)) * act).coerceIn(0.08f, 0.90f),
         colorFilter = domeColorFilter,
         filterQuality = FilterQuality.Low
     )
 
-    // 3. Counter-scrolling deep twilight ocean wave (seamless horizontal sway)
-    val backW = (w * 1.48f).roundToInt().coerceAtLeast(1)
-    val backH = (h * (if (isPillCompact) (0.56f + 0.34f * mid * act) else (0.44f + 0.22f * mid * act))).roundToInt().coerceAtLeast(1)
-    val backShift = ((w - backW) * (0.5f + 0.42f * sin(t * 0.62f))).roundToInt()
+    // 3. Counter-scrolling deep twilight ocean wave (seamless period-matched sway, tight overscan)
+    val backW = (w * 1.28f).roundToInt().coerceAtLeast(1)
+    val backH = (h * (if (isPillCompact) (0.56f + 0.32f * mid * act) else (0.44f + 0.20f * mid * act))).roundToInt().coerceAtLeast(1)
+    val backShift = ((w - backW) * (0.5f + 0.42f * sin(t * 0.6f))).roundToInt()
     drawImage(
         image = backSprite,
         dstOffset = IntOffset(backShift, (h - backH).roundToInt()),
         dstSize = IntSize(backW, backH),
-        alpha = ((0.38f + 0.34f * mid) * (0.45f + 0.55f * act)).coerceIn(0.14f, 0.78f),
+        alpha = ((0.40f + 0.34f * mid) * (0.45f + 0.55f * act)).coerceIn(0.14f, 0.80f),
         colorFilter = backColorFilter,
         filterQuality = FilterQuality.Low
     )
 
     // 4. Hero bioluminescent Gaussian ocean crest wave
-    val heroW = (w * 1.56f).roundToInt().coerceAtLeast(1)
-    val heroH = (h * (if (isPillCompact) (0.48f + 0.44f * maxOf(bass, beat) * act) else (0.38f + 0.26f * maxOf(bass, beat) * act))).roundToInt().coerceAtLeast(1)
-    val heroShift = ((w - heroW) * (0.5f - 0.44f * sin(t * 0.86f + 0.8f))).roundToInt()
+    val heroW = (w * 1.34f).roundToInt().coerceAtLeast(1)
+    val heroH = (h * (if (isPillCompact) (0.48f + 0.42f * maxOf(bass, beat) * act) else (0.38f + 0.24f * maxOf(bass, beat) * act))).roundToInt().coerceAtLeast(1)
+    val heroShift = ((w - heroW) * (0.5f - 0.44f * sin(t * 0.8f + 0.8f))).roundToInt()
     val heroTopY = (h - heroH).roundToInt()
     drawImage(
         image = heroSprite,
         dstOffset = IntOffset(heroShift, heroTopY),
         dstSize = IntSize(heroW, heroH),
-        alpha = ((0.54f + 0.42f * energy) * (0.48f + 0.52f * act)).coerceIn(0.22f, 0.96f),
+        alpha = ((0.56f + 0.40f * energy) * (0.48f + 0.52f * act)).coerceIn(0.24f, 0.96f),
         colorFilter = heroColorFilter,
         filterQuality = FilterQuality.Low
     )
 
     // 5. Soft sweeping moonlight pearl glint riding gently along the hero wave crest
-    val glintSz = ((if (isPillCompact) h * 0.44f else h * 0.20f) * (0.78f + 0.42f * maxOf(treble, beat)))
+    val glintSz = ((if (isPillCompact) h * 0.44f else h * 0.20f) * (0.78f + 0.40f * maxOf(treble, beat)))
         .roundToInt().coerceAtLeast(1)
-    val glintX = (w * (0.5f + 0.36f * sin(t * 0.74f)) - glintSz * 0.5f).roundToInt()
+    val glintX = (w * (0.5f + 0.36f * sin(t * 0.7f)) - glintSz * 0.5f).roundToInt()
     val glintY = (heroTopY + heroH * 0.32f - glintSz * 0.5f).roundToInt()
     drawImage(
         image = glintSprite,
         dstOffset = IntOffset(glintX, glintY),
         dstSize = IntSize(glintSz, glintSz),
-        alpha = ((0.40f + 0.50f * maxOf(treble, beat)) * act).coerceIn(0.10f, 0.92f),
+        alpha = ((0.42f + 0.48f * maxOf(treble, beat)) * act).coerceIn(0.10f, 0.92f),
         colorFilter = glintColorFilter,
         filterQuality = FilterQuality.Low
     )

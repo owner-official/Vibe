@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +45,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -251,19 +254,38 @@ fun HomeScreen(
                     )
                 }
 
-                // Clean static Obsidian readability scrim (zero per-frame gradient allocations)
+                // Cached Obsidian readability scrim + subtle accent ambient wash (zero per-recomposition Brush allocs)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
+                        .drawWithCache {
+                            val scrim = Brush.horizontalGradient(
                                 colorStops = arrayOf(
-                                    0.0f to ObsidianBg.copy(alpha = 0.94f),
+                                    0.0f to ObsidianBg.copy(alpha = 0.95f),
                                     0.58f to ObsidianBg.copy(alpha = 0.78f),
-                                    1.0f to ObsidianBg.copy(alpha = 0.44f)
+                                    1.0f to ObsidianBg.copy(alpha = 0.42f)
                                 )
                             )
-                        )
+                            val accentWash = Brush.radialGradient(
+                                colors = listOf(
+                                    primaryColor.copy(alpha = 0.16f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.12f, size.height * 0.18f),
+                                radius = size.width * 0.62f
+                            )
+                            val topSheen = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = 0.08f),
+                                    0.22f to Color.Transparent
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(scrim)
+                                drawRect(accentWash)
+                                drawRect(topSheen)
+                            }
+                        }
                 )
 
                 Column(
@@ -710,6 +732,14 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .drawWithCache {
+                            val softGlow = Brush.radialGradient(
+                                colors = listOf(Color(0xFF38E8FF).copy(alpha = 0.08f), Color.Transparent),
+                                center = Offset(size.width * 0.12f, size.height * 0.50f),
+                                radius = size.width * 0.52f
+                            )
+                            onDrawBehind { drawRect(softGlow) }
+                        }
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -741,6 +771,13 @@ fun HomeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }

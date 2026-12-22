@@ -238,7 +238,9 @@ object YouTubeMusicInnerTubeClient {
     suspend fun prewarmSessions() = withContext(Dispatchers.IO) {
         coroutineScope {
             launch(Dispatchers.IO) { runCatching { ensureMobileVisitorData() } }
-            launch(Dispatchers.IO) { runCatching { ensureSession() } }
+            if (!BotBypassAudioResolver.preferLowCpuResolution) {
+                launch(Dispatchers.IO) { runCatching { ensureSession() } }
+            }
         }
     }
 
@@ -1230,7 +1232,8 @@ object YouTubeMusicInnerTubeClient {
                     }
                     else -> healthyClients
                 }
-                val clientCap = if (BotBypassAudioResolver.preferLowCpuResolution) 4 else 0
+                val lowCpu = BotBypassAudioResolver.preferLowCpuResolution
+                val clientCap = if (lowCpu) 3 else 0
                 val orderedClients = if (clientCap > 0 && sortedClients.size > clientCap) {
                     sortedClients.take(clientCap)
                 } else {
@@ -1247,6 +1250,8 @@ object YouTubeMusicInnerTubeClient {
                 val hasStickyLeader = !preferHls && !stickyKey.isNullOrBlank() &&
                     orderedClients.firstOrNull()?.let { "${it.clientName}:${it.clientVersion}" == stickyKey } == true
                 val stickyFinishedEmpty = kotlinx.coroutines.CompletableDeferred<Unit>()
+                val stickyHeadStartMs = if (lowCpu) 650L else 250L
+                val hlsStaggerMs = if (lowCpu) 950L else 380L
 
                 val winnerChannel = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
                 // Add +1 staggered iOS HLS rescue racer when preferHls == false
@@ -1258,9 +1263,9 @@ object YouTubeMusicInnerTubeClient {
                     launch(Dispatchers.IO) {
                         try {
                             if (hasStickyLeader && !isStickyLeader) {
-                                // Give the sticky working InnerTube client a brief 220ms head-start
+                                // Give the sticky working InnerTube client a head-start
                                 // (or wake up immediately if it returns null!) to avoid unnecessary sockets.
-                                withTimeoutOrNull(220L) { stickyFinishedEmpty.await() }
+                                withTimeoutOrNull(stickyHeadStartMs) { stickyFinishedEmpty.await() }
                             }
                             if (spec.attachWebVisitorContext && webSessionJob != null) {
                                 withTimeoutOrNull(450L) { webSessionJob.join() }
@@ -1296,8 +1301,8 @@ object YouTubeMusicInnerTubeClient {
                     val iosSpec = playerClients.firstOrNull { it.clientName == "IOS" }
                     launch(Dispatchers.IO) {
                         try {
-                            // Give progressive M4A/Opus a 350ms head start before bringing in segmented iOS HLS
-                            kotlinx.coroutines.delay(350L)
+                            // Give progressive M4A/Opus a head start before bringing in segmented iOS HLS
+                            kotlinx.coroutines.delay(hlsStaggerMs)
                             if (iosSpec != null) {
                                 val hlsResolved = resolveAudioViaSingleClient(
                                     spec = iosSpec,

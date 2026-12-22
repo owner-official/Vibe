@@ -344,31 +344,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
 
         viewModelScope.launch {
+            var lastSpeed = Float.NaN
+            var lastPitch = Float.NaN
+            var lastEq: EqualizerPreset? = null
             preferencesRepo.preferencesFlow.collect { prefs ->
-                playbackEngine.setPlaybackParameters(prefs.playbackSpeed, prefs.playbackPitch)
-                playbackEngine.applyEqualizerPreset(prefs.eqPreset)
+                if (prefs.playbackSpeed != lastSpeed || prefs.playbackPitch != lastPitch) {
+                    lastSpeed = prefs.playbackSpeed
+                    lastPitch = prefs.playbackPitch
+                    playbackEngine.setPlaybackParameters(prefs.playbackSpeed, prefs.playbackPitch)
+                }
+                if (prefs.eqPreset != lastEq) {
+                    lastEq = prefs.eqPreset
+                    playbackEngine.applyEqualizerPreset(prefs.eqPreset)
+                }
                 playbackEngine.setAutoplayNext(prefs.autoplayNext)
                 playbackEngine.setSponsorBlockEnabled(prefs.sponsorBlockEnabled)
                 playbackEngine.setRadioAutoplayEnabled(prefs.radioAutoplayEnabled)
             }
         }
 
-        // Pre-warm InnerTube visitorData/sessions silently so the very first Play tap has zero cold-start stall
+        // Pre-warm InnerTube visitorData silently AFTER initial Home render settles
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(220L)
+            kotlinx.coroutines.delay(1_400L)
             com.example.data.remote.YouTubeMusicInnerTubeClient.prewarmSessions()
         }
 
         // Stagger offline artwork backfill past initial feed render & first song tap
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(2_600L)
+            kotlinx.coroutines.delay(3_400L)
             runCatching { repository.backfillMissingDownloadCovers() }
         }
 
         viewModelScope.launch {
             repository.listenHistory
-                .distinctUntilChangedBy { list -> list.take(3).map { it.id } }
-                .debounce(2_200L)
+                .distinctUntilChangedBy { list -> list.firstOrNull()?.id }
+                .debounce(6_000L)
                 .collect { history ->
                     if (history.isEmpty()) {
                         _homeState.update { it.copy(recommendedTracks = emptyList(), recommendedSeedTitle = "") }
@@ -405,7 +415,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .take(6)
                 profile.topFavoriteArtists to quickPicks
             }
-                .debounce(2_000L)
+                .debounce(4_500L)
                 .flowOn(Dispatchers.Default)
                 .collect { (favArtists, quickPicks) ->
                     _searchState.update {

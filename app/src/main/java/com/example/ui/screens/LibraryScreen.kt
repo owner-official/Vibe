@@ -42,6 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -330,6 +333,14 @@ private fun LibraryHubCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawWithCache {
+                    val cornerGlow = Brush.radialGradient(
+                        colors = listOf(accentColor.copy(alpha = 0.16f), Color.Transparent),
+                        center = Offset(size.width * 0.14f, size.height * 0.20f),
+                        radius = size.width * 0.78f
+                    )
+                    onDrawBehind { drawRect(cornerGlow) }
+                }
                 .padding(15.dp)
         ) {
             Surface(

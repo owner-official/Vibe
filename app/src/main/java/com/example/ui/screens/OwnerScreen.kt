@@ -55,6 +55,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -152,6 +155,29 @@ fun OwnerScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .drawWithCache {
+                            val accentWash = Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
+                                center = Offset(size.width * 0.14f, size.height * 0.24f),
+                                radius = size.width * 0.72f
+                            )
+                            val secondaryWash = Brush.radialGradient(
+                                colors = listOf(coverPalette.secondary.copy(alpha = 0.13f), Color.Transparent),
+                                center = Offset(size.width * 0.90f, size.height * 0.85f),
+                                radius = size.width * 0.56f
+                            )
+                            val topSheen = Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color.White.copy(alpha = 0.08f),
+                                    0.25f to Color.Transparent
+                                )
+                            )
+                            onDrawBehind {
+                                drawRect(accentWash)
+                                drawRect(secondaryWash)
+                                drawRect(topSheen)
+                            }
+                        }
                         .padding(20.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -554,6 +580,14 @@ private fun OwnerStatCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawWithCache {
+                    val cornerGlow = Brush.radialGradient(
+                        colors = listOf(accent.copy(alpha = 0.14f), Color.Transparent),
+                        center = Offset(size.width * 0.12f, size.height * 0.18f),
+                        radius = size.width * 0.72f
+                    )
+                    onDrawBehind { drawRect(cornerGlow) }
+                }
                 .padding(14.dp)
         ) {
             Surface(

@@ -455,15 +455,24 @@ fun MiniPlayerBar(
             content = innerContent
         )
     } else {
-        // Normal Mode: Restrained Obsidian luxury pill with 6–8% cover accent whisper & crisp hairline border
-        val pillShape = RoundedCornerShape(28.dp)
+        // Normal Mode: Restrained Obsidian luxury pill with cover accent whisper & crisp visionOS-style specular rim
+        val pillShape = remember { RoundedCornerShape(28.dp) }
         val isDynamic = coverAdaptiveTheme && coverPalette.isExtracted
         val containerBg = if (isDynamic) {
-            lerp(ObsidianSurfaceContainerLow, coverPalette.deepBackdrop, 0.10f)
+            lerp(ObsidianSurfaceContainerLow, coverPalette.deepBackdrop, 0.12f)
         } else {
             ObsidianSurfaceContainerLow
         }
         val accentTint = if (isDynamic) coverPalette.accent else MaterialTheme.colorScheme.primary
+        val rimBrush = remember(isDynamic, accentTint) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.24f),
+                    if (isDynamic) accentTint.copy(alpha = 0.20f) else ObsidianSpecularBorder,
+                    Color.White.copy(alpha = 0.06f)
+                )
+            )
+        }
 
         Box(
             modifier = sharedPillModifier
@@ -472,17 +481,17 @@ fun MiniPlayerBar(
                 .drawWithCache {
                     val topGlossBrush = Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.08f),
-                            0.28f to Color.White.copy(alpha = 0.02f),
+                            0.0f to Color.White.copy(alpha = 0.10f),
+                            0.30f to Color.White.copy(alpha = 0.025f),
                             0.80f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.16f)
+                            1.0f to Color.Black.copy(alpha = 0.18f)
                         )
                     )
                     val dynamicRadialBrush = if (isDynamic) {
                         Brush.radialGradient(
                             colors = listOf(
-                                accentTint.copy(alpha = 0.14f),
-                                accentTint.copy(alpha = 0.04f),
+                                accentTint.copy(alpha = 0.18f),
+                                accentTint.copy(alpha = 0.05f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.14f, size.height * 0.50f),
@@ -492,7 +501,7 @@ fun MiniPlayerBar(
                     val rightAccentWhisper = if (isDynamic) {
                         Brush.radialGradient(
                             colors = listOf(
-                                coverPalette.secondary.copy(alpha = 0.08f),
+                                coverPalette.secondary.copy(alpha = 0.11f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.90f, size.height * 0.50f),
@@ -511,8 +520,8 @@ fun MiniPlayerBar(
                 }
                 .border(
                     border = BorderStroke(
-                        width = 0.8.dp,
-                        color = ObsidianSpecularBorder
+                        width = 0.85.dp,
+                        brush = rimBrush
                     ),
                     shape = pillShape
                 ),

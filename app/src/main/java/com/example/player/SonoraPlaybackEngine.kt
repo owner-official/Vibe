@@ -1796,16 +1796,17 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
     fun setPlaybackParameters(speed: Float, pitch: Float) {
         val s = speed.coerceIn(0.5f, 2.0f)
         val p = pitch.coerceIn(0.5f, 2.0f)
+        val cur = _state.value
+        if (cur.playbackSpeed == s && cur.playbackPitch == p) return
         if (isExoPlayerInitialized) {
             exoPlayer.playbackParameters = PlaybackParameters(s, p)
         }
-        val cur = _state.value
-        if (cur.playbackSpeed != s || cur.playbackPitch != p) {
-            _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
-        }
+        _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
     }
 
     fun applyEqualizerPreset(preset: EqualizerPreset) {
+        val cur = _state.value
+        if (cur.eqPreset == preset && cur.eqBands == preset.bandGainsDb) return
         _state.update { it.copy(eqPreset = preset, eqBands = preset.bandGainsDb) }
         if (hasActiveEqualizerAdjustments(_state.value)) {
             ensureEqualizerAttached()
@@ -1904,6 +1905,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 exoPlayer.clearMediaItems()
             }
         }
+        _progressState.value = com.example.viewmodel.PlaybackProgress()
         _state.update {
             PlaybackState(
                 playbackSpeed = it.playbackSpeed,
@@ -2039,6 +2041,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     exoPlayer.playWhenReady = true
                 }
             }
+        _progressState.value = com.example.viewmodel.PlaybackProgress(
+            positionMs = if (isRecovery) resumePositionMs else 0L,
+            bufferedPositionMs = if (isRecovery) resumePositionMs else 0L,
+            durationMs = if (isRecovery && _state.value.durationMs > 0L) _state.value.durationMs else track.durationSeconds * 1000L
+        )
         _state.update {
             it.copy(
                 currentTrack = track,
@@ -2066,11 +2073,26 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             )
         }
             if (!isRecovery) {
-            // Defer SponsorBlock, Lyrics, and listen-history DB write past track start so tapping
-            // Play never competes with stream resolution, ExoPlayer prepare, or Room reactive cascades.
+            // Wait until playback actually starts streaming cleanly (never compete with resolution/buffering
+            // or log failed tracks into Room listen history), then stagger SponsorBlock & Lyrics lightly.
             auxJob = scope.launch {
-                val historyDelayMs = if (perfProfile.isLowRamDevice) 2_400L else 1_200L
-                delay(historyDelayMs)
+                val ready = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                    _state.first { s ->
+                        s.currentTrack?.id != track.id || (s.isPlaying && !s.isBuffering) || s.errorMessage != null
+                    }
+                }
+                if (ready == null || isClosedByUser || _state.value.currentTrack?.id != track.id || _state.value.errorMessage != null) {
+                    if (!isClosedByUser && _state.value.currentTrack?.id == track.id) {
+                        _state.update { cur ->
+                            if (cur.currentTrack?.id == track.id && cur.isLoadingLyrics) {
+                                cur.copy(isLoadingLyrics = false)
+                            } else cur
+                        }
+                    }
+                    return@launch
+                }
+                val settleDelayMs = if (perfProfile.isLowRamDevice) 1_800L else 600L
+                delay(settleDelayMs)
                 if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
                 onTrackStarted?.invoke(track) ?: run {
                     scope.launch(Dispatchers.IO) {
@@ -2079,7 +2101,7 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     }
                 }
                 if (perfProfile.isLowRamDevice) {
-                    delay(800L)
+                    delay(1_200L)
                     if (isClosedByUser || _state.value.currentTrack?.id != track.id) return@launch
                 }
                 val segments = if (sponsorBlockEnabled) {

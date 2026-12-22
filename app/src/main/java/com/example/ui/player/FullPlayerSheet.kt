@@ -253,7 +253,10 @@ fun FullPlayerOverlay(
         // Layer 1: In Normal Mode use once-per-track software-stack-blurred album backdrop (32px on low-RAM, 64px standard).
         // In Aura Mode skip the blurred photo bitmap completely and render the pure-vector Ocean Semicircle Horizon stage!
         if (!auraModeEnabled) {
-            val backdropArtModel = remember(track.artworkUrl) { ArtworkUrlHelper.toCoilModel(track.artworkUrl) }
+            val backdropFetchPx = if (perf.isLowRamDevice) 180 else 360
+            val backdropArtModel = remember(track.artworkUrl, backdropFetchPx) {
+                ArtworkUrlHelper.toCoilModel(track.artworkUrl, backdropFetchPx)
+            }
             val ctx = LocalContext.current
             val blurSizePx = if (perf.isLowRamDevice) 32 else 64
             val blurRadius = if (perf.isLowRamDevice) 6 else 14
@@ -1448,9 +1451,10 @@ private fun InlineLyricsStageCard(
     val listState = rememberLazyListState()
     val lines = lyrics?.syncedLines.orEmpty()
     val isSynced = lyrics?.isSynced == true
-    val activeIdx by remember(lines, isSynced, fallbackPositionMs) {
+    val latestFallbackPos by rememberUpdatedState(fallbackPositionMs)
+    val activeIdx by remember(lines, isSynced) {
         androidx.compose.runtime.derivedStateOf {
-            val posMs = liveProgressState?.value?.positionMs ?: fallbackPositionMs
+            val posMs = liveProgressState?.value?.positionMs ?: latestFallbackPos
             if (isSynced) lines.indexOfLast { it.timeMs != null && it.timeMs <= posMs }
             else -1
         }

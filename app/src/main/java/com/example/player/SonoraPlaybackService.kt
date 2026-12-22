@@ -256,7 +256,7 @@ class SonoraPlaybackService : MediaSessionService() {
                             val model: Any = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
                                 java.io.File(uri.path!!)
                             } else {
-                                uri
+                                com.example.util.ArtworkUrlHelper.toCoilModel(uri.toString(), notifArtPx) ?: uri
                             }
                             val req = ImageRequest.Builder(applicationContext)
                                 .data(model)

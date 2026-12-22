@@ -74,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -317,6 +318,16 @@ fun TrackListRow(
     val rowBgModifier = if (isCurrentTrack) {
         Modifier
             .background(ObsidianSurfaceContainerLow)
+            .drawWithCache {
+                val activeWash = Brush.horizontalGradient(
+                    colors = listOf(
+                        primaryColor.copy(alpha = 0.14f),
+                        primaryColor.copy(alpha = 0.04f),
+                        Color.Transparent
+                    )
+                )
+                onDrawBehind { drawRect(activeWash) }
+            }
             .border(
                 width = 0.8.dp,
                 color = primaryColor.copy(alpha = 0.45f),
@@ -559,12 +570,13 @@ fun CompactTrackCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(artShape)
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
-                                startY = 160f
+                        .drawWithCache {
+                            val scrim = Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.44f)),
+                                startY = size.height * 0.42f
                             )
-                        )
+                            onDrawBehind { drawRect(scrim) }
+                        }
                 )
                 if (isCurrentTrack) {
                     Box(
@@ -687,12 +699,13 @@ fun RemotePlaylistCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .clip(artShape)
-                        .background(
-                            Brush.verticalGradient(
+                        .drawWithCache {
+                            val scrim = Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
-                                startY = 170f
+                                startY = size.height * 0.44f
                             )
-                        )
+                            onDrawBehind { drawRect(scrim) }
+                        }
                 )
                 Surface(
                     color = ObsidianSurfaceContainerHigh.copy(alpha = 0.90f),

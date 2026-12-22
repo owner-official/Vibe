@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -114,18 +115,20 @@ fun ArtistDetailScreen(
                     shape = RoundedCornerShape(0.dp),
                     fallbackDrawable = R.drawable.img_hero_music_banner
                 )
+                val headerBg = MaterialTheme.colorScheme.background
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
+                        .drawWithCache {
+                            val scrim = Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Black.copy(alpha = 0.45f),
                                     Color.Black.copy(alpha = 0.25f),
-                                    MaterialTheme.colorScheme.background
+                                    headerBg
                                 )
                             )
-                        )
+                            onDrawBehind { drawRect(scrim) }
+                        }
                 )
                 IconButton(
                     onClick = onBack,
