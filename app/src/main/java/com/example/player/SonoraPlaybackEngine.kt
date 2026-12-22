@@ -332,9 +332,9 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 if (cur.playbackSpeed != 1.0f || cur.playbackPitch != 1.0f) {
                     playbackParameters = PlaybackParameters(cur.playbackSpeed, cur.playbackPitch)
                 }
+                applyAudioOffloadPolicy(this)
                 addListener(playerListener)
                 isExoPlayerInitialized = true
-                applyAudioOffloadPolicy()
             }
     }
 
@@ -1814,12 +1814,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         if (cur.eqPreset == preset && cur.eqBands == preset.bandGainsDb) return
         _state.update { it.copy(eqPreset = preset, eqBands = preset.bandGainsDb) }
         if (hasActiveEqualizerAdjustments(_state.value)) {
-            applyAudioOffloadPolicy()
+            if (isExoPlayerInitialized) applyAudioOffloadPolicy(exoPlayer)
             ensureEqualizerAttached()
             applyBandLevelsToAudioFx(preset.bandGainsDb)
         } else {
             releaseEqualizerIfIdle()
-            applyAudioOffloadPolicy()
+            if (isExoPlayerInitialized) applyAudioOffloadPolicy(exoPlayer)
         }
     }
 
@@ -1829,12 +1829,12 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         currentBands[bandIndex] = gainDb.coerceIn(-10f, 10f)
         _state.update { it.copy(eqBands = currentBands) }
         if (hasActiveEqualizerAdjustments(_state.value)) {
-            applyAudioOffloadPolicy()
+            if (isExoPlayerInitialized) applyAudioOffloadPolicy(exoPlayer)
             ensureEqualizerAttached()
             applyBandLevelsToAudioFx(currentBands)
         } else {
             releaseEqualizerIfIdle()
-            applyAudioOffloadPolicy()
+            if (isExoPlayerInitialized) applyAudioOffloadPolicy(exoPlayer)
         }
     }
 
@@ -2389,22 +2389,21 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             state.eqBands.any { kotlin.math.abs(it) >= 0.05f }
     }
 
-    private fun applyAudioOffloadPolicy() {
-        if (!isExoPlayerInitialized) return
+    private fun applyAudioOffloadPolicy(player: ExoPlayer) {
         val offloadMode = if (hasActiveEqualizerAdjustments()) {
             androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
         } else {
             androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
         }
         runCatching {
-            val cur = exoPlayer.trackSelectionParameters
+            val cur = player.trackSelectionParameters
             if (cur.audioOffloadPreferences.audioOffloadMode != offloadMode) {
                 val offloadPrefs = androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.Builder()
                     .setAudioOffloadMode(offloadMode)
                     .setIsGaplessSupportRequired(false)
                     .setIsSpeedChangeSupportRequired(false)
                     .build()
-                exoPlayer.trackSelectionParameters = cur.buildUpon()
+                player.trackSelectionParameters = cur.buildUpon()
                     .setAudioOffloadPreferences(offloadPrefs)
                     .build()
             }
