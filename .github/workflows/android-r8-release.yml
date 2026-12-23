@@ -87,11 +87,20 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-
+
       - name: Run Debug Unit Tests
         run: |
           set -o pipefail
           gradle :app:kspDebugKotlin --no-daemon 2>&1 | tee unit-test.log
-          gradle :app:testDebugUnitTest --no-daemon 2>&1 | tee -a unit-test.log
+          JAVA_TOOL_OPTIONS="-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2" \
+            gradle :app:testDebugUnitTest --no-daemon 2>&1 | tee -a unit-test.log
 
       - name: Report Unit Test Failure Tail
         if: failure() && github.event_name == 'pull_request'
