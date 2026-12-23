@@ -257,9 +257,12 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val ownerListState = rememberLazyListState()
     val libraryListState = rememberLazyListState()
 
-    LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1500L)
-        com.example.ui.player.prewarmGeminiWaveSprites()
+    val perf = com.example.util.LocalPerformanceProfile.current
+    LaunchedEffect(prefs.auraModeEnabled, perf.isLowRamDevice) {
+        if (prefs.auraModeEnabled) {
+            kotlinx.coroutines.delay(1500L)
+            com.example.ui.player.prewarmGeminiWaveSprites(lowMemory = perf.isLowRamDevice)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -525,21 +528,26 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         AnimatedContent(
                             targetState = currentScreen,
                             transitionSpec = {
-                                val enteringSubScreen = targetState != AppScreen.RootTabs
-                                if (enteringSubScreen) {
-                                    (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                                        slideInHorizontally(
-                                            initialOffsetX = { it / 10 },
-                                            animationSpec = tween(240, easing = FastOutSlowInEasing)
-                                        )).togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                                if (perf.isLowRamDevice) {
+                                    androidx.compose.animation.EnterTransition.None togetherWith
+                                        androidx.compose.animation.ExitTransition.None
                                 } else {
-                                    fadeIn(tween(200, easing = FastOutSlowInEasing)).togetherWith(
-                                        fadeOut(tween(170, easing = FastOutSlowInEasing)) +
-                                            slideOutHorizontally(
-                                                targetOffsetX = { it / 10 },
-                                                animationSpec = tween(200, easing = FastOutSlowInEasing)
-                                            )
-                                    )
+                                    val enteringSubScreen = targetState != AppScreen.RootTabs
+                                    if (enteringSubScreen) {
+                                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                                            slideInHorizontally(
+                                                initialOffsetX = { it / 10 },
+                                                animationSpec = tween(240, easing = FastOutSlowInEasing)
+                                            )).togetherWith(fadeOut(tween(150, easing = FastOutSlowInEasing)))
+                                    } else {
+                                        fadeIn(tween(200, easing = FastOutSlowInEasing)).togetherWith(
+                                            fadeOut(tween(170, easing = FastOutSlowInEasing)) +
+                                                slideOutHorizontally(
+                                                    targetOffsetX = { it / 10 },
+                                                    animationSpec = tween(200, easing = FastOutSlowInEasing)
+                                                )
+                                        )
+                                    }
                                 }
                             },
                             label = "screenTransition"
@@ -549,11 +557,16 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     AnimatedContent(
                                         targetState = activeTab,
                                         transitionSpec = {
-                                            (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
-                                                scaleIn(
-                                                    initialScale = 0.985f,
-                                                    animationSpec = tween(200, easing = FastOutSlowInEasing)
-                                                )).togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+                                            if (perf.isLowRamDevice) {
+                                                androidx.compose.animation.EnterTransition.None togetherWith
+                                                    androidx.compose.animation.ExitTransition.None
+                                            } else {
+                                                (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+                                                    scaleIn(
+                                                        initialScale = 0.985f,
+                                                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                                                    )).togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
+                                            }
                                         },
                                         label = "tabTransition"
                                     ) { tab ->
@@ -894,15 +907,30 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(if (hasMiniPlayer && showFloatingNavDock) 190.dp else 112.dp)
+                            .height(
+                                if (perf.isLowRamDevice) {
+                                    if (hasMiniPlayer && showFloatingNavDock) 144.dp else 88.dp
+                                } else {
+                                    if (hasMiniPlayer && showFloatingNavDock) 190.dp else 112.dp
+                                }
+                            )
                             .drawWithCache {
-                                val scrimBrush = Brush.verticalGradient(
-                                    colors = listOf(
-                                        Color.Transparent,
-                                        bottomScrimBg.copy(alpha = 0.72f),
-                                        bottomScrimBg.copy(alpha = 0.94f)
+                                val scrimBrush = if (perf.isLowRamDevice) {
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            bottomScrimBg.copy(alpha = 0.92f)
+                                        )
                                     )
-                                )
+                                } else {
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color.Transparent,
+                                            bottomScrimBg.copy(alpha = 0.72f),
+                                            bottomScrimBg.copy(alpha = 0.94f)
+                                        )
+                                    )
+                                }
                                 onDrawBehind {
                                     drawRect(scrimBrush)
                                 }
@@ -921,8 +949,16 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 ) {
                     AnimatedVisibility(
                         visible = hasMiniPlayer && !isFullPlayerExpanded,
-                        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(220)),
-                        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180)),
+                        enter = if (perf.isLowRamDevice) {
+                            slideInVertically(tween(180), initialOffsetY = { it / 2 })
+                        } else {
+                            slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(tween(220))
+                        },
+                        exit = if (perf.isLowRamDevice) {
+                            slideOutVertically(tween(150), targetOffsetY = { it / 2 })
+                        } else {
+                            slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut(tween(180))
+                        },
                         modifier = Modifier.zIndex(1f)
                     ) {
                         val miniUiState by viewModel.miniPlayerState.collectAsStateWithLifecycle()
@@ -959,17 +995,31 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         // Expandable Full-Screen Audio Player Overlay
         AnimatedVisibility(
             visible = isFullPlayerExpanded && hasMiniPlayer,
-            enter = slideInVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
-                initialOffsetY = { it }
-            ) + fadeIn(tween(220, easing = FastOutSlowInEasing)),
-            exit = slideOutVertically(
-                animationSpec = tween(250, easing = FastOutSlowInEasing),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(180))
+            enter = if (perf.isLowRamDevice) {
+                slideInVertically(
+                    animationSpec = tween(180, easing = FastOutSlowInEasing),
+                    initialOffsetY = { it }
+                )
+            } else {
+                slideInVertically(
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = Spring.StiffnessMediumLow
+                    ),
+                    initialOffsetY = { it }
+                ) + fadeIn(tween(220, easing = FastOutSlowInEasing))
+            },
+            exit = if (perf.isLowRamDevice) {
+                slideOutVertically(
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                )
+            } else {
+                slideOutVertically(
+                    animationSpec = tween(250, easing = FastOutSlowInEasing),
+                    targetOffsetY = { it }
+                ) + fadeOut(tween(180))
+            }
         ) {
             val fullPlaybackState by viewModel.miniPlayerMetaState.collectAsStateWithLifecycle()
             val fullDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
@@ -1104,6 +1154,7 @@ private fun AmbientGlowBackdrop(
     isAura: Boolean,
     isDarkTheme: Boolean
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val bgColor = MaterialTheme.colorScheme.background
     val coverPalette = LocalCoverPalette.current
     val useAdaptive = coverAdaptiveTheme && hasActiveTrack && coverPalette.isExtracted
@@ -1120,38 +1171,50 @@ private fun AmbientGlowBackdrop(
         modifier = Modifier
             .fillMaxSize()
             .drawWithCache {
-                val topGlow = Brush.radialGradient(
-                    colors = listOf(
-                        primaryGlow.copy(
-                            alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f
-                        ),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.22f, size.height * 0.05f),
-                    radius = size.width * 0.78f
-                )
-                val bottomOcean = if (isAura) {
-                    Brush.radialGradient(
-                        colors = listOf(
-                            secondaryGlow.copy(alpha = if (isDarkTheme) 0.12f else 0.04f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.50f, size.height * 0.99f),
-                        radius = size.width * 0.80f
-                    )
-                } else null
-                val subtleBottomFade = if (!isAura && useAdaptive) {
-                    Brush.verticalGradient(
+                if (perf.isLowRamDevice) {
+                    val wash = Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            0.34f to bgColor.copy(alpha = 0.86f)
+                            0.0f to primaryGlow.copy(alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f),
+                            0.36f to Color.Transparent
                         )
                     )
-                } else null
-                onDrawBehind {
-                    drawRect(brush = topGlow)
-                    if (subtleBottomFade != null) drawRect(brush = subtleBottomFade)
-                    if (bottomOcean != null) drawRect(brush = bottomOcean)
+                    onDrawBehind {
+                        drawRect(brush = wash)
+                    }
+                } else {
+                    val topGlow = Brush.radialGradient(
+                        colors = listOf(
+                            primaryGlow.copy(
+                                alpha = if (isDarkTheme) glowAlpha else glowAlpha * 0.6f
+                            ),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.05f),
+                        radius = size.width * 0.78f
+                    )
+                    val bottomOcean = if (isAura) {
+                        Brush.radialGradient(
+                            colors = listOf(
+                                secondaryGlow.copy(alpha = if (isDarkTheme) 0.12f else 0.04f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.50f, size.height * 0.99f),
+                            radius = size.width * 0.80f
+                        )
+                    } else null
+                    val subtleBottomFade = if (!isAura && useAdaptive) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.34f to bgColor.copy(alpha = 0.86f)
+                            )
+                        )
+                    } else null
+                    onDrawBehind {
+                        drawRect(brush = topGlow)
+                        if (subtleBottomFade != null) drawRect(brush = subtleBottomFade)
+                        if (bottomOcean != null) drawRect(brush = bottomOcean)
+                    }
                 }
             }
     )
@@ -1181,6 +1244,7 @@ private fun FloatingNavigationIsland(
     isDarkTheme: Boolean,
     onSelectTab: (MainTab) -> Unit
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val auraModeEnabled = com.example.ui.theme.LocalAuraModeEnabled.current
     val capsuleShape = CircleShape
     val containerColor = if (isDarkTheme) {
@@ -1216,6 +1280,22 @@ private fun FloatingNavigationIsland(
         MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
     }
 
+    val sheenModifier = if (perf.isLowRamDevice) {
+        Modifier
+    } else {
+        Modifier.drawWithCache {
+            val sheenBrush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.06f else 0.18f),
+                    0.35f to Color.Transparent
+                )
+            )
+            onDrawBehind {
+                drawRect(brush = sheenBrush)
+            }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1234,17 +1314,7 @@ private fun FloatingNavigationIsland(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .drawWithCache {
-                        val sheenBrush = Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color.White.copy(alpha = if (isDarkTheme) 0.06f else 0.18f),
-                                0.35f to Color.Transparent
-                            )
-                        )
-                        onDrawBehind {
-                            drawRect(brush = sheenBrush)
-                        }
-                    }
+                    .then(sheenModifier)
                     .padding(horizontal = 6.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
@@ -1253,14 +1323,24 @@ private fun FloatingNavigationIsland(
                     val selected = activeTab == tab
                     val label = stringResource(tab.labelRes)
                     val iconTint = if (selected) selectedColor else unselectedColor
-                    val tabIconScale by androidx.compose.animation.core.animateFloatAsState(
-                        targetValue = if (selected) 1.12f else 1.0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "nav_tab_scale_${tab.name}"
-                    )
+                    val iconModifier = if (perf.isLowRamDevice) {
+                        Modifier.size(21.dp)
+                    } else {
+                        val tabIconScale by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (selected) 1.12f else 1.0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "nav_tab_scale_${tab.name}"
+                        )
+                        Modifier
+                            .size(21.dp)
+                            .graphicsLayer {
+                                scaleX = tabIconScale
+                                scaleY = tabIconScale
+                            }
+                    }
 
                     Column(
                         modifier = Modifier
@@ -1287,12 +1367,7 @@ private fun FloatingNavigationIsland(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = label,
                             tint = iconTint,
-                            modifier = Modifier
-                                .size(21.dp)
-                                .graphicsLayer {
-                                    scaleX = tabIconScale
-                                    scaleY = tabIconScale
-                                }
+                            modifier = iconModifier
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(

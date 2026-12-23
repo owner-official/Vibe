@@ -133,6 +133,9 @@ fun MiniPlayerBar(
     )
 }
 
+private val MiniPillShape = RoundedCornerShape(28.dp)
+private val MiniArtShape = RoundedCornerShape(14.dp)
+
 @Composable
 fun MiniPlayerBar(
     uiState: MiniPlayerUiState,
@@ -164,23 +167,31 @@ fun MiniPlayerBar(
 
     var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
     var swipeOffsetY by remember(track.id) { mutableFloatStateOf(0f) }
-    val animatedOffsetXState = animateFloatAsState(
-        targetValue = swipeOffsetX,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-        label = "mini_drag_x"
-    )
-    val animatedOffsetYState = animateFloatAsState(
-        targetValue = swipeOffsetY,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
-        label = "mini_drag_y"
-    )
+    val animatedOffsetXState = if (perf.isLowRamDevice) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = swipeOffsetX,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            label = "mini_drag_x"
+        )
+    }
+    val animatedOffsetYState = if (perf.isLowRamDevice) {
+        null
+    } else {
+        animateFloatAsState(
+            targetValue = swipeOffsetY,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            label = "mini_drag_y"
+        )
+    }
 
     val sharedPillModifier = modifier
         .fillMaxWidth()
         .padding(horizontal = 12.dp)
         .graphicsLayer {
-            translationX = animatedOffsetXState.value * 0.32f
-            translationY = animatedOffsetYState.value * 0.28f
+            translationX = (animatedOffsetXState?.value ?: swipeOffsetX) * 0.32f
+            translationY = (animatedOffsetYState?.value ?: swipeOffsetY) * 0.28f
         }
         .testTag("mini_player_bar")
 
@@ -246,21 +257,20 @@ fun MiniPlayerBar(
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val artShape = RoundedCornerShape(14.dp)
                     Box(
                         modifier = Modifier
                             .size(48.dp)
                             .border(
                                 width = 0.8.dp,
                                 color = ObsidianSpecularBorder,
-                                shape = artShape
+                                shape = MiniArtShape
                             )
                     ) {
                         ArtworkImage(
                             url = track.artworkUrl,
                             contentDescription = track.title,
                             modifier = Modifier.fillMaxSize(),
-                            shape = artShape,
+                            shape = MiniArtShape,
                             maxDecodePx = perf.artworkThumbnailMaxPx.coerceAtMost(192)
                         )
                     }
@@ -335,27 +345,34 @@ fun MiniPlayerBar(
 
                     Spacer(Modifier.width(4.dp))
 
-                    // Tactile Play / Pause Button (48.dp touch target, GPU-only spring bounce)
-                    val miniPlayInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                    val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
-                    val miniPlayScale by animateFloatAsState(
-                        targetValue = if (miniPlayPressed) 0.86f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "mini_play_press"
-                    )
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        interactionSource = miniPlayInteraction,
-                        modifier = Modifier
+                    // Tactile Play / Pause Button (48.dp touch target; skips press spring on low-RAM)
+                    val miniPlayInteraction = if (perf.isLowRamDevice) null else remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                    val miniPlayModifier = if (miniPlayInteraction == null) {
+                        Modifier
+                            .size(48.dp)
+                            .testTag("mini_play_pause_button")
+                    } else {
+                        val miniPlayPressed by miniPlayInteraction.collectIsPressedAsState()
+                        val miniPlayScale by animateFloatAsState(
+                            targetValue = if (miniPlayPressed) 0.86f else 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "mini_play_press"
+                        )
+                        Modifier
                             .size(48.dp)
                             .graphicsLayer {
                                 scaleX = miniPlayScale
                                 scaleY = miniPlayScale
                             }
                             .testTag("mini_play_pause_button")
+                    }
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        interactionSource = miniPlayInteraction,
+                        modifier = miniPlayModifier
                     ) {
                         Box(
                             modifier = Modifier
@@ -374,6 +391,13 @@ fun MiniPlayerBar(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
                                     color = controlRim
+                                )
+                            } else if (perf.isLowRamDevice) {
+                                Icon(
+                                    imageVector = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play_pause),
+                                    tint = IvoryText,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             } else {
                                 AnimatedContent(
@@ -442,77 +466,90 @@ fun MiniPlayerBar(
         )
     } else {
         // Normal Mode: Restrained Obsidian luxury pill with cover accent whisper & crisp visionOS-style specular rim
-        val pillShape = remember { RoundedCornerShape(28.dp) }
         val isDynamic = coverAdaptiveTheme && coverPalette.isExtracted
         val containerBg = if (isDynamic) {
             lerp(ObsidianSurfaceContainerLow, coverPalette.deepBackdrop, 0.12f)
         } else {
             ObsidianSurfaceContainerLow
         }
-        val accentTint = if (isDynamic) coverPalette.accent else MaterialTheme.colorScheme.primary
-        val rimBrush = remember(isDynamic, accentTint) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.24f),
-                    if (isDynamic) accentTint.copy(alpha = 0.20f) else ObsidianSpecularBorder,
-                    Color.White.copy(alpha = 0.06f)
-                )
+        if (perf.isLowRamDevice) {
+            Box(
+                modifier = sharedPillModifier
+                    .clip(MiniPillShape)
+                    .background(containerBg)
+                    .border(
+                        width = 0.8.dp,
+                        color = if (isDynamic) coverPalette.accent.copy(alpha = 0.28f) else ObsidianSpecularBorder,
+                        shape = MiniPillShape
+                    ),
+                content = innerContent
             )
-        }
-
-        Box(
-            modifier = sharedPillModifier
-                .clip(pillShape)
-                .background(containerBg)
-                .drawWithCache {
-                    val topGlossBrush = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.White.copy(alpha = 0.10f),
-                            0.30f to Color.White.copy(alpha = 0.025f),
-                            0.80f to Color.Transparent,
-                            1.0f to Color.Black.copy(alpha = 0.18f)
-                        )
+        } else {
+            val accentTint = if (isDynamic) coverPalette.accent else MaterialTheme.colorScheme.primary
+            val rimBrush = remember(isDynamic, accentTint) {
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.24f),
+                        if (isDynamic) accentTint.copy(alpha = 0.20f) else ObsidianSpecularBorder,
+                        Color.White.copy(alpha = 0.06f)
                     )
-                    val dynamicRadialBrush = if (isDynamic) {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                accentTint.copy(alpha = 0.18f),
-                                accentTint.copy(alpha = 0.05f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.14f, size.height * 0.50f),
-                            radius = size.width * 0.58f
+                )
+            }
+
+            Box(
+                modifier = sharedPillModifier
+                    .clip(MiniPillShape)
+                    .background(containerBg)
+                    .drawWithCache {
+                        val topGlossBrush = Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.White.copy(alpha = 0.10f),
+                                0.30f to Color.White.copy(alpha = 0.025f),
+                                0.80f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.18f)
+                            )
                         )
-                    } else null
-                    val rightAccentWhisper = if (isDynamic) {
-                        Brush.radialGradient(
-                            colors = listOf(
-                                coverPalette.secondary.copy(alpha = 0.11f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.90f, size.height * 0.50f),
-                            radius = size.width * 0.36f
-                        )
-                    } else null
-                    onDrawBehind {
-                        drawRect(brush = topGlossBrush)
-                        if (dynamicRadialBrush != null) {
-                            drawRect(brush = dynamicRadialBrush)
-                        }
-                        if (rightAccentWhisper != null) {
-                            drawRect(brush = rightAccentWhisper)
+                        val dynamicRadialBrush = if (isDynamic) {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    accentTint.copy(alpha = 0.18f),
+                                    accentTint.copy(alpha = 0.05f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.14f, size.height * 0.50f),
+                                radius = size.width * 0.58f
+                            )
+                        } else null
+                        val rightAccentWhisper = if (isDynamic) {
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    coverPalette.secondary.copy(alpha = 0.11f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(size.width * 0.90f, size.height * 0.50f),
+                                radius = size.width * 0.36f
+                            )
+                        } else null
+                        onDrawBehind {
+                            drawRect(brush = topGlossBrush)
+                            if (dynamicRadialBrush != null) {
+                                drawRect(brush = dynamicRadialBrush)
+                            }
+                            if (rightAccentWhisper != null) {
+                                drawRect(brush = rightAccentWhisper)
+                            }
                         }
                     }
-                }
-                .border(
-                    border = BorderStroke(
-                        width = 0.85.dp,
-                        brush = rimBrush
+                    .border(
+                        border = BorderStroke(
+                            width = 0.85.dp,
+                            brush = rimBrush
+                        ),
+                        shape = MiniPillShape
                     ),
-                    shape = pillShape
-                ),
-            content = innerContent
-        )
+                content = innerContent
+            )
+        }
     }
 }
 

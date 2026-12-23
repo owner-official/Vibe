@@ -196,49 +196,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val playbackProgressFlow: StateFlow<PlaybackProgress> = playbackEngine.progressFlow
 
+    private val perfProfile = com.example.util.DevicePerformanceProfile.detect(application)
+
     val likedTracks: StateFlow<List<Track>> = repository.likedTracks
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val likedTrackIds: StateFlow<Set<String>> = repository.likedTrackIds
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val listenHistory: StateFlow<List<Track>> = repository.listenHistory
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val localPlaylists: StateFlow<List<LocalPlaylistWithCount>> = repository.localPlaylists
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val subscribedArtists: StateFlow<List<SubscribedArtistEntity>> = repository.subscribedArtists
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val subscribedArtistIds: StateFlow<Set<String>> = repository.subscribedArtists
         .map { list -> list.map { it.artistId }.toSet() }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val subscriptionGroups: StateFlow<List<String>> = repository.subscriptionGroups
         .map { list -> list.map { it.name } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val bookmarkedPlaylists: StateFlow<List<RemotePlaylist>> = repository.bookmarkedPlaylists
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val bookmarkedPlaylistIds: StateFlow<Set<String>> = repository.bookmarkedPlaylists
         .map { list -> list.map { it.id }.toSet() }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val localAudioTracks: StateFlow<List<Track>> = repository.localAudioTracks
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val searchHistory: StateFlow<List<String>> = repository.searchHistory
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val downloadedTracks: StateFlow<List<Track>> = repository.downloadedTracks
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val downloadedTrackIds: StateFlow<Set<String>> = repository.downloadedTrackIds
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val downloadedTotalBytes: StateFlow<Long> = repository.downloadedTotalBytes
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     val downloadProgress: StateFlow<Map<String, Float>> = repository.downloadProgress
@@ -306,7 +333,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         playbackEngine.registerCallbacks(
             owner = this,
             onTrackStarted = { track ->
-                viewModelScope.launch {
+                viewModelScope.launch(Dispatchers.IO) {
                     repository.recordListenHistory(track, preferences.value.pauseListenHistory)
                 }
             },
@@ -329,7 +356,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     audioQuality = currentPrefs.audioQuality,
                     audioFormat = currentPrefs.audioFormat,
                     proxyPipedStreams = currentPrefs.proxyPipedStreams,
-                    isDownloaded = downloadedTrackIds.value.contains(nextTrack.id)
+                    isDownloaded = downloadedTrackIds.value.contains(nextTrack.id),
+                    allowHeavyFallback = !perfProfile.isLowRamDevice
                 )
             },
             sponsorBlockResolver = { track ->
@@ -368,26 +396,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Pre-warm InnerTube visitorData silently AFTER initial Home render settles
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(1_800L)
+            kotlinx.coroutines.delay(if (perfProfile.isLowRamDevice) 2_800L else 1_800L)
             com.example.data.remote.YouTubeMusicInnerTubeClient.prewarmSessions()
         }
 
         // Stagger offline artwork backfill well past initial feed render & first song tap
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(5_000L)
+            kotlinx.coroutines.delay(if (perfProfile.isLowRamDevice) 9_000L else 5_000L)
             runCatching { repository.backfillMissingDownloadCovers() }
         }
 
         viewModelScope.launch {
             repository.listenHistory
                 .distinctUntilChangedBy { list -> list.firstOrNull()?.id }
-                .debounce(6_000L)
+                .debounce(perfProfile.recommendationDebounceMs)
                 .collect { history ->
                     if (history.isEmpty()) {
                         _homeState.update { it.copy(recommendedTracks = emptyList(), recommendedSeedTitle = "") }
                     } else {
+                        // Wait cleanly if a song is currently buffering so recommendations never steal bandwidth/CPU
+                        if (playbackEngine.state.value.isBuffering) {
+                            playbackEngine.state.first { !it.isBuffering }
+                        }
                         val seedTitle = history.firstOrNull { !it.isLocal }?.title.orEmpty()
-                        val recs = repository.fetchHistoryRecommendations(history, likedTracks.value)
+                        val recs = repository.fetchHistoryRecommendations(
+                            history = history,
+                            liked = likedTracks.value,
+                            maxSeeds = perfProfile.recommendationSeedLimit
+                        )
                         _homeState.update {
                             it.copy(
                                 recommendedTracks = recs,
@@ -418,7 +454,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .take(6)
                 profile.topFavoriteArtists to quickPicks
             }
-                .debounce(4_500L)
+                .debounce(perfProfile.tasteProfileDebounceMs)
                 .distinctUntilChanged()
                 .flowOn(Dispatchers.Default)
                 .collect { (favArtists, quickPicks) ->
@@ -439,7 +475,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // without contending against duplicate Trends/Settings/Artist network calls!
         loadHomeFeed("All")
         viewModelScope.launch {
-            kotlinx.coroutines.delay(2_600L)
+            kotlinx.coroutines.delay(if (perfProfile.isLowRamDevice) 6_500L else 2_600L)
+            if (playbackEngine.state.value.isBuffering) {
+                playbackEngine.state.first { !it.isBuffering }
+            }
             loadDiscoverArtists()
             refreshCacheSize()
         }

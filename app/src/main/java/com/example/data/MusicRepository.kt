@@ -189,12 +189,14 @@ class MusicRepository(
     // =========================================================================
     suspend fun fetchHistoryRecommendations(
         history: List<Track>,
-        liked: List<Track> = emptyList()
+        liked: List<Track> = emptyList(),
+        maxSeeds: Int = 3
     ): List<Track> = withContext(Dispatchers.IO) {
+        val safeMaxSeeds = maxSeeds.coerceIn(1, 3)
         val seeds = (history.take(4) + liked.take(2))
             .distinctBy { it.id }
             .filter { !it.isLocal }
-            .take(3)
+            .take(safeMaxSeeds)
         if (seeds.isEmpty()) return@withContext emptyList()
 
         val cacheKey = seeds.joinToString("|") { it.id }
@@ -250,6 +252,7 @@ class MusicRepository(
             AppCacheManager.getTrending(cacheKey)?.let { return@runSuspendCatching it }
 
             val result = coroutineScope {
+                val lowCpu = BotBypassAudioResolver.preferLowCpuResolution
                 val ytmJob = async {
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
                         runSuspendCatching { YouTubeMusicInnerTubeClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
@@ -260,30 +263,30 @@ class MusicRepository(
                         runSuspendCatching { SaavnApiClient.fetchTrendingTracks(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
-                val audiusJob = async {
+                val isTopAllGenre = genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) || genre.equals("Trending", ignoreCase = true)
+                val audiusJob = if (!lowCpu) async {
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runSuspendCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
                     }.orEmpty()
-                }
-
-                val scJob = async {
-                    runCatching { SoundCloudApiClient.fetchTrendingTracks(genre = genre, limit = 15) }
-                        .getOrDefault(emptyList())
-                }
-                val deezerJob = async {
-                    runCatching {
-                        if (genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) || genre.equals("Trending", ignoreCase = true)) {
-                            MusicCatalogSearchClient.fetchDeezerChartTracks(limit = 20)
-                        } else emptyList()
-                    }.getOrDefault(emptyList())
-                }
-                val itunesJob = async {
-                    runCatching {
-                        if (genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) || genre.equals("Trending", ignoreCase = true)) {
-                            MusicCatalogSearchClient.fetchItunesTopSongs(country = "IN", limit = 20)
-                        } else emptyList()
-                    }.getOrDefault(emptyList())
-                }
+                } else null
+                val scJob = if (!lowCpu) async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { SoundCloudApiClient.fetchTrendingTracks(genre = genre, limit = 15) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                } else null
+                val deezerJob = if (!lowCpu && isTopAllGenre) async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { MusicCatalogSearchClient.fetchDeezerChartTracks(limit = 20) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                } else null
+                val itunesJob = if (!lowCpu && isTopAllGenre) async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { MusicCatalogSearchClient.fetchItunesTopSongs(country = "IN", limit = 20) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                } else null
 
                 val ytm = ytmJob.await()
                 val saavn = if (ytm.size >= 8) {
@@ -291,15 +294,46 @@ class MusicRepository(
                 } else {
                     saavnJob.await()
                 }
-                val audius = if (ytm.size + saavn.size >= 10) {
-                    withTimeoutOrNull(450L) { audiusJob.await() }.orEmpty().also { audiusJob.cancel() }
-                } else {
-                    audiusJob.await()
+                val needMoreCharts = (ytm.size + saavn.size) < 10
+                val audius = when {
+                    audiusJob != null -> if (!needMoreCharts) {
+                        withTimeoutOrNull(450L) { audiusJob.await() }.orEmpty().also { audiusJob.cancel() }
+                    } else audiusJob.await()
+                    needMoreCharts -> withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { fetchAudiusTrending(genre, time) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    else -> emptyList()
                 }
-                val needMoreCharts = (ytm.size + saavn.size + audius.size) < 12
-                val sc = if (needMoreCharts) scJob.await() else withTimeoutOrNull(300L) { scJob.await() }.orEmpty().also { scJob.cancel() }
-                val deezer = if (needMoreCharts) deezerJob.await() else withTimeoutOrNull(300L) { deezerJob.await() }.orEmpty().also { deezerJob.cancel() }
-                val itunes = if (needMoreCharts) itunesJob.await() else withTimeoutOrNull(300L) { itunesJob.await() }.orEmpty().also { itunesJob.cancel() }
+                val sc = when {
+                    scJob != null -> if (!needMoreCharts) {
+                        withTimeoutOrNull(300L) { scJob.await() }.orEmpty().also { scJob.cancel() }
+                    } else scJob.await()
+                    (ytm.size + saavn.size + audius.size) < 12 -> withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { SoundCloudApiClient.fetchTrendingTracks(genre = genre, limit = 15) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                    else -> emptyList()
+                }
+                val deezer = when {
+                    deezerJob != null -> if (!needMoreCharts) {
+                        withTimeoutOrNull(300L) { deezerJob.await() }.orEmpty().also { deezerJob.cancel() }
+                    } else deezerJob.await()
+                    isTopAllGenre && (ytm.size + saavn.size + audius.size + sc.size) < 12 -> withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { MusicCatalogSearchClient.fetchDeezerChartTracks(limit = 20) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                    else -> emptyList()
+                }
+                val itunes = when {
+                    itunesJob != null -> if (!needMoreCharts) {
+                        withTimeoutOrNull(300L) { itunesJob.await() }.orEmpty().also { itunesJob.cancel() }
+                    } else itunesJob.await()
+                    isTopAllGenre && (ytm.size + saavn.size + audius.size + sc.size + deezer.size) < 12 -> withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching { MusicCatalogSearchClient.fetchItunesTopSongs(country = "IN", limit = 20) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                    else -> emptyList()
+                }
 
                 // YouTube Music first so charts & trending feel identical to YouTube Music!
                 val primaryMix = interleaveAndDedupeTracks(
@@ -1139,7 +1173,8 @@ class MusicRepository(
         audioQuality: AudioQualityPreference = AudioQualityPreference.AUTO,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true,
-        isDownloaded: Boolean = false
+        isDownloaded: Boolean = false,
+        allowHeavyFallback: Boolean = true
     ) {
         if (isDownloaded || track.isLocal || track.source == TrackSource.LOCAL) return
         val effectiveQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
@@ -1152,7 +1187,8 @@ class MusicRepository(
             pipedApi = pipedApi,
             audioQuality = effectiveQuality,
             audioFormat = audioFormat,
-            proxyPipedStreams = proxyPipedStreams
+            proxyPipedStreams = proxyPipedStreams,
+            allowHeavyFallback = allowHeavyFallback
         )
     }
 

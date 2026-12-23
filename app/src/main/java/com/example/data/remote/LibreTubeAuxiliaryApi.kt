@@ -21,6 +21,8 @@ object LibreTubeAuxiliaryApi {
     private val lrcTimeRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]""")
     private val enhancedWordTimeRegex = Regex("""<\d{1,2}:\d{2}(?:\.\d{1,3})?>""")
     private val lyricsCache = object : android.util.LruCache<String, TrackLyrics>(48) {}
+    private val missedLyricsUntilMs = object : android.util.LruCache<String, Long>(48) {}
+    private const val LYRICS_MISS_TTL_MS = 5 * 60 * 1000L
 
     fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegment> {
         if (videoId.isBlank()) return emptyList()
@@ -71,6 +73,10 @@ object LibreTubeAuxiliaryApi {
 
         val cacheKey = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|$durationSeconds"
         lyricsCache.get(cacheKey)?.let { return it }
+        val missedUntil = missedLyricsUntilMs.get(cacheKey)
+        if (missedUntil != null && System.currentTimeMillis() < missedUntil) {
+            return null
+        }
 
         val resolved = fetchFromLrcLib(cleanTitle, cleanArtist, durationSeconds)
             ?: fetchFromSaavnIfEligible(trackId)
@@ -78,6 +84,9 @@ object LibreTubeAuxiliaryApi {
 
         if (resolved != null) {
             lyricsCache.put(cacheKey, resolved)
+            missedLyricsUntilMs.remove(cacheKey)
+        } else {
+            missedLyricsUntilMs.put(cacheKey, System.currentTimeMillis() + LYRICS_MISS_TTL_MS)
         }
         return resolved
     }

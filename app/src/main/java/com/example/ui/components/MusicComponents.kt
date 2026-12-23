@@ -300,6 +300,12 @@ fun AnimatedSoundBars(
     }
 }
 
+private val TrackRowShape = RoundedCornerShape(16.dp)
+private val TrackArtShape = RoundedCornerShape(12.dp)
+private val CardShape18 = RoundedCornerShape(18.dp)
+private val RankBadgeShape = RoundedCornerShape(8.dp)
+private val DurationBadgeShape = RoundedCornerShape(6.dp)
+
 @Composable
 fun TrackListRow(
     track: Track,
@@ -312,28 +318,38 @@ fun TrackListRow(
     rank: Int? = null,
     onRemoveClick: (() -> Unit)? = null
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val interactionSource = remember { MutableInteractionSource() }
     val titleColor = if (isCurrentTrack) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-    val rowShape = RoundedCornerShape(16.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
     val rowBgModifier = if (isCurrentTrack) {
-        Modifier
-            .background(ObsidianSurfaceContainerLow)
-            .drawWithCache {
-                val activeWash = Brush.horizontalGradient(
-                    colors = listOf(
-                        primaryColor.copy(alpha = 0.14f),
-                        primaryColor.copy(alpha = 0.04f),
-                        Color.Transparent
-                    )
+        if (perf.isLowRamDevice) {
+            Modifier
+                .background(ObsidianSurfaceContainerLow)
+                .border(
+                    width = 0.8.dp,
+                    color = primaryColor.copy(alpha = 0.45f),
+                    shape = TrackRowShape
                 )
-                onDrawBehind { drawRect(activeWash) }
-            }
-            .border(
-                width = 0.8.dp,
-                color = primaryColor.copy(alpha = 0.45f),
-                shape = rowShape
-            )
+        } else {
+            Modifier
+                .background(ObsidianSurfaceContainerLow)
+                .drawWithCache {
+                    val activeWash = Brush.horizontalGradient(
+                        colors = listOf(
+                            primaryColor.copy(alpha = 0.14f),
+                            primaryColor.copy(alpha = 0.04f),
+                            Color.Transparent
+                        )
+                    )
+                    onDrawBehind { drawRect(activeWash) }
+                }
+                .border(
+                    width = 0.8.dp,
+                    color = primaryColor.copy(alpha = 0.45f),
+                    shape = TrackRowShape
+                )
+        }
     } else {
         Modifier
     }
@@ -342,7 +358,7 @@ fun TrackListRow(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 2.dp)
-            .clip(rowShape)
+            .clip(TrackRowShape)
             .then(rowBgModifier)
             .clickable(
                 interactionSource = interactionSource,
@@ -373,7 +389,7 @@ fun TrackListRow(
             if (rank <= 3) {
                 Surface(
                     color = rankColor.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RankBadgeShape,
                     border = BorderStroke(0.8.dp, rankColor.copy(alpha = 0.38f)),
                     modifier = Modifier.size(28.dp)
                 ) {
@@ -397,8 +413,6 @@ fun TrackListRow(
             Spacer(Modifier.width(10.dp))
         }
 
-        val artShape = RoundedCornerShape(12.dp)
-        val perf = com.example.util.LocalPerformanceProfile.current
         Box(modifier = Modifier.size(54.dp)) {
             ArtworkImage(
                 url = track.artworkUrl,
@@ -409,15 +423,15 @@ fun TrackListRow(
                     .border(
                         width = if (isCurrentTrack) 1.dp else 0.8.dp,
                         color = if (isCurrentTrack) primaryColor else ObsidianHairlineBorder,
-                        shape = artShape
+                        shape = TrackArtShape
                     ),
-                shape = artShape
+                shape = TrackArtShape
             )
             if (isCurrentTrack) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(artShape)
+                        .clip(TrackArtShape)
                         .background(Color.Black.copy(alpha = 0.56f)),
                     contentAlignment = Alignment.Center
                 ) {
@@ -538,11 +552,10 @@ fun CompactTrackCard(
     cardWidth: Dp = 156.dp
 ) {
     val perf = com.example.util.LocalPerformanceProfile.current
-    val cardShape = RoundedCornerShape(18.dp)
     val primaryColor = MaterialTheme.colorScheme.primary
     Surface(
         onClick = onClick,
-        shape = cardShape,
+        shape = CardShape18,
         color = if (isCurrentTrack) ObsidianSurfaceContainerHigh else ObsidianSurfaceContainerLow,
         border = BorderStroke(
             width = 0.8.dp,
@@ -553,24 +566,23 @@ fun CompactTrackCard(
             .testTag("compact_track_${track.id}")
     ) {
         Column(modifier = Modifier.padding(9.dp)) {
-            val artShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .border(0.8.dp, ObsidianHairlineBorder, artShape)
+                    .border(0.8.dp, ObsidianHairlineBorder, TrackArtShape)
             ) {
                 ArtworkImage(
                     url = track.artworkUrl,
                     contentDescription = track.title,
                     maxDecodePx = perf.artworkThumbnailMaxPx,
                     modifier = Modifier.fillMaxSize(),
-                    shape = artShape
+                    shape = TrackArtShape
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(artShape)
+                        .clip(TrackArtShape)
                         .drawWithCache {
                             val scrim = Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.44f)),
@@ -583,7 +595,7 @@ fun CompactTrackCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(artShape)
+                            .clip(TrackArtShape)
                             .background(Color.Black.copy(alpha = 0.48f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -615,7 +627,7 @@ fun CompactTrackCard(
                 if (track.durationSeconds > 0) {
                     Surface(
                         color = Color.Black.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(6.dp),
+                        shape = DurationBadgeShape,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(6.dp)
@@ -671,10 +683,9 @@ fun RemotePlaylistCard(
     modifier: Modifier = Modifier
 ) {
     val perf = com.example.util.LocalPerformanceProfile.current
-    val cardShape = RoundedCornerShape(18.dp)
     Surface(
         onClick = onClick,
-        shape = cardShape,
+        shape = CardShape18,
         color = ObsidianSurfaceContainerLow,
         border = BorderStroke(0.8.dp, ObsidianHairlineBorder),
         modifier = modifier
@@ -682,24 +693,23 @@ fun RemotePlaylistCard(
             .testTag("playlist_card_${playlist.id}")
     ) {
         Column(modifier = Modifier.padding(9.dp)) {
-            val artShape = RoundedCornerShape(12.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .border(0.8.dp, ObsidianHairlineBorder, artShape)
+                    .border(0.8.dp, ObsidianHairlineBorder, TrackArtShape)
             ) {
                 ArtworkImage(
                     url = playlist.artworkUrl,
                     contentDescription = playlist.name,
                     maxDecodePx = if (perf.isLowRamDevice) 260 else 360,
                     modifier = Modifier.fillMaxSize(),
-                    shape = artShape
+                    shape = TrackArtShape
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(artShape)
+                        .clip(TrackArtShape)
                         .drawWithCache {
                             val scrim = Brush.verticalGradient(
                                 colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
@@ -710,7 +720,7 @@ fun RemotePlaylistCard(
                 )
                 Surface(
                     color = ObsidianSurfaceContainerHigh.copy(alpha = 0.90f),
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RankBadgeShape,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(7.dp)

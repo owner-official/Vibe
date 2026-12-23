@@ -218,12 +218,14 @@ object BotBypassAudioResolver {
         pipedApi: PipedApiService,
         audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
-        proxyPipedStreams: Boolean = true
+        proxyPipedStreams: Boolean = true,
+        allowHeavyFallback: Boolean = true
     ) {
         val effectiveAudioQuality = com.example.util.NetworkQualityMonitor.resolveEffectiveAudioQuality(audioQuality)
         if (isStreamCached(track, effectiveAudioQuality, audioFormat)) return
         val key = "v2|${track.id}|${effectiveAudioQuality.name}|${audioFormat.name}"
         if (inFlightStreamResolutions.containsKey(key)) return
+        if (!allowHeavyFallback && inFlightStreamResolutions.size >= 1) return
         bgRefreshScope.launch {
             runCatching {
                 resolveStream(
@@ -234,7 +236,8 @@ object BotBypassAudioResolver {
                     audioQuality = audioQuality,
                     audioFormat = audioFormat,
                     proxyPipedStreams = proxyPipedStreams,
-                    attemptStage = 0
+                    attemptStage = 0,
+                    allowHeavyFallback = allowHeavyFallback
                 )
             }
         }
@@ -406,7 +409,8 @@ object BotBypassAudioResolver {
         audioQuality: AudioQualityPreference = AudioQualityPreference.HIGH,
         audioFormat: AudioFormatPreference = AudioFormatPreference.AUTO,
         proxyPipedStreams: Boolean = true,
-        attemptStage: Int = 0
+        attemptStage: Int = 0,
+        allowHeavyFallback: Boolean = true
     ): ResolvedAudioStream {
         // 1. Local device files
         if (track.source == TrackSource.LOCAL) {
@@ -455,7 +459,8 @@ object BotBypassAudioResolver {
                         audioQuality = effectiveAudioQuality,
                         audioFormat = audioFormat,
                         proxyPipedStreams = proxyPipedStreams,
-                        attemptStage = 0
+                        attemptStage = 0,
+                        allowHeavyFallback = allowHeavyFallback
                     )
                     if (result.url.startsWith("http", ignoreCase = true)) {
                         putResolvedStreamCache(streamCacheKey, result)
@@ -488,7 +493,8 @@ object BotBypassAudioResolver {
             audioQuality = effectiveAudioQuality,
             audioFormat = audioFormat,
             proxyPipedStreams = proxyPipedStreams,
-            attemptStage = attemptStage
+            attemptStage = attemptStage,
+            allowHeavyFallback = allowHeavyFallback
         )
     }
 
@@ -501,7 +507,8 @@ object BotBypassAudioResolver {
         audioQuality: AudioQualityPreference,
         audioFormat: AudioFormatPreference,
         proxyPipedStreams: Boolean,
-        attemptStage: Int
+        attemptStage: Int,
+        allowHeavyFallback: Boolean = true
     ): ResolvedAudioStream {
 
         // 2. Direct Official JioSaavn HD tracks (or any track already paired with a verified Saavn CDN URL)
@@ -660,20 +667,25 @@ object BotBypassAudioResolver {
                 allowSaavn = allowSaavnRacer,
                 allowVideoBridge = includeVideoAudioBridge
             )
+            val effectiveLeader = if (!allowHeavyFallback && activeLeader != HybridAudioEngine.SAAVN_AAC) {
+                HybridAudioEngine.INNERTUBE_M4A
+            } else {
+                activeLeader
+            }
             val validator: (ResolvedAudioStream) -> Boolean = { candidate ->
                 isStreamPlayableAndFullLength(candidate, track.durationSeconds)
             }
-            val parallelHit = withTimeoutOrNull(9_800L) {
+            val parallelHit = withTimeoutOrNull(if (allowHeavyFallback) 9_800L else 5_500L) {
                 coroutineScope {
                     val winnerChannel = Channel<Pair<HybridAudioEngine, ResolvedAudioStream>>(Channel.UNLIMITED)
                     val leaderFinishedEmpty = kotlinx.coroutines.CompletableDeferred<Unit>()
-                    val totalRacers = 3 +
+                    val totalRacers = (if (allowHeavyFallback) 3 else 1) +
                         (if (allowSaavnRacer) 1 else 0) +
-                        (if (includeVideoAudioBridge) 1 else 0)
+                        (if (allowHeavyFallback && includeVideoAudioBridge) 1 else 0)
                     val remaining = AtomicInteger(totalRacers)
 
                     suspend fun awaitTurn(engine: HybridAudioEngine) {
-                        if (engine != activeLeader) {
+                        if (engine != effectiveLeader) {
                             val delayMs = if (preferLowCpuResolution) LOW_RAM_STICKY_HEAD_START_MS else STICKY_HEAD_START_MS
                             withTimeoutOrNull(delayMs) { leaderFinishedEmpty.await() }
                         }
@@ -693,11 +705,11 @@ object BotBypassAudioResolver {
                                 }
                                 if (saavnHit != null) {
                                     winnerChannel.trySend(HybridAudioEngine.SAAVN_AAC to saavnHit)
-                                } else if (activeLeader == HybridAudioEngine.SAAVN_AAC) {
+                                } else if (effectiveLeader == HybridAudioEngine.SAAVN_AAC) {
                                     leaderFinishedEmpty.complete(Unit)
                                 }
                             } finally {
-                                if (activeLeader == HybridAudioEngine.SAAVN_AAC) leaderFinishedEmpty.complete(Unit)
+                                if (effectiveLeader == HybridAudioEngine.SAAVN_AAC) leaderFinishedEmpty.complete(Unit)
                                 if (remaining.decrementAndGet() == 0) winnerChannel.close()
                             }
                         }
@@ -713,17 +725,17 @@ object BotBypassAudioResolver {
                                 audioFormat = audioFormat,
                                 preferHls = false,
                                 expectedDurationSeconds = track.durationSeconds,
-                                timeoutMs = 7_500L,
+                                timeoutMs = if (allowHeavyFallback) 7_500L else 4_500L,
                                 streamValidator = validator,
                                 onUnvalidatedCandidate = ::collectUnprobedFallback
                             )
                             if (ytHit != null) {
                                 winnerChannel.trySend(HybridAudioEngine.INNERTUBE_M4A to ytHit)
-                            } else if (activeLeader == HybridAudioEngine.INNERTUBE_M4A) {
+                            } else if (effectiveLeader == HybridAudioEngine.INNERTUBE_M4A) {
                                 leaderFinishedEmpty.complete(Unit)
                             }
                         } finally {
-                            if (activeLeader == HybridAudioEngine.INNERTUBE_M4A) leaderFinishedEmpty.complete(Unit)
+                            if (effectiveLeader == HybridAudioEngine.INNERTUBE_M4A) leaderFinishedEmpty.complete(Unit)
                             if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
                     }
@@ -731,39 +743,42 @@ object BotBypassAudioResolver {
                     // Racer 3: LibreTube Full-Local (NewPipeExtractor direct YouTube M4A/Opus extraction)
                     // On low-RAM devices (e.g. Samsung F13), delay heavy Rhino JS extraction so fast HTTP
                     // InnerTube/Saavn racers win first without spiking CPU & heap RAM on every play tap.
-                    launch(Dispatchers.IO) {
-                        try {
-                            if (preferLowCpuResolution && activeLeader != HybridAudioEngine.LIBRETUBE_M4A) {
-                                withTimeoutOrNull(LOW_RAM_HEAVY_RACER_DELAY_MS) { leaderFinishedEmpty.await() }
-                            } else {
-                                awaitTurn(HybridAudioEngine.LIBRETUBE_M4A)
+                    // During background prefetch on low-RAM phones (allowHeavyFallback == false), skip completely!
+                    if (allowHeavyFallback) {
+                        launch(Dispatchers.IO) {
+                            try {
+                                if (preferLowCpuResolution && activeLeader != HybridAudioEngine.LIBRETUBE_M4A) {
+                                    withTimeoutOrNull(LOW_RAM_HEAVY_RACER_DELAY_MS) { leaderFinishedEmpty.await() }
+                                } else {
+                                    awaitTurn(HybridAudioEngine.LIBRETUBE_M4A)
+                                }
+                                val npHit = withTimeoutOrNull(8_000L) {
+                                    runCatching {
+                                        LibreTubeLocalExtractor.resolveDetailedStream(
+                                            videoIdOrUrl = videoId,
+                                            quality = audioQuality,
+                                            format = audioFormat,
+                                            streamValidator = validator,
+                                            onUnvalidatedCandidate = ::collectUnprobedFallback
+                                        )
+                                    }.onFailure {
+                                        Log.d(BYPASS_TAG, "NewPipe Stage 0 miss for $videoId: ${it.message}")
+                                    }.getOrNull()
+                                }
+                                if (npHit != null) {
+                                    winnerChannel.trySend(HybridAudioEngine.LIBRETUBE_M4A to npHit)
+                                } else if (activeLeader == HybridAudioEngine.LIBRETUBE_M4A) {
+                                    leaderFinishedEmpty.complete(Unit)
+                                }
+                            } finally {
+                                if (activeLeader == HybridAudioEngine.LIBRETUBE_M4A) leaderFinishedEmpty.complete(Unit)
+                                if (remaining.decrementAndGet() == 0) winnerChannel.close()
                             }
-                            val npHit = withTimeoutOrNull(8_000L) {
-                                runCatching {
-                                    LibreTubeLocalExtractor.resolveDetailedStream(
-                                        videoIdOrUrl = videoId,
-                                        quality = audioQuality,
-                                        format = audioFormat,
-                                        streamValidator = validator,
-                                        onUnvalidatedCandidate = ::collectUnprobedFallback
-                                    )
-                                }.onFailure {
-                                    Log.d(BYPASS_TAG, "NewPipe Stage 0 miss for $videoId: ${it.message}")
-                                }.getOrNull()
-                            }
-                            if (npHit != null) {
-                                winnerChannel.trySend(HybridAudioEngine.LIBRETUBE_M4A to npHit)
-                            } else if (activeLeader == HybridAudioEngine.LIBRETUBE_M4A) {
-                                leaderFinishedEmpty.complete(Unit)
-                            }
-                        } finally {
-                            if (activeLeader == HybridAudioEngine.LIBRETUBE_M4A) leaderFinishedEmpty.complete(Unit)
-                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
                     }
 
                     // Racer 4: Direct YouTube Video-Audio M4A Bridge
-                    if (includeVideoAudioBridge) {
+                    if (allowHeavyFallback && includeVideoAudioBridge) {
                         launch(Dispatchers.IO) {
                             try {
                                 if (preferLowCpuResolution && activeLeader != HybridAudioEngine.VIDEO_AUDIO_M4A) {
@@ -796,53 +811,55 @@ object BotBypassAudioResolver {
                     // Racer 5: Staggered Invidious / Piped Proxy Rescue inside Stage 0
                     // Wakes up after 1.35s standard / 2.6s low-RAM (or immediately if leader finishes empty)
                     // so carrier/ISP IPs where YouTube enforces strict PO-tokens still resolve YouTube audio swiftly!
-                    launch(Dispatchers.IO) {
-                        try {
-                            val proxyDelayMs = if (preferLowCpuResolution) LOW_RAM_PROXY_RESCUE_DELAY_MS else PROXY_RESCUE_DELAY_MS
-                            withTimeoutOrNull(proxyDelayMs) { leaderFinishedEmpty.await() }
-                            val proxyHit = withTimeoutOrNull(6_800L) {
-                                coroutineScope {
-                                    val proxyCh = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
-                                    val proxyRem = AtomicInteger(2)
-                                    launch(Dispatchers.IO) {
-                                        try {
-                                            tryInvidiousInstances(
-                                                videoId = videoId,
-                                                audioQuality = audioQuality,
-                                                audioFormat = audioFormat,
-                                                expectedDurationSeconds = track.durationSeconds,
-                                                onUnvalidatedCandidate = ::collectUnprobedFallback
-                                            )?.let { proxyCh.trySend(it) }
-                                        } finally {
-                                            if (proxyRem.decrementAndGet() == 0) proxyCh.close()
+                    if (allowHeavyFallback) {
+                        launch(Dispatchers.IO) {
+                            try {
+                                val proxyDelayMs = if (preferLowCpuResolution) LOW_RAM_PROXY_RESCUE_DELAY_MS else PROXY_RESCUE_DELAY_MS
+                                withTimeoutOrNull(proxyDelayMs) { leaderFinishedEmpty.await() }
+                                val proxyHit = withTimeoutOrNull(6_800L) {
+                                    coroutineScope {
+                                        val proxyCh = Channel<ResolvedAudioStream>(Channel.UNLIMITED)
+                                        val proxyRem = AtomicInteger(2)
+                                        launch(Dispatchers.IO) {
+                                            try {
+                                                tryInvidiousInstances(
+                                                    videoId = videoId,
+                                                    audioQuality = audioQuality,
+                                                    audioFormat = audioFormat,
+                                                    expectedDurationSeconds = track.durationSeconds,
+                                                    onUnvalidatedCandidate = ::collectUnprobedFallback
+                                                )?.let { proxyCh.trySend(it) }
+                                            } finally {
+                                                if (proxyRem.decrementAndGet() == 0) proxyCh.close()
+                                            }
                                         }
-                                    }
-                                    launch(Dispatchers.IO) {
-                                        try {
-                                            tryPipedInstances(
-                                                videoId = videoId,
-                                                preferredBaseUrl = preferredPipedBaseUrl,
-                                                pipedApi = pipedApi,
-                                                audioQuality = audioQuality,
-                                                audioFormat = audioFormat,
-                                                proxyPipedStreams = proxyPipedStreams,
-                                                expectedDurationSeconds = track.durationSeconds,
-                                                onUnvalidatedCandidate = ::collectUnprobedFallback
-                                            )?.let { proxyCh.trySend(it) }
-                                        } finally {
-                                            if (proxyRem.decrementAndGet() == 0) proxyCh.close()
+                                        launch(Dispatchers.IO) {
+                                            try {
+                                                tryPipedInstances(
+                                                    videoId = videoId,
+                                                    preferredBaseUrl = preferredPipedBaseUrl,
+                                                    pipedApi = pipedApi,
+                                                    audioQuality = audioQuality,
+                                                    audioFormat = audioFormat,
+                                                    proxyPipedStreams = proxyPipedStreams,
+                                                    expectedDurationSeconds = track.durationSeconds,
+                                                    onUnvalidatedCandidate = ::collectUnprobedFallback
+                                                )?.let { proxyCh.trySend(it) }
+                                            } finally {
+                                                if (proxyRem.decrementAndGet() == 0) proxyCh.close()
+                                            }
                                         }
+                                        val firstProxy = proxyCh.receiveCatching().getOrNull()
+                                        coroutineContext.cancelChildren()
+                                        firstProxy
                                     }
-                                    val firstProxy = proxyCh.receiveCatching().getOrNull()
-                                    coroutineContext.cancelChildren()
-                                    firstProxy
                                 }
+                                if (proxyHit != null) {
+                                    winnerChannel.trySend(HybridAudioEngine.INNERTUBE_M4A to proxyHit)
+                                }
+                            } finally {
+                                if (remaining.decrementAndGet() == 0) winnerChannel.close()
                             }
-                            if (proxyHit != null) {
-                                winnerChannel.trySend(HybridAudioEngine.INNERTUBE_M4A to proxyHit)
-                            }
-                        } finally {
-                            if (remaining.decrementAndGet() == 0) winnerChannel.close()
                         }
                     }
 
@@ -861,6 +878,9 @@ object BotBypassAudioResolver {
                 }
                 Log.i(BYPASS_TAG, "Hybrid sticky-resolved '${track.title}' via $winningEngine (${winningStream.resolvedVia}, ${winningStream.audioCodecLabel} ${winningStream.bitrateKbps}kbps)")
                 return winningStream
+            }
+            if (!allowHeavyFallback) {
+                throw IllegalStateException("Lightweight prefetch missed for '${track.title}'")
             }
         }
 

@@ -50,7 +50,6 @@ import com.example.ui.theme.DynamicCoverPalette
 import com.example.util.ArtworkUrlHelper
 import com.example.util.LocalPerformanceProfile
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -186,11 +185,11 @@ fun LiquidFrostedGlassBackdrop(
     val perf = LocalPerformanceProfile.current
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val canUseRenderEffectBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val canUseRenderEffectBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !perf.isLowRamDevice
 
     var blurredArtBitmap by remember(artworkUrl) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(artworkUrl) {
-        if (artworkUrl.isNullOrBlank()) {
+    LaunchedEffect(artworkUrl, perf.isLowRamDevice) {
+        if (perf.isLowRamDevice || artworkUrl.isNullOrBlank()) {
             blurredArtBitmap = null
             return@LaunchedEffect
         }
@@ -200,6 +199,7 @@ fun LiquidFrostedGlassBackdrop(
                 val req = ImageRequest.Builder(context)
                     .data(coilModel)
                     .size(72, 72)
+                    .precision(coil.size.Precision.INEXACT)
                     .allowHardware(false)
                     .build()
                 val res = context.imageLoader.execute(req)
@@ -211,7 +211,7 @@ fun LiquidFrostedGlassBackdrop(
 
     val waveEnergyState = animateFloatAsState(
         targetValue = if (isActivelyPlaying) 1f else 0.16f,
-        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (perf.enableAmbientAnimations) 700 else 180, easing = FastOutSlowInEasing),
         label = "liquid_wave_energy"
     )
 
@@ -237,8 +237,8 @@ fun LiquidFrostedGlassBackdrop(
 
     val speedFactor = playbackSpeed.coerceIn(0.80f, 1.35f)
     val simTimeSecState = remember(trackId) { mutableFloatStateOf(trackSeed[0]) }
-    LaunchedEffect(showLiquidWave, isActivelyPlaying, speedFactor, lifecycleOwner) {
-        if (!showLiquidWave) return@LaunchedEffect
+    LaunchedEffect(showLiquidWave, isActivelyPlaying, speedFactor, perf.enableAmbientAnimations, lifecycleOwner) {
+        if (!showLiquidWave || !perf.enableAmbientAnimations) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var lastFrameNanos = 0L
             while (isActive && (isActivelyPlaying || waveEnergyState.value > 0.18f)) {
@@ -250,7 +250,6 @@ fun LiquidFrostedGlassBackdrop(
                     }
                     lastFrameNanos = frameNanos
                 }
-                if (perf.isLowRamDevice) delay(20L)
             }
         }
     }

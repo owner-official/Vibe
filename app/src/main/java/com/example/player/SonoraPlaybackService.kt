@@ -210,7 +210,8 @@ class SonoraPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notifArtPx = if (com.example.util.DevicePerformanceProfile.detect(applicationContext).isLowRamDevice) 256 else 512
+        val notifPerf = com.example.util.DevicePerformanceProfile.detect(applicationContext)
+        val notifArtPx = if (notifPerf.isLowRamDevice) notifPerf.artworkThumbnailMaxPx else 512
 
         // Coil-backed BitmapLoader guarantees album cover art renders reliably in Android Media Notification
         val coilBitmapLoader = object : BitmapLoader {
@@ -261,6 +262,8 @@ class SonoraPlaybackService : MediaSessionService() {
                             val req = ImageRequest.Builder(applicationContext)
                                 .data(model)
                                 .size(notifArtPx, notifArtPx)
+                                .precision(coil.size.Precision.INEXACT)
+                                .allowRgb565(notifPerf.allowRgb565)
                                 .allowHardware(false)
                                 .build()
                             val res = applicationContext.imageLoader.execute(req)

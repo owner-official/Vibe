@@ -12,7 +12,7 @@ object ArtworkUrlHelper {
 
     private val saavnSmallSizeRegex = Regex("""([_-])(50|70|100|150|200|250)x\2""")
     private val itunesSizeRegex = Regex("""/\d{2,4}x\d{2,4}bb\.""")
-    private val deezerSizeRegex = Regex("""/(56|120|250|500)x\1-""")
+    private val deezerSizeRegex = Regex("""/(56|120|250|500|1000)x\1-""")
     private val ytimgPathRegex = Regex("""https?://(i\d*\.ytimg\.com|img\.youtube\.com)/vi(_webp)?/([^/?]+)/([^/?]+).*""")
 
     fun isLocalUri(rawUrl: String?): Boolean {
@@ -61,6 +61,7 @@ object ArtworkUrlHelper {
         }
 
         val isThumbnailRequest = targetMaxPx <= 420
+        val isMidResRequest = targetMaxPx in 421..720
 
         // 1. Google / YouTube Music FIFE artwork & artist avatars
         if (url.contains("lh3.googleusercontent.com", ignoreCase = true) ||
@@ -76,6 +77,7 @@ object ArtworkUrlHelper {
                     val avatarSize = when {
                         targetMaxPx <= 220 -> 200
                         isThumbnailRequest -> 320
+                        isMidResRequest -> 540
                         else -> 800
                     }
                     "$base=s$avatarSize-c-k-c0x00ffffff-no-rj"
@@ -83,9 +85,14 @@ object ArtworkUrlHelper {
                     val thumbSize = when {
                         targetMaxPx <= 220 -> 240
                         isThumbnailRequest -> 360
+                        isMidResRequest -> 600
                         else -> 1080
                     }
-                    val jpegQ = if (isThumbnailRequest) 84 else 95
+                    val jpegQ = when {
+                        isThumbnailRequest -> 84
+                        isMidResRequest -> 88
+                        else -> 95
+                    }
                     "$base=w$thumbSize-h$thumbSize-l$jpegQ-rj"
                 }
             }
@@ -93,7 +100,7 @@ object ArtworkUrlHelper {
         }
 
         // 2. YouTube Video thumbnails: lists use hqdefault.jpg (always exists -> zero 404 retry storms & 12x smaller);
-        //    full-screen hero art keeps maxresdefault.jpg with graceful fallback.
+        //    mid-res uses sddefault.jpg; full-screen flagship hero art keeps maxresdefault.jpg with graceful fallback.
         val ytMatch = ytimgPathRegex.matchEntire(url)
         if (ytMatch != null) {
             val videoId = ytMatch.groupValues[3]
@@ -109,6 +116,7 @@ object ArtworkUrlHelper {
                 val variant = when {
                     targetMaxPx <= 220 -> "mqdefault.jpg"
                     isThumbnailRequest -> "hqdefault.jpg"
+                    isMidResRequest -> "sddefault.jpg"
                     else -> "maxresdefault.jpg"
                 }
                 return "https://i.ytimg.com/vi/$videoId/$variant"
@@ -121,15 +129,23 @@ object ArtworkUrlHelper {
             return saavnSmallSizeRegex.replace(url) { mr -> "${mr.groupValues[1]}$saavnSize" }
         }
 
-        // 4. Apple Music / iTunes artwork -> 300x300bb for thumbnails, 800x800bb for hero
+        // 4. Apple Music / iTunes artwork -> 300x300bb for thumbnails, 600x600bb mid-res, 800x800bb hero
         if (url.contains("mzstatic.com", ignoreCase = true)) {
-            val itunesSize = if (isThumbnailRequest) "/300x300bb." else "/800x800bb."
+            val itunesSize = when {
+                isThumbnailRequest -> "/300x300bb."
+                isMidResRequest -> "/600x600bb."
+                else -> "/800x800bb."
+            }
             return itunesSizeRegex.replace(url, itunesSize)
         }
 
-        // 5. Deezer CDN artwork -> 250x250 for thumbnails, 1000x1000 for hero
+        // 5. Deezer CDN artwork -> 250x250 for thumbnails, 500x500 mid-res, 1000x1000 hero
         if (url.contains("dzcdn.net", ignoreCase = true)) {
-            val deezerSize = if (isThumbnailRequest) "/250x250-" else "/1000x1000-"
+            val deezerSize = when {
+                isThumbnailRequest -> "/250x250-"
+                isMidResRequest -> "/500x500-"
+                else -> "/1000x1000-"
+            }
             return deezerSizeRegex.replace(url, deezerSize)
         }
 
