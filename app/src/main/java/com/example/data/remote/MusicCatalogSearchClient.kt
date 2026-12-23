@@ -5,6 +5,7 @@ import com.example.model.Artist
 import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.TrackSource
+import com.example.util.ArtworkUrlHelper
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject

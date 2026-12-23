@@ -43,7 +43,22 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
-        run: gradle :app:assembleRelease --stacktrace
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --stacktrace 2>&1 | tee release-build.log
+
+      - name: Report Release Build Failure Tail
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Release Build Failed"
+            echo '```'
+            tail -n 80 release-build.log || true
+            echo '```'
+          } > release-err.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file release-err.md || true
 
       - name: Upload R8 Release APK Artifact
         uses: actions/upload-artifact@v4
@@ -69,4 +84,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Run Debug Unit Tests
-        run: gradle :app:testDebugUnitTest -Pkotlin.compiler.execution.strategy=daemon --no-parallel --stacktrace
+        run: |
+          set -o pipefail
+          gradle :app:testDebugUnitTest -Pkotlin.compiler.execution.strategy=daemon --no-parallel --stacktrace 2>&1 | tee unit-test.log
+
+      - name: Report Unit Test Failure Tail
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Unit Tests Failed"
+            echo '```'
+            tail -n 80 unit-test.log || true
+            echo '```'
+          } > test-err.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file test-err.md || true
