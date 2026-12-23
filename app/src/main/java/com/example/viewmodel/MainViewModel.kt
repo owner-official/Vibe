@@ -81,7 +81,10 @@ data class HomeUiState(
     val recommendedSeedTitle: String = "",
     val undergroundTracks: List<Track> = emptyList(),
     val curatedPlaylists: List<RemotePlaylist> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val selectedVibeId: String? = null,
+    val isLoadingVibe: Boolean = false,
+    val vibeTracks: List<Track> = emptyList()
 )
 
 @Immutable
@@ -365,13 +368,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         // Pre-warm InnerTube visitorData silently AFTER initial Home render settles
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(1_400L)
+            kotlinx.coroutines.delay(1_800L)
             com.example.data.remote.YouTubeMusicInnerTubeClient.prewarmSessions()
         }
 
-        // Stagger offline artwork backfill past initial feed render & first song tap
+        // Stagger offline artwork backfill well past initial feed render & first song tap
         viewModelScope.launch(Dispatchers.IO) {
-            kotlinx.coroutines.delay(3_400L)
+            kotlinx.coroutines.delay(5_000L)
             runCatching { repository.backfillMissingDownloadCovers() }
         }
 
@@ -436,7 +439,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // without contending against duplicate Trends/Settings/Artist network calls!
         loadHomeFeed("All")
         viewModelScope.launch {
-            kotlinx.coroutines.delay(1_800L)
+            kotlinx.coroutines.delay(2_600L)
             loadDiscoverArtists()
             refreshCacheSize()
         }
@@ -457,21 +460,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Home Feed (Progressive: renders trending tracks immediately without waiting on secondary carousels) ---
+    // --- Home Feed (Progressive: renders trending tracks FIRST so startup & first song tap have zero network contention) ---
     fun loadHomeFeed(genre: String = _homeState.value.selectedGenre) {
         homeFeedJob?.cancel()
         homeFeedJob = viewModelScope.launch {
             val prefs = preferencesRepo.preferencesFlow.first()
             _homeState.update { it.copy(selectedGenre = genre, isLoading = true, errorMessage = null) }
 
-            val trendingDeferred = async {
-                repository.fetchTrendingTracks(prefs.streamSource, prefs.pipedInstanceUrl, genre, "week")
-            }
-            val undergroundDeferred = async { repository.fetchUndergroundTracks(prefs.streamSource) }
-            val playlistsDeferred = async { repository.fetchTrendingPlaylists(prefs.streamSource, "week") }
-
-            // Emit primary trending tracks immediately as soon as InnerTube responds!
-            val trendingResult = trendingDeferred.await()
+            val trendingResult = repository.fetchTrendingTracks(prefs.streamSource, prefs.pipedInstanceUrl, genre, "week")
             val trendingList = trendingResult.getOrDefault(emptyList())
             val errorMsg = if (trendingList.isEmpty() && trendingResult.isFailure) {
                 trendingResult.exceptionOrNull()?.localizedMessage
@@ -501,6 +497,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
+            // Fetch secondary carousels AFTER trending renders so sockets never starve primary content or first song tap
+            val undergroundDeferred = async { repository.fetchUndergroundTracks(prefs.streamSource) }
+            val playlistsDeferred = async { repository.fetchTrendingPlaylists(prefs.streamSource, "week") }
             val undergroundResult = undergroundDeferred.await()
             val playlistsResult = playlistsDeferred.await()
             _homeState.update {
@@ -508,6 +507,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     undergroundTracks = undergroundResult.getOrDefault(it.undergroundTracks),
                     curatedPlaylists = playlistsResult.getOrDefault(it.curatedPlaylists)
                 )
+            }
+        }
+    }
+
+    private var vibeMixJob: kotlinx.coroutines.Job? = null
+
+    fun selectVibeMix(vibeId: String, queryHint: String, scGenreHint: String? = null) {
+        if (_homeState.value.selectedVibeId == vibeId) {
+            vibeMixJob?.cancel()
+            _homeState.update { it.copy(selectedVibeId = null, isLoadingVibe = false, vibeTracks = emptyList()) }
+            return
+        }
+        vibeMixJob?.cancel()
+        vibeMixJob = viewModelScope.launch {
+            _homeState.update { it.copy(selectedVibeId = vibeId, isLoadingVibe = true) }
+            val res = repository.fetchVibeMixTracks(vibeId, queryHint, scGenreHint)
+            _homeState.update { cur ->
+                if (cur.selectedVibeId == vibeId) {
+                    cur.copy(isLoadingVibe = false, vibeTracks = res.getOrDefault(emptyList()))
+                } else cur
             }
         }
     }

@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import android.os.SystemClock
 import coil.imageLoader
+import com.example.data.remote.BotBypassAudioResolver
 import com.example.data.remote.NetworkModule
 import com.example.model.Artist
 import com.example.model.RemotePlaylist
@@ -156,6 +157,7 @@ object AppCacheManager {
         suggestionsCache.clear()
         recommendationsCache.clear()
         streamUrlCache.clear()
+        BotBypassAudioResolver.clearAllCachedStreams()
     }
 
     fun calculateDiskCacheBytes(context: Context): Long {

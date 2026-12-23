@@ -398,7 +398,7 @@ fun GeminiWavePill(
     LaunchedEffect(isPlaying, paused, envelope, perf.isLowRamDevice, lifecycleOwner) {
         if (paused) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 30_000_000L else 0L
+            val minStepNanos = if (perf.isLowRamDevice) 48_000_000L else 0L
             var lastNanos = 0L
             var loopPhase = (animTimeState.floatValue % 1f)
             if (isPlaying) {
@@ -614,7 +614,7 @@ fun VirtualOceanWaveStage(
 
     LaunchedEffect(isPlaying, envelope, perf.isLowRamDevice, lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 32_000_000L else 0L
+            val minStepNanos = if (perf.isLowRamDevice) 38_000_000L else 0L
             var lastNanos = 0L
             var loopPhase = (animTimeState.floatValue % 1f)
             if (isPlaying) {

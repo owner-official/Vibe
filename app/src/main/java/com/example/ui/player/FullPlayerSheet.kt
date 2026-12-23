@@ -967,10 +967,11 @@ fun FullPlayerOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val upcomingQueueCount = (playbackState.queue.size - playbackState.currentIndex - 1).coerceAtLeast(0)
                     MinimalToolAction(
                         icon = Icons.AutoMirrored.Rounded.QueueMusic,
-                        label = "Queue",
-                        active = false,
+                        label = if (upcomingQueueCount > 0) "Queue ($upcomingQueueCount)" else "Queue",
+                        active = upcomingQueueCount > 0,
                         onClick = { showQueueSheet = true },
                         testTag = "tool_queue"
                     )

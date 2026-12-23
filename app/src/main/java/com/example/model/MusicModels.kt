@@ -6,6 +6,7 @@ enum class TrackSource {
     CATALOG_HD,
     YOUTUBE_MUSIC,
     SAAVN_HD,
+    SOUNDCLOUD,
     LIBRETUBE_LOCAL,
     PIPED,
     AUDIUS,

@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -102,6 +104,8 @@ fun HomeScreen(
     onOpenSearch: () -> Unit = {},
     onImportLocalAudio: () -> Unit,
     onLoadMoreTrending: () -> Unit = {},
+    onSelectVibeMix: (String, String, String?) -> Unit = { _, _, _ -> },
+    listState: LazyListState = rememberLazyListState(),
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
     val quickPickTracks = remember(listenHistory, state.trendingTracks) {
@@ -109,8 +113,13 @@ fun HomeScreen(
             .distinctBy { it.id }
             .take(4)
     }
+    val quickPickChunked = remember(quickPickTracks) { quickPickTracks.chunked(2) }
+    val visibleTrending = remember(state.trendingTracks, state.visibleTrendingCount) {
+        state.trendingTracks.take(state.visibleTrendingCount)
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("home_screen"),
@@ -233,6 +242,7 @@ fun HomeScreen(
                         ImageRequest.Builder(context)
                             .data(heroArtModel)
                             .size(heroDecodePx)
+                            .precision(coil.size.Precision.INEXACT)
                             .crossfade(perf.coilCrossfadeMs)
                             .allowHardware(true)
                             .allowRgb565(perf.allowRgb565)
@@ -458,7 +468,7 @@ fun HomeScreen(
                         .padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    quickPickTracks.chunked(2).forEach { rowItems ->
+                    quickPickChunked.forEach { rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -547,6 +557,87 @@ fun HomeScreen(
             }
         }
 
+        // 6.5 Smart Vibe Quick-Mixes Bar (Focus & Lo-Fi, Workout Boost, Late Night, Feel Good, Desi Romance)
+        item(key = "vibe_mix_bar", contentType = "vibe_mix") {
+            val vibes = remember {
+                listOf(
+                    Triple("Focus & Lo-Fi", "lofi chill study beats", "Lo-Fi"),
+                    Triple("Workout Boost", "high energy workout pump hits", "Dance & EDM"),
+                    Triple("Late Night", "late night chill r&b vibes", "Ambient"),
+                    Triple("Feel Good", "upbeat feel good pop hits", "Pop"),
+                    Triple("Desi Romance", "hindi romantic love songs", "Bollywood")
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            SectionHeader(
+                title = "Instant Vibe Mixes",
+                subtitle = if (state.selectedVibeId != null) {
+                    "Playing ${state.selectedVibeId} across YTM, JioSaavn & SoundCloud"
+                } else {
+                    "One tap for mood-matched radio"
+                },
+                actionLabel = if (state.vibeTracks.isNotEmpty()) "Play mix" else null,
+                onActionClick = {
+                    if (state.vibeTracks.isNotEmpty()) {
+                        onPlayTrackList(state.vibeTracks, 0, state.selectedVibeId ?: "Vibe Mix", true)
+                    }
+                }
+            )
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(items = vibes, key = { it.first }) { (label, queryHint, scGenre) ->
+                    SonoraPillChip(
+                        label = label,
+                        selected = state.selectedVibeId == label,
+                        onClick = { onSelectVibeMix(label, queryHint, scGenre) },
+                        modifier = Modifier.testTag("vibe_chip_$label")
+                    )
+                }
+            }
+            if (state.isLoadingVibe) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 18.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp),
+                        strokeWidth = 2.4.dp
+                    )
+                }
+            } else if (state.selectedVibeId != null && state.vibeTracks.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    itemsIndexed(
+                        items = state.vibeTracks,
+                        key = { _, t -> "vibe_${t.id}" },
+                        contentType = { _, _ -> "compact_track_card" }
+                    ) { idx, track ->
+                        CompactTrackCard(
+                            track = track,
+                            isCurrentTrack = track.id == currentTrackId,
+                            onClick = {
+                                onPlayTrackList(
+                                    state.vibeTracks,
+                                    idx,
+                                    state.selectedVibeId ?: "Vibe Mix",
+                                    false
+                                )
+                            },
+                            onMoreClick = { onTrackMoreClick(track) }
+                        )
+                    }
+                }
+            }
+        }
+
         // 7. Continue Listening (Listen History)
         if (listenHistory.isNotEmpty()) {
             item(key = "continue_header") {
@@ -626,7 +717,6 @@ fun HomeScreen(
                     onActionClick = onOpenTrendsTab
                 )
             }
-            val visibleTrending = state.trendingTracks.take(state.visibleTrendingCount)
             itemsIndexed(
                 items = visibleTrending,
                 key = { _, t -> "home_trend_${t.id}" },

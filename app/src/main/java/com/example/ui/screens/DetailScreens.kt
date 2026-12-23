@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,9 +28,11 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
@@ -54,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -392,6 +397,19 @@ fun PlaylistDetailScreen(
 ) {
     BackHandler(onBack = onBack)
     var showClearHistoryConfirm by remember { mutableStateOf(false) }
+    var filterQuery by remember(state.title, state.isSpecialLibraryType, state.localPlaylistId) { mutableStateOf("") }
+    val displayedTracks = remember(resolvedTracks, filterQuery) {
+        val q = filterQuery.trim().lowercase()
+        if (q.isBlank()) {
+            resolvedTracks
+        } else {
+            resolvedTracks.filter { t ->
+                t.title.lowercase().contains(q) ||
+                    t.artistName.lowercase().contains(q) ||
+                    t.genre.lowercase().contains(q)
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -513,8 +531,77 @@ fun PlaylistDetailScreen(
             }
         }
 
+        // Instant in-playlist / collection filter bar
+        if (resolvedTracks.size >= 4) {
+            item(key = "pl_filter") {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = ObsidianSurfaceContainerLow,
+                    border = BorderStroke(0.8.dp, ObsidianSpecularBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .height(44.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (filterQuery.isEmpty()) {
+                                Text(
+                                    text = "Filter ${resolvedTracks.size} tracks by title or artist…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = filterQuery,
+                                onValueChange = { filterQuery = it },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("playlist_filter_input")
+                            )
+                        }
+                        if (filterQuery.isNotEmpty()) {
+                            IconButton(
+                                onClick = { filterQuery = "" },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear filter",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Play & Shuffle Row
-        if (resolvedTracks.isNotEmpty()) {
+        if (displayedTracks.isNotEmpty()) {
             item(key = "pl_actions") {
                 Row(
                     modifier = Modifier
@@ -523,7 +610,7 @@ fun PlaylistDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Button(
-                        onClick = { onPlayTrackList(resolvedTracks, 0, state.title, false) },
+                        onClick = { onPlayTrackList(displayedTracks, 0, state.title, false) },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -535,7 +622,7 @@ fun PlaylistDetailScreen(
                         Text(stringResource(R.string.action_play_all), fontWeight = FontWeight.SemiBold)
                     }
                     FilledTonalButton(
-                        onClick = { onPlayTrackList(resolvedTracks, 0, "${state.title} · Shuffle", true) },
+                        onClick = { onPlayTrackList(displayedTracks, 0, "${state.title} · Shuffle", true) },
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -580,15 +667,24 @@ fun PlaylistDetailScreen(
                     onActionClick = onImportLocalAudio
                 )
             }
+        } else if (displayedTracks.isEmpty()) {
+            item(key = "pl_filter_empty") {
+                SonoraEmptyState(
+                    title = "No matching tracks",
+                    subtitle = "No songs match \"$filterQuery\" in ${state.title}.",
+                    actionLabel = "Clear filter",
+                    onActionClick = { filterQuery = "" }
+                )
+            }
         } else {
-            itemsIndexed(resolvedTracks, key = { idx, t -> "pl_trk_${idx}_${t.id}" }) { index, track ->
+            itemsIndexed(displayedTracks, key = { idx, t -> "pl_trk_${idx}_${t.id}" }) { index, track ->
                 TrackListRow(
                     track = track,
                     isCurrentTrack = track.id == currentTrackId,
                     isLiked = likedTrackIds.contains(track.id),
                     isDownloaded = downloadedTrackIds.contains(track.id),
                     rank = index + 1,
-                    onClick = { onPlayTrackList(resolvedTracks, index, state.title, false) },
+                    onClick = { onPlayTrackList(displayedTracks, index, state.title, false) },
                     onMoreClick = { onTrackMoreClick(track) },
                     onRemoveClick = onRemoveTrack?.let { removeFn -> { removeFn(track) } },
                     modifier = Modifier.padding(horizontal = 6.dp)

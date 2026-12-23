@@ -15,10 +15,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -33,6 +35,32 @@ data class DynamicCoverPalette(
 )
 
 val LocalCoverPalette = compositionLocalOf { DynamicCoverPalette() }
+
+/**
+ * Isolated CompositionLocal host that observes [artworkUrlFlow] and extracts [DynamicCoverPalette]
+ * without invalidating [SonoraTheme], [MaterialTheme], or remembered [content] callers.
+ * Only leaf composables that directly read `LocalCoverPalette.current` recompose on track change.
+ */
+@Composable
+fun LiveCoverPaletteProvider(
+    artworkUrlFlow: StateFlow<String?>,
+    enabled: Boolean,
+    isDark: Boolean,
+    isLowRamDevice: Boolean,
+    content: @Composable () -> Unit
+) {
+    val activeArtworkUrl by artworkUrlFlow.collectAsStateWithLifecycle()
+    val coverPalette = rememberAnimatedCoverPalette(
+        artworkUrl = activeArtworkUrl,
+        enabled = enabled,
+        isDark = isDark,
+        isLowRamDevice = isLowRamDevice
+    )
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalCoverPalette provides coverPalette,
+        content = content
+    )
+}
 
 private object CoverPaletteMemoryCache {
     private val cache = object : LruCache<String, DynamicCoverPalette>(32) {}

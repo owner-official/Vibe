@@ -54,6 +54,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Home
@@ -131,6 +132,7 @@ import com.example.ui.screens.TrendsScreen
 import com.example.ui.theme.LocalCoverPalette
 import com.example.ui.theme.SonoraTheme
 import com.example.viewmodel.MainViewModel
+import kotlinx.coroutines.flow.StateFlow
 
 private enum class MainTab(
     val labelRes: Int,
@@ -184,12 +186,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
             val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-            val activeArtworkUrl by viewModel.activeArtworkUrl.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
                 viewModel.playbackEngine.appCloseEvents.collect {
                     closeActivityCleanly()
                 }
+            }
+
+            val rootContent = remember(viewModel) {
+                @Composable { SonoraAppRoot(viewModel = viewModel) }
             }
 
             SonoraTheme(
@@ -198,10 +203,9 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = prefs.dynamicColor,
                 coverAdaptiveTheme = prefs.coverAdaptiveTheme,
                 auraModeEnabled = prefs.auraModeEnabled,
-                activeArtworkUrl = activeArtworkUrl
-            ) {
-                SonoraAppRoot(viewModel = viewModel)
-            }
+                activeArtworkUrlFlow = viewModel.activeArtworkUrl,
+                content = rootContent
+            )
         }
     }
 
@@ -219,11 +223,7 @@ class MainActivity : ComponentActivity() {
 private fun SonoraAppRoot(viewModel: MainViewModel) {
     val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
-    val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
     val hasMiniPlayer by viewModel.hasActiveTrack.collectAsStateWithLifecycle()
-    val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
-    val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
 
     var activeTab by rememberSaveable { mutableStateOf(MainTab.HOME) }
     val backStack = rememberSaveable(
@@ -252,6 +252,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     var createPlaylistWithTrack by remember { mutableStateOf<Track?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val homeListState = rememberLazyListState()
+    val trendsListState = rememberLazyListState()
+    val ownerListState = rememberLazyListState()
+    val libraryListState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { msg ->
@@ -356,7 +360,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         // palette updates NEVER recompose SonoraAppRoot, TopAppBar, or scrolling lists.
         AmbientGlowBackdrop(
             coverAdaptiveTheme = prefs.coverAdaptiveTheme,
-            hasActiveTrack = activeTrackId != null,
+            hasActiveTrack = hasMiniPlayer,
             amoledBlack = prefs.amoledBlack,
             isAura = prefs.auraModeEnabled,
             isDarkTheme = isDarkTheme
@@ -440,8 +444,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     actionIconContentColor = MaterialTheme.colorScheme.onBackground
                                 ),
                                 title = {
-                                    OwnerBrandTitle(
-                                        isPlaying = isPlaying,
+                                    OwnerBrandTitleSlot(
+                                        isPlayingFlow = viewModel.isPlayingFlow,
                                         auraModeEnabled = prefs.auraModeEnabled,
                                         onToggleAuraMode = viewModel::toggleAuraMode
                                     )
@@ -552,6 +556,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                             MainTab.HOME -> {
                                                 val homeState by viewModel.homeState.collectAsStateWithLifecycle()
                                                 val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
+                                                val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                                val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+                                                val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
                                                 HomeScreen(
                                                     state = homeState,
                                                     listenHistory = listenHistory,
@@ -576,12 +583,17 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                     onOpenSearch = { pushScreen(AppScreen.Search) },
                                                     onImportLocalAudio = { localAudioPicker.launch(arrayOf("audio/*")) },
                                                     onLoadMoreTrending = viewModel::loadMoreHomeTracks,
+                                                    onSelectVibeMix = viewModel::selectVibeMix,
+                                                    listState = homeListState,
                                                     bottomContentPadding = listBottomPadding
                                                 )
                                             }
 
                                             MainTab.TRENDS -> {
                                                 val trendsState by viewModel.trendsState.collectAsStateWithLifecycle()
+                                                val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                                val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+                                                val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
                                                 TrendsScreen(
                                                     state = trendsState,
                                                     currentTrackId = activeTrackId,
@@ -593,6 +605,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                     onPlayTrackList = viewModel::playTrackList,
                                                     onTrackMoreClick = { optionsTrack = it },
                                                     onLoadMore = viewModel::loadMoreTrendsTracks,
+                                                    listState = trendsListState,
                                                     bottomContentPadding = listBottomPadding
                                                 )
                                             }
@@ -605,6 +618,10 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                 val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
                                                 val downloadedTotalBytes by viewModel.downloadedTotalBytes.collectAsStateWithLifecycle()
                                                 val subscribedArtists by viewModel.subscribedArtists.collectAsStateWithLifecycle()
+                                                val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                                val isPlaying by viewModel.isPlayingFlow.collectAsStateWithLifecycle()
+                                                val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+                                                val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
                                                 OwnerScreen(
                                                     preferences = prefs,
                                                     likedTracks = likedTracks,
@@ -644,6 +661,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                     },
                                                     onPlayTrackList = viewModel::playTrackList,
                                                     onTrackMoreClick = { optionsTrack = it },
+                                                    listState = ownerListState,
                                                     bottomContentPadding = listBottomPadding
                                                 )
                                             }
@@ -692,6 +710,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                                     onCreatePlaylist = { name -> viewModel.createLocalPlaylist(name) },
                                                     onRenamePlaylist = viewModel::renameLocalPlaylist,
                                                     onDeletePlaylist = viewModel::deleteLocalPlaylist,
+                                                    listState = libraryListState,
                                                     bottomContentPadding = listBottomPadding
                                                 )
                                             }
@@ -703,6 +722,9 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     val searchState by viewModel.searchState.collectAsStateWithLifecycle()
                                     val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
                                     val subscribedArtistIds by viewModel.subscribedArtistIds.collectAsStateWithLifecycle()
+                                    val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                    val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+                                    val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
                                     SearchScreen(
                                         state = searchState,
                                         searchHistory = searchHistory,
@@ -771,6 +793,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                                     val subscribedArtists by viewModel.subscribedArtists.collectAsStateWithLifecycle()
                                     val subscribedArtistIds by viewModel.subscribedArtistIds.collectAsStateWithLifecycle()
                                     val subscriptionGroups by viewModel.subscriptionGroups.collectAsStateWithLifecycle()
+                                    val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                    val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
                                     val artistId = artistDetailState.artist?.id.orEmpty()
                                     val currentGroup = subscribedArtists.firstOrNull { it.artistId == artistId }?.groupName.orEmpty()
                                     ArtistDetailScreen(
@@ -791,25 +815,34 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
                                 AppScreen.PlaylistDetail -> {
                                     val playlistDetailState by viewModel.playlistDetailState.collectAsStateWithLifecycle()
-                                    val likedTracks by viewModel.likedTracks.collectAsStateWithLifecycle()
-                                    val listenHistory by viewModel.listenHistory.collectAsStateWithLifecycle()
-                                    val localAudioTracks by viewModel.localAudioTracks.collectAsStateWithLifecycle()
-                                    val downloadedTracks by viewModel.downloadedTracks.collectAsStateWithLifecycle()
                                     val bookmarkedPlaylistIds by viewModel.bookmarkedPlaylistIds.collectAsStateWithLifecycle()
+                                    val activeTrackId by viewModel.activeTrackId.collectAsStateWithLifecycle()
+                                    val likedTrackIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+                                    val downloadedTrackIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
                                     val localId = playlistDetailState.localPlaylistId
-                                    val localTracksFlow = remember(localId) {
-                                        if (localId != null) viewModel.observeTracksForLocalPlaylist(localId) else null
+                                    val activeTracksFlow = remember(
+                                        playlistDetailState.isLocalPlaylist,
+                                        localId,
+                                        playlistDetailState.isSpecialLibraryType
+                                    ) {
+                                        when {
+                                            playlistDetailState.isLocalPlaylist && localId != null ->
+                                                viewModel.observeTracksForLocalPlaylist(localId)
+                                            playlistDetailState.isSpecialLibraryType == "LIKED" ->
+                                                viewModel.likedTracks
+                                            playlistDetailState.isSpecialLibraryType == "HISTORY" ->
+                                                viewModel.listenHistory
+                                            playlistDetailState.isSpecialLibraryType == "LOCAL_AUDIO" ->
+                                                viewModel.localAudioTracks
+                                            playlistDetailState.isSpecialLibraryType == "DOWNLOADS" ->
+                                                viewModel.downloadedTracks
+                                            else -> null
+                                        }
                                     }
-                                    val localPlTracks = localTracksFlow?.collectAsStateWithLifecycle()?.value ?: emptyList()
-
-                                    val resolvedTracks = when {
-                                        playlistDetailState.isLocalPlaylist && localId != null -> localPlTracks
-                                        playlistDetailState.isSpecialLibraryType == "LIKED" -> likedTracks
-                                        playlistDetailState.isSpecialLibraryType == "HISTORY" -> listenHistory
-                                        playlistDetailState.isSpecialLibraryType == "LOCAL_AUDIO" -> localAudioTracks
-                                        playlistDetailState.isSpecialLibraryType == "DOWNLOADS" -> downloadedTracks
-                                        else -> playlistDetailState.tracks
-                                    }
+                                    val resolvedTracks = activeTracksFlow
+                                        ?.collectAsStateWithLifecycle()
+                                        ?.value
+                                        ?: playlistDetailState.tracks
 
                                     val removeCallback: ((Track) -> Unit)? = when {
                                         playlistDetailState.isLocalPlaylist && localId != null -> { track ->
@@ -935,6 +968,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
         ) {
             val fullPlaybackState by viewModel.miniPlayerMetaState.collectAsStateWithLifecycle()
             val fullDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+            val fullLikedIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+            val fullDownloadedIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
             val fullActiveTrackId = fullPlaybackState.currentTrack?.id
             FullPlayerOverlay(
                 playbackEngine = viewModel.playbackEngine,
@@ -943,8 +978,8 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 currentQuality = prefs.audioQuality,
                 currentFormat = prefs.audioFormat,
                 radioAutoplayEnabled = prefs.radioAutoplayEnabled,
-                isLiked = fullActiveTrackId != null && likedTrackIds.contains(fullActiveTrackId),
-                isDownloaded = fullActiveTrackId != null && downloadedTrackIds.contains(fullActiveTrackId),
+                isLiked = fullActiveTrackId != null && fullLikedIds.contains(fullActiveTrackId),
+                isDownloaded = fullActiveTrackId != null && fullDownloadedIds.contains(fullActiveTrackId),
                 downloadProgress = fullActiveTrackId?.let { fullDownloadProgress[it] },
                 onCollapse = { isFullPlayerExpanded = false },
                 onTogglePlayPause = { viewModel.playbackEngine.togglePlayPause() },
@@ -956,7 +991,7 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
                 onCycleRepeat = { viewModel.playbackEngine.cycleRepeatMode() },
                 onToggleLike = viewModel::toggleLikeTrack,
                 onDownloadClick = { t ->
-                    if (downloadedTrackIds.contains(t.id)) {
+                    if (fullDownloadedIds.contains(t.id)) {
                         viewModel.removeDownload(t)
                     } else {
                         viewModel.downloadTrack(t)
@@ -997,11 +1032,13 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
 
     // Track Options Sheet
     optionsTrack?.let { track ->
-        val isTrackDownloaded = downloadedTrackIds.contains(track.id)
+        val sheetLikedIds by viewModel.likedTrackIds.collectAsStateWithLifecycle()
+        val sheetDownloadedIds by viewModel.downloadedTrackIds.collectAsStateWithLifecycle()
+        val isTrackDownloaded = sheetDownloadedIds.contains(track.id)
         val sheetDownloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
         TrackOptionsBottomSheet(
             track = track,
-            isLiked = likedTrackIds.contains(track.id),
+            isLiked = sheetLikedIds.contains(track.id),
             isDownloaded = isTrackDownloaded,
             downloadProgress = sheetDownloadProgress[track.id],
             onDismiss = { optionsTrack = null },
@@ -1112,6 +1149,20 @@ private fun AmbientGlowBackdrop(
                     if (bottomOcean != null) drawRect(brush = bottomOcean)
                 }
             }
+    )
+}
+
+@Composable
+private fun OwnerBrandTitleSlot(
+    isPlayingFlow: StateFlow<Boolean>,
+    auraModeEnabled: Boolean,
+    onToggleAuraMode: () -> Unit
+) {
+    val isPlaying by isPlayingFlow.collectAsStateWithLifecycle()
+    OwnerBrandTitle(
+        isPlaying = isPlaying,
+        auraModeEnabled = auraModeEnabled,
+        onToggleAuraMode = onToggleAuraMode
     )
 }
 

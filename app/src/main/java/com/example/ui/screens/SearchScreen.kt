@@ -804,8 +804,10 @@ fun SearchScreen(
                                             item(key = "all_songs_header") {
                                                 SectionHeader(
                                                     title = "Songs",
-                                                    actionLabel = null,
-                                                    onActionClick = null
+                                                    actionLabel = "Play all",
+                                                    onActionClick = {
+                                                        onPlayTrackList(tracks, 0, "Search · ${state.query}", false)
+                                                    }
                                                 )
                                             }
                                             itemsIndexed(
@@ -894,6 +896,15 @@ fun SearchScreen(
                                             )
                                         }
                                     } else {
+                                        item(key = "tracks_tab_header") {
+                                            SectionHeader(
+                                                title = "${tracks.size} Songs",
+                                                actionLabel = "Play all",
+                                                onActionClick = {
+                                                    onPlayTrackList(tracks, 0, "Search · ${state.query}", false)
+                                                }
+                                            )
+                                        }
                                         itemsIndexed(
                                             items = tracks,
                                             key = { _, t -> "sr_trk_${t.id}" },

@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,14 +76,24 @@ fun TrendsScreen(
     onPlayTrackList: (List<Track>, Int, String, Boolean) -> Unit,
     onTrackMoreClick: (Track) -> Unit,
     onLoadMore: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
     bottomContentPadding: PaddingValues = PaddingValues(bottom = 120.dp)
 ) {
-    val timeOptions = listOf(
-        "week" to "This Week",
-        "month" to "This Month",
-        "allTime" to "All Time"
-    )
+    val timeOptions = remember {
+        listOf(
+            "week" to "This Week",
+            "month" to "This Month",
+            "allTime" to "All Time"
+        )
+    }
+    val podiumTracks = remember(state.tracks) { state.tracks.take(3) }
+    val startOffset = if (podiumTracks.size >= 3) 3 else 0
+    val visibleTracks = remember(state.tracks, state.visibleTrackCount, startOffset) {
+        state.tracks.take(state.visibleTrackCount).drop(startOffset)
+    }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("trends_screen"),
@@ -266,7 +279,6 @@ fun TrendsScreen(
             }
         } else if (state.tracks.isNotEmpty()) {
             // Top 3 Podium Spotlight Carousel (Gold, Silver, Bronze)
-            val podiumTracks = state.tracks.take(3)
             if (podiumTracks.size >= 3) {
                 item(key = "trends_podium_header") {
                     Spacer(Modifier.height(4.dp))
@@ -383,8 +395,6 @@ fun TrendsScreen(
             }
 
             // Remaining Chart Rows (#4 onwards if podium shown, otherwise #1 onwards)
-            val startOffset = if (podiumTracks.size >= 3) 3 else 0
-            val visibleTracks = state.tracks.take(state.visibleTrackCount).drop(startOffset)
             if (visibleTracks.isNotEmpty() && startOffset > 0) {
                 item(key = "trends_list_header") {
                     SectionHeader(title = "Full Chart Ranking")

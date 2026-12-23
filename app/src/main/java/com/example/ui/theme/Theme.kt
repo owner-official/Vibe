@@ -86,6 +86,7 @@ fun SonoraTheme(
     coverAdaptiveTheme: Boolean = true,
     auraModeEnabled: Boolean = false,
     activeArtworkUrl: String? = null,
+    activeArtworkUrlFlow: kotlinx.coroutines.flow.StateFlow<String?>? = null,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -96,12 +97,6 @@ fun SonoraTheme(
 
     val context = LocalContext.current
     val perfProfile = remember(context) { DevicePerformanceProfile.detect(context) }
-    val coverPalette = rememberAnimatedCoverPalette(
-        artworkUrl = activeArtworkUrl,
-        enabled = coverAdaptiveTheme,
-        isDark = isDark,
-        isLowRamDevice = perfProfile.isLowRamDevice
-    )
 
     val baseScheme = remember(dynamicColor, isDark, context) {
         when {
@@ -191,12 +186,30 @@ fun SonoraTheme(
         typography = Typography
     ) {
         CompositionLocalProvider(
-            LocalCoverPalette provides coverPalette,
             LocalPerformanceProfile provides perfProfile,
             LocalAuraModeEnabled provides auraModeEnabled,
             LocalContentColor provides coverAdaptedScheme.onBackground
         ) {
-            content()
+            if (activeArtworkUrlFlow != null) {
+                LiveCoverPaletteProvider(
+                    artworkUrlFlow = activeArtworkUrlFlow,
+                    enabled = coverAdaptiveTheme,
+                    isDark = isDark,
+                    isLowRamDevice = perfProfile.isLowRamDevice,
+                    content = content
+                )
+            } else {
+                val coverPalette = rememberAnimatedCoverPalette(
+                    artworkUrl = activeArtworkUrl,
+                    enabled = coverAdaptiveTheme,
+                    isDark = isDark,
+                    isLowRamDevice = perfProfile.isLowRamDevice
+                )
+                CompositionLocalProvider(
+                    LocalCoverPalette provides coverPalette,
+                    content = content
+                )
+            }
         }
     }
 }
