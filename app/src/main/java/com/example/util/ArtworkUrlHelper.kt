@@ -12,7 +12,7 @@ object ArtworkUrlHelper {
 
     private val saavnSmallSizeRegex = Regex("""([_-])(50|70|100|150|200|250)x\2""")
     private val itunesSizeRegex = Regex("""/\d{2,4}x\d{2,4}bb\.""")
-    private val deezerSizeRegex = Regex("""/(56|120|250|500)x\1-""")
+    private val deezerSizeRegex = Regex("""/(56|120|250|500|1000)x\1-""")
     private val ytimgPathRegex = Regex("""https?://(i\d*\.ytimg\.com|img\.youtube\.com)/vi(_webp)?/([^/?]+)/([^/?]+).*""")
 
     fun isLocalUri(rawUrl: String?): Boolean {
