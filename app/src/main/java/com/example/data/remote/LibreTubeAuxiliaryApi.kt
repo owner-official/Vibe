@@ -205,6 +205,7 @@ object LibreTubeAuxiliaryApi {
             val text = rawLine
                 .replace(lrcTimeRegex, "")
                 .replace(enhancedWordTimeRegex, "")
+                .replace(Regex(""" {2,}"""), " ")
                 .trim()
             if (text.isBlank()) continue
             for (match in matches) {
