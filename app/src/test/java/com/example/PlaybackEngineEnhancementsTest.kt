@@ -715,6 +715,24 @@ class PlaybackEngineEnhancementsTest {
             com.example.data.remote.BotBypassAudioResolver.findFastCachedDownloadCandidate(track).isEmpty()
         )
     }
+
+    @Test
+    fun audioOffloadPolicy_disablesOffloadForSpeedPitchAndEq() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val engine = com.example.player.SonoraPlaybackEngine.getInstance(context)
+
+        val neutralState = com.example.model.PlaybackState()
+        assertFalse(engine.shouldDisableAudioOffload(neutralState))
+
+        val fastSpeedState = neutralState.copy(playbackSpeed = 1.25f)
+        assertTrue(engine.shouldDisableAudioOffload(fastSpeedState))
+
+        val pitchedState = neutralState.copy(playbackPitch = 0.85f)
+        assertTrue(engine.shouldDisableAudioOffload(pitchedState))
+
+        val eqState = neutralState.copy(eqPreset = com.example.model.EqualizerPreset.BASS_BOOST)
+        assertTrue(engine.shouldDisableAudioOffload(eqState))
+    }
 }
 
 

@@ -181,6 +181,14 @@ object BotBypassAudioResolver {
         }
     }
 
+    fun clearAllCachedStreams() {
+        resolvedStreamCache.clear()
+        verifiedVideoAudioCache.clear()
+        catalogVideoIdCache.clear()
+        lastVerifiedSaavnUrlByTrack.clear()
+        SoundCloudApiClient.clearTransientCache()
+    }
+
     internal fun putResolvedStreamCache(key: String, stream: ResolvedAudioStream) {
         resolvedStreamCache[key] = CachedStreamEntry(stream, System.currentTimeMillis())
         trimStreamCacheIfNeeded(resolvedStreamCache)
@@ -420,7 +428,9 @@ object BotBypassAudioResolver {
             // this exact song, join that in-flight result instead of firing a duplicate InnerTube storm!
             val existingInFlight = inFlightStreamResolutions[streamCacheKey]
             if (existingInFlight != null) {
-                val joined = runCatching { existingInFlight.await() }.getOrNull()
+                val joined = withTimeoutOrNull(10_500L) {
+                    runCatching { existingInFlight.await() }.getOrNull()
+                }
                 if (joined != null && joined.url.startsWith("http", ignoreCase = true)) {
                     return joined
                 }
@@ -428,7 +438,9 @@ object BotBypassAudioResolver {
             val newDeferred = kotlinx.coroutines.CompletableDeferred<ResolvedAudioStream>()
             val racer = inFlightStreamResolutions.putIfAbsent(streamCacheKey, newDeferred)
             if (racer != null) {
-                val joined = runCatching { racer.await() }.getOrNull()
+                val joined = withTimeoutOrNull(10_500L) {
+                    runCatching { racer.await() }.getOrNull()
+                }
                 if (joined != null && joined.url.startsWith("http", ignoreCase = true)) {
                     return joined
                 }
@@ -544,6 +556,21 @@ object BotBypassAudioResolver {
                 bitrateKbps = 320,
                 durationMs = track.durationSeconds * 1000L
             )
+        }
+
+        // 3.2 SoundCloud v2 public tracks — fast ~80-150ms progressive MP3 / HLS resolution
+        if (track.source == TrackSource.SOUNDCLOUD || track.streamUrl.startsWith("sc://")) {
+            val scResolved = withTimeoutOrNull(5_500L) {
+                runCatching {
+                    SoundCloudApiClient.resolvePlayableStream(
+                        track = track,
+                        preferHls = attemptStage > 0
+                    )
+                }.getOrNull()
+            }
+            if (scResolved != null) {
+                return scResolved
+            }
         }
 
         var videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
@@ -1218,6 +1245,21 @@ object BotBypassAudioResolver {
             if (out.isNotEmpty()) return out
         }
 
+        // 2.5 Direct SoundCloud progressive MP3 / AAC download candidates
+        if (track.source == TrackSource.SOUNDCLOUD || track.streamUrl.startsWith("sc://")) {
+            val scStream = withTimeoutOrNull(4_500L) {
+                runCatching {
+                    SoundCloudApiClient.resolvePlayableStream(
+                        track = track,
+                        preferHls = false,
+                        requireProgressiveOnly = true
+                    )
+                }.getOrNull()
+            }
+            addIfDirect(scStream)
+            if (out.isNotEmpty()) return out
+        }
+
         var videoId = extractVideoId(track).ifBlank { catalogVideoIdCache[track.id].orEmpty() }
         if (videoId.isBlank() && (track.source == TrackSource.CATALOG_HD || track.streamUrl.startsWith("catalog://"))) {
             videoId = withTimeoutOrNull(4_000L) { lookupBestYouTubeVideoId(track) }.orEmpty()
@@ -1515,6 +1557,13 @@ object BotBypassAudioResolver {
             if (dzRelated.size >= 4) return dzRelated.take(15)
         }
 
+        if (track.source == TrackSource.SOUNDCLOUD || track.id.startsWith("sc_")) {
+            val scRelated = runCatching {
+                SoundCloudApiClient.fetchRelatedTracks(track.id, limit = 16)
+            }.getOrDefault(emptyList()).filter { it.id != track.id }
+            if (scRelated.size >= 3) return scRelated.take(15)
+        }
+
         if (query.isNotBlank()) {
             val saavnHits = runCatching {
                 SaavnApiClient.searchTracks(query, track.genre.ifBlank { "Radio" }, requireFullLength = true)
@@ -1538,6 +1587,11 @@ object BotBypassAudioResolver {
                     .filter { it.durationSeconds == 0 || it.durationSeconds >= MIN_FULL_LENGTH_SECONDS }
             }.getOrDefault(emptyList())
             if (audiusHits.isNotEmpty()) return audiusHits.filter { it.id != track.id }
+
+            val scSearchHits = runCatching {
+                SoundCloudApiClient.searchTracks(query, page = 1, limit = 15, requireFullLength = true)
+            }.getOrDefault(emptyList())
+            if (scSearchHits.isNotEmpty()) return scSearchHits.filter { it.id != track.id }
         }
         return emptyList()
     }
@@ -1597,7 +1651,8 @@ object BotBypassAudioResolver {
             track.streamUrl.startsWith("yt://") -> track.streamUrl.removePrefix("yt://")
             track.streamUrl.startsWith("piped://") -> track.streamUrl.removePrefix("piped://")
             track.id.length == 11 && !track.id.contains("/") && !track.id.startsWith("sv_") &&
-                !track.id.startsWith("dz_") && !track.id.startsWith("it_") -> track.id
+                !track.id.startsWith("dz_") && !track.id.startsWith("it_") &&
+                !track.id.startsWith("sc_") -> track.id
             else -> ""
         }
         return raw.substringBefore("?").substringBefore("&").trim()
@@ -2133,6 +2188,9 @@ object BotBypassAudioResolver {
         // 4. Audius Open Network STRICT match (ONLY exact verified same track!)
         tryAudiusFullMatch(coreQuery, track, audiusApi, STRICT_CROSS_CATALOG_MIN_SCORE)?.let { return it }
 
+        // 5. SoundCloud Open Catalog STRICT match (ONLY exact verified same track!)
+        trySoundCloudFullMatch(coreQuery, track, STRICT_CROSS_CATALOG_MIN_SCORE)?.let { return it }
+
         return null
     }
 
@@ -2253,6 +2311,40 @@ object BotBypassAudioResolver {
                 Log.d(BYPASS_TAG, "Rejected Audius candidate '${best.title}' (${best.artistName}) for '${track.title}': score=$score")
                 null
             }
+        }.getOrNull()
+    }
+
+    private fun trySoundCloudFullMatch(
+        query: String,
+        track: Track,
+        minScore: Double
+    ): ResolvedAudioStream? {
+        val sanitizedQuery = query.replace(Regex("""[®™©•|]"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (sanitizedQuery.isBlank()) return null
+        return runCatching {
+            val hits = SoundCloudApiClient.searchTracks(
+                query = sanitizedQuery,
+                page = 1,
+                limit = 8,
+                requireFullLength = track.durationSeconds == 0 || track.durationSeconds >= MIN_FULL_LENGTH_SECONDS
+            ).filter { isCandidateDurationAcceptable(it.durationSeconds, track.durationSeconds) }
+            val scored = hits.map { candidate ->
+                candidate to evaluateCrossCatalogMatch(
+                    rawWantTitle = track.title,
+                    rawWantArtist = track.artistName,
+                    wantDurationSec = track.durationSeconds,
+                    candTitle = candidate.title,
+                    candArtist = candidate.artistName,
+                    candDurationSec = candidate.durationSeconds
+                )
+            }
+            val (best, score) = scored.maxByOrNull { it.second } ?: return@runCatching null
+            if (score < minScore) {
+                Log.d(BYPASS_TAG, "Rejected SoundCloud candidate '${best.title}' (${best.artistName}) for '${track.title}': score=$score")
+                return@runCatching null
+            }
+            SoundCloudApiClient.resolvePlayableStream(best, preferHls = false)
+                ?.copy(isFallbackMatch = true)
         }.getOrNull()
     }
 

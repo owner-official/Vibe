@@ -137,6 +137,7 @@ fun ArtworkImage(
             ImageRequest.Builder(context)
                 .data(coilModel)
                 .size(decodePx)
+                .precision(coil.size.Precision.INEXACT)
                 .crossfade(if (isLocalFile) 0 else perf.coilCrossfadeMs)
                 .allowHardware(true)
                 .allowRgb565(perf.allowRgb565)

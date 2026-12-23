@@ -890,13 +890,13 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             while (isActive) {
                 var curState = _state.value
                 var track = curState.currentTrack
-                if (track == null || (!exoPlayer.isPlaying && !curState.isBuffering)) {
+                if (track == null || !isExoPlayerInitialized || (!exoPlayer.isPlaying && !curState.isBuffering)) {
                     // Zero idle wakeups when paused/stopped — resume reactively on playback change
                     _state.first { s -> s.currentTrack != null && (s.isPlaying || s.isBuffering) }
                     curState = _state.value
                     track = curState.currentTrack
                 }
-                if (track != null && (exoPlayer.isPlaying || curState.isBuffering)) {
+                if (track != null && isExoPlayerInitialized && (exoPlayer.isPlaying || curState.isBuffering)) {
                     val rawPos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val sinceSeekMs = SystemClock.elapsedRealtime() - lastSeekTimestampMs
                     val holdSeekPos = sinceSeekMs <= 25_000L && lastSeekTargetMs > 1_500L && (
@@ -1803,10 +1803,11 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
         val p = pitch.coerceIn(0.5f, 2.0f)
         val cur = _state.value
         if (cur.playbackSpeed == s && cur.playbackPitch == p) return
+        _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
         if (isExoPlayerInitialized) {
+            applyAudioOffloadPolicy(exoPlayer)
             exoPlayer.playbackParameters = PlaybackParameters(s, p)
         }
-        _state.update { it.copy(playbackSpeed = s, playbackPitch = p) }
     }
 
     fun applyEqualizerPreset(preset: EqualizerPreset) {
@@ -2389,8 +2390,14 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
             state.eqBands.any { kotlin.math.abs(it) >= 0.05f }
     }
 
+    internal fun shouldDisableAudioOffload(state: PlaybackState = _state.value): Boolean {
+        return hasActiveEqualizerAdjustments(state) ||
+            kotlin.math.abs(state.playbackSpeed - 1.0f) >= 0.02f ||
+            kotlin.math.abs(state.playbackPitch - 1.0f) >= 0.02f
+    }
+
     private fun applyAudioOffloadPolicy(player: ExoPlayer) {
-        val offloadMode = if (hasActiveEqualizerAdjustments()) {
+        val offloadMode = if (shouldDisableAudioOffload()) {
             androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
         } else {
             androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED

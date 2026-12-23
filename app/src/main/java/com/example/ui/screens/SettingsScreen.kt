@@ -537,6 +537,7 @@ fun SettingsScreen(
 
         // 5. App Info Footer
         item(key = "section_build_info") {
+            val perfProfile = com.example.util.LocalPerformanceProfile.current
             SettingsSectionCard(
                 title = "Owner's Vibe Engine",
                 icon = Icons.Rounded.Bolt
@@ -553,9 +554,19 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Unified high-definition audio engine with background media controls",
+                            text = "Engines: YouTube Music · JioSaavn 320K · SoundCloud v2 · Audius · Deezer",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (perfProfile.isLowRamDevice) {
+                                "Optimization: Low-RAM Battery Mode active (reduced GPU & frame overhead)"
+                            } else {
+                                "Optimization: High-Performance Fluid Mode active"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Spacer(Modifier.width(10.dp))

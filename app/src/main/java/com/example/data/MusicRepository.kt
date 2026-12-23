@@ -29,6 +29,7 @@ import com.example.data.remote.LibreTubeLocalExtractor
 import com.example.data.remote.MusicCatalogSearchClient
 import com.example.data.remote.PipedApiService
 import com.example.data.remote.SaavnApiClient
+import com.example.data.remote.SoundCloudApiClient
 import com.example.data.remote.YouTubeMusicInnerTubeClient
 import com.example.data.remote.YouTubeVideoClient
 import com.example.data.remote.toDomain
@@ -206,6 +207,11 @@ class MusicRepository(
                     withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
                         val videoId = BotBypassAudioResolver.extractVideoId(seed)
                         when {
+                            seed.source == TrackSource.SOUNDCLOUD || seed.id.startsWith("sc_") -> {
+                                runSuspendCatching {
+                                    SoundCloudApiClient.fetchRelatedTracks(seed.id, limit = 14)
+                                }.getOrDefault(emptyList())
+                            }
                             seed.source == TrackSource.CATALOG_HD && seed.artistId.startsWith("dz_artist_") -> {
                                 runSuspendCatching {
                                     MusicCatalogSearchClient.fetchDeezerRelatedTracks(seed.artistId, seed.title)
@@ -310,9 +316,16 @@ class MusicRepository(
                     withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                         runSuspendCatching {
                             val host = audiusHost()
-                            audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 16)
+                            audiusApi.getUndergroundTrending("$host/v1/tracks/trending/underground", limit = 14)
                                 .data.orEmpty().mapNotNull { it.toDomain(host) }
                                 .filter { it.durationSeconds == 0 || it.durationSeconds >= 95 }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val scJob = async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching {
+                            SoundCloudApiClient.fetchTrendingTracks(genre = "Electronic", kind = "trending", limit = 14)
                         }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
@@ -328,14 +341,80 @@ class MusicRepository(
                 } else {
                     audiusJob.await()
                 }
+                val sc = if (ytm.size + saavn.size >= 12) {
+                    withTimeoutOrNull(450L) { scJob.await() }.orEmpty().also { scJob.cancel() }
+                } else {
+                    scJob.await()
+                }
 
-                val blended = interleaveAndDedupeTracks(listOf(ytm, saavn, audius))
+                val blended = interleaveAndDedupeTracks(listOf(ytm, saavn, sc, audius))
                 blended.ifEmpty {
                     runSuspendCatching { LibreTubeLocalExtractor.fetchUndergroundTracks() }.getOrDefault(emptyList())
                 }.take(24)
             }
             AppCacheManager.putUnderground(cacheKey, result)
             result
+        }
+    }
+
+    /**
+     * Fetches a smart cross-engine Vibe Quick-Mix (e.g., Focus & Lo-Fi, Workout Boost, Late Night Chill)
+     * blending YouTube Music, JioSaavn studio tracks, and SoundCloud open mixes with fast LRU caching.
+     */
+    suspend fun fetchVibeMixTracks(
+        vibeId: String,
+        queryHint: String,
+        scGenreHint: String? = null
+    ): Result<List<Track>> = withContext(Dispatchers.IO) {
+        runSuspendCatching {
+            val cleanVibe = vibeId.trim()
+            val cacheKey = "vibe_mix_v1|$cleanVibe"
+            AppCacheManager.getSearchTracks(cacheKey)?.let { return@runSuspendCatching it }
+
+            val mixed = coroutineScope {
+                val ytmJob = async {
+                    withTimeoutOrNull(ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching {
+                            YouTubeMusicInnerTubeClient.searchTracksPage(
+                                query = queryHint,
+                                requireFullLength = true
+                            )?.tracks.orEmpty()
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val saavnJob = async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching {
+                            SaavnApiClient.searchTracks(
+                                query = queryHint,
+                                genreLabel = cleanVibe,
+                                requireFullLength = true,
+                                count = 12
+                            )
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val scJob = async {
+                    withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
+                        runSuspendCatching {
+                            if (!scGenreHint.isNullOrBlank()) {
+                                SoundCloudApiClient.fetchTrendingTracks(genre = scGenreHint, kind = "top", limit = 12)
+                            } else {
+                                SoundCloudApiClient.searchTracks(query = queryHint, limit = 12, requireFullLength = true)
+                            }
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+
+                val ytm = ytmJob.await()
+                val saavn = withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty()
+                val sc = withTimeoutOrNull(SECONDARY_GRACE_MS) { scJob.await() }.orEmpty()
+                interleaveAndDedupeTracks(listOf(ytm, saavn, sc)).take(20)
+            }
+            if (mixed.isNotEmpty()) {
+                AppCacheManager.putSearchTracks(cacheKey, mixed)
+            }
+            mixed
         }
     }
 
@@ -523,7 +602,7 @@ class MusicRepository(
                         }.orEmpty()
                     }
 
-                    // Other APIs (India-first JioSaavn + Apple Music + Deezer) fetched lightly ONLY for 1-2 bonus songs
+                    // Other APIs (India-first JioSaavn + Apple Music + Deezer + SoundCloud) fetched lightly ONLY for 1-2 bonus songs
                     val otherJob = async {
                         withTimeoutOrNull(SECONDARY_ENGINE_TIMEOUT_MS) {
                             val saavnJob = async {
@@ -548,7 +627,12 @@ class MusicRepository(
                                     MusicCatalogSearchClient.searchDeezerTracks(cleanQuery, page = page, limit = 6)
                                 }.getOrDefault(emptyList())
                             }
-                            dedupeTracks(saavnJob.await() + itunesJob.await() + dzJob.await())
+                            val scJob = async {
+                                runSuspendCatching {
+                                    SoundCloudApiClient.searchTracks(cleanQuery, page = page, limit = 8, requireFullLength = true)
+                                }.getOrDefault(emptyList())
+                            }
+                            dedupeTracks(saavnJob.await() + itunesJob.await() + dzJob.await() + scJob.await())
                                 .filter { it.durationSeconds == 0 || it.durationSeconds >= 100 }
                         }.orEmpty()
                     }
@@ -662,8 +746,14 @@ class MusicRepository(
                             .getOrDefault(emptyList())
                     }.orEmpty()
                 }
+                val scJob = async {
+                    withTimeoutOrNull(4_500L) {
+                        runSuspendCatching { SoundCloudApiClient.searchArtists(cleanQuery, limit = 4) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                }
 
-                ytmJob.await() to dedupeArtists(saavnJob.await() + deezerJob.await())
+                ytmJob.await() to dedupeArtists(saavnJob.await() + deezerJob.await() + scJob.await())
             }
 
             // Preserve YouTube Music's exact artist order first, with up to 2 unique bonus artists at the end
@@ -709,8 +799,14 @@ class MusicRepository(
                             .getOrDefault(emptyList())
                     }.orEmpty()
                 }
+                val scJob = async {
+                    withTimeoutOrNull(4_500L) {
+                        runSuspendCatching { SoundCloudApiClient.searchPlaylists(cleanQuery, limit = 4) }
+                            .getOrDefault(emptyList())
+                    }.orEmpty()
+                }
 
-                ytmJob.await() to dedupePlaylists(saavnJob.await() + deezerJob.await())
+                ytmJob.await() to dedupePlaylists(saavnJob.await() + deezerJob.await() + scJob.await())
             }
 
             // Preserve YouTube Music's exact playlist order first, with up to 2 unique bonus playlists at the end
@@ -817,6 +913,7 @@ class MusicRepository(
             TrackSource.YOUTUBE_MUSIC -> score += 32
             TrackSource.CATALOG_HD -> score += 22
             TrackSource.SAAVN_HD -> score += 16
+            TrackSource.SOUNDCLOUD -> score += 10
             TrackSource.AUDIUS -> score += 4
             else -> Unit
         }
@@ -936,6 +1033,7 @@ class MusicRepository(
                             YouTubeMusicInnerTubeClient.fetchArtistDetail(artistId, fallbackName)
                         }
                     }
+                    TrackSource.SOUNDCLOUD -> SoundCloudApiClient.fetchArtistDetail(artistId, fallbackName)
                     TrackSource.AUDIUS, TrackSource.LOCAL -> {
                         val host = audiusHost()
                         val user = audiusApi.getUser("$host/v1/users/$artistId").data?.toDomain()
@@ -1002,6 +1100,7 @@ class MusicRepository(
                         YouTubeMusicInnerTubeClient.fetchPlaylistTracks(playlistId)
                     }
                 }
+                TrackSource.SOUNDCLOUD -> SoundCloudApiClient.fetchPlaylistTracks(playlistId)
                 TrackSource.AUDIUS, TrackSource.LOCAL -> {
                     val host = audiusHost()
                     audiusApi.getPlaylistTracks("$host/v1/playlists/$playlistId/tracks")

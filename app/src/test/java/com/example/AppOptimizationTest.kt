@@ -129,5 +129,83 @@ class AppOptimizationTest {
                 AudioFormatPreference.AUTO
             )
         )
+
+        BotBypassAudioResolver.clearAllCachedStreams()
+        assertFalse(
+            BotBypassAudioResolver.isStreamCached(
+                ytTrack,
+                AudioQualityPreference.HIGH,
+                AudioFormatPreference.AUTO
+            )
+        )
+    }
+
+    @Test
+    fun soundCloudApiClient_parsesFullTracksAndFiltersGoPlusSnippets() {
+        val fullJson = org.json.JSONObject(
+            """
+            {
+              "id": 987654321,
+              "title": "Midnight Breeze (Original Mix)",
+              "duration": 215000,
+              "genre": "Electronic",
+              "policy": "ALLOW",
+              "streamable": true,
+              "artwork_url": "https://i1.sndcdn.com/artworks-abc-large.jpg",
+              "playback_count": 42000,
+              "likes_count": 1500,
+              "track_authorization": "auth_token_123",
+              "user": {
+                "id": 112233,
+                "username": "Luna Beats",
+                "permalink": "lunabeats"
+              },
+              "media": {
+                "transcodings": [
+                  {
+                    "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:987654321/stream/progressive",
+                    "preset": "mp3_0_1",
+                    "snipped": false,
+                    "quality": "sq",
+                    "format": { "protocol": "progressive", "mime_type": "audio/mpeg" }
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        val parsed = com.example.data.remote.SoundCloudApiClient.parseTrackJsonForTest(fullJson)
+        assertTrue(parsed != null)
+        assertTrue(parsed!!.id == "sc_987654321")
+        assertTrue(parsed.source == TrackSource.SOUNDCLOUD)
+        assertTrue(parsed.streamUrl == "sc://987654321")
+        assertTrue(parsed.artworkUrl == "https://i1.sndcdn.com/artworks-abc-t500x500.jpg")
+        assertTrue(BotBypassAudioResolver.extractVideoId(parsed).isEmpty())
+        assertTrue(com.example.data.remote.SoundCloudApiClient.extractTrackId(parsed) == "987654321")
+
+        val snippedJson = org.json.JSONObject(
+            """
+            {
+              "id": 555666777,
+              "title": "Go+ 30s Preview",
+              "duration": 210000,
+              "policy": "SNIP",
+              "streamable": true,
+              "media": {
+                "transcodings": [
+                  {
+                    "url": "https://api-v2.soundcloud.com/media/soundcloud:tracks:555666777/stream/hls",
+                    "preset": "mp3_0_0",
+                    "snipped": true,
+                    "quality": "sq",
+                    "format": { "protocol": "hls", "mime_type": "audio/mpeg" }
+                  }
+                ]
+              }
+            }
+            """.trimIndent()
+        )
+        val rejected = com.example.data.remote.SoundCloudApiClient.parseTrackJsonForTest(snippedJson)
+        assertTrue(rejected == null)
     }
 }
