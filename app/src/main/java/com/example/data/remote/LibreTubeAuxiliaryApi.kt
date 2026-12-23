@@ -19,6 +19,8 @@ private const val AUX_TAG = "LibreTubeAux"
 object LibreTubeAuxiliaryApi {
 
     private val lrcTimeRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]""")
+    private val enhancedWordTimeRegex = Regex("""<\d{1,2}:\d{2}(?:\.\d{1,3})?>""")
+    private val lyricsCache = object : android.util.LruCache<String, TrackLyrics>(48) {}
 
     fun fetchSponsorBlockSegments(videoId: String): List<SponsorSegment> {
         if (videoId.isBlank()) return emptyList()
@@ -57,11 +59,68 @@ object LibreTubeAuxiliaryApi {
         }.getOrDefault(emptyList())
     }
 
-    fun fetchLyrics(title: String, artist: String, durationSeconds: Int): TrackLyrics? {
+    fun fetchLyrics(
+        title: String,
+        artist: String,
+        durationSeconds: Int,
+        trackId: String? = null
+    ): TrackLyrics? {
         val cleanTitle = BotBypassAudioResolver.cleanMusicTitle(title)
         val cleanArtist = BotBypassAudioResolver.cleanArtistName(artist)
         if (cleanTitle.isBlank()) return null
 
+        val cacheKey = "${cleanTitle.lowercase()}|${cleanArtist.lowercase()}|$durationSeconds"
+        lyricsCache.get(cacheKey)?.let { return it }
+
+        val resolved = fetchFromLrcLib(cleanTitle, cleanArtist, durationSeconds)
+            ?: fetchFromSaavnIfEligible(trackId)
+            ?: fetchFromLyricsOvh(cleanTitle, cleanArtist)
+
+        if (resolved != null) {
+            lyricsCache.put(cacheKey, resolved)
+        }
+        return resolved
+    }
+
+    private fun fetchFromSaavnIfEligible(trackId: String?): TrackLyrics? {
+        val id = trackId?.trim().orEmpty()
+        if (!id.startsWith("sv_")) return null
+        val plain = SaavnApiClient.fetchLyrics(id) ?: return null
+        return TrackLyrics(syncedLines = emptyList(), plainLyrics = plain, isSynced = false)
+    }
+
+    internal fun parseLyricsOvhJsonForTest(jsonBody: String): TrackLyrics? {
+        return try {
+            val obj = JSONObject(jsonBody)
+            val plain = obj.optString("lyrics").replace("\r\n", "\n").trim()
+            if (plain.isBlank()) null else TrackLyrics(
+                syncedLines = emptyList(),
+                plainLyrics = plain,
+                isSynced = false
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchFromLyricsOvh(cleanTitle: String, cleanArtist: String): TrackLyrics? {
+        if (cleanArtist.isBlank()) return null
+        return try {
+            val encodedArtist = URLEncoder.encode(cleanArtist, "UTF-8").replace("+", "%20")
+            val encodedTitle = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
+            val url = "https://api.lyrics.ovh/v1/$encodedArtist/$encodedTitle"
+            val req = Request.Builder().url(url).build()
+            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                parseLyricsOvhJsonForTest(body)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchFromLrcLib(cleanTitle: String, cleanArtist: String, durationSeconds: Int): TrackLyrics? {
         val client = NetworkModule.fastProbeHttpClient
 
         // 1. Exact match endpoint
@@ -136,12 +195,17 @@ object LibreTubeAuxiliaryApi {
         }
     }
 
+    internal fun parseLrcTextForTest(lrc: String): List<LyricLine> = parseLrcText(lrc)
+
     private fun parseLrcText(lrc: String): List<LyricLine> {
         val lines = mutableListOf<LyricLine>()
         for (rawLine in lrc.lines()) {
             val matches = lrcTimeRegex.findAll(rawLine).toList()
             if (matches.isEmpty()) continue
-            val text = rawLine.replace(lrcTimeRegex, "").trim()
+            val text = rawLine
+                .replace(lrcTimeRegex, "")
+                .replace(enhancedWordTimeRegex, "")
+                .trim()
             if (text.isBlank()) continue
             for (match in matches) {
                 val min = match.groupValues[1].toLongOrNull() ?: 0L

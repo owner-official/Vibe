@@ -38,12 +38,12 @@ jobs:
               -dname "CN=Sonora CI, OU=Mobile, O=Sonora, L=Cloud, S=CA, C=US"
           fi
 
-      - name: Compile R8-Minified & Resource-Shrunk Release APK
+      - name: Run Unit Tests & Compile R8-Minified Release APK
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
-        run: gradle :app:assembleRelease --stacktrace
+        run: gradle :app:testDebugUnitTest :app:assembleRelease --stacktrace
 
       - name: Upload R8 Release APK Artifact
         uses: actions/upload-artifact@v4
