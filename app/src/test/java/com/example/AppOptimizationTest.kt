@@ -88,12 +88,12 @@ class AppOptimizationTest {
     @Test
     fun artworkUrlHelper_midResTierAvoidsDownloading1080pForLowRamPlayer() {
         val helper = com.example.util.ArtworkUrlHelper
-        assertTrue(helper.upgrade("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg", targetMaxPx = 640).contains("sddefault.jpg"))
-        assertTrue(helper.upgrade("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg", targetMaxPx = 1080).contains("maxresdefault.jpg"))
-        assertTrue(helper.upgrade("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", targetMaxPx = 640).contains("w600-h600"))
-        assertTrue(helper.upgrade("https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg", targetMaxPx = 640).contains("600x600bb."))
-        assertTrue(helper.upgrade("https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg").contains("800x800bb."))
-        assertTrue(helper.upgrade("https://e-cdns-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg", targetMaxPx = 640).contains("/500x500-"))
+        assertTrue(helper.upgrade("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg", targetMaxPx = 640).orEmpty().contains("sddefault.jpg"))
+        assertTrue(helper.upgrade("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg", targetMaxPx = 1080).orEmpty().contains("maxresdefault.jpg"))
+        assertTrue(helper.upgrade("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj", targetMaxPx = 640).orEmpty().contains("w600-h600"))
+        assertTrue(helper.upgrade("https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg", targetMaxPx = 640).orEmpty().contains("600x600bb."))
+        assertTrue(helper.upgrade("https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg").orEmpty().contains("800x800bb."))
+        assertTrue(helper.upgrade("https://e-cdns-images.dzcdn.net/images/cover/abc/1000x1000-000000-80-0-0.jpg", targetMaxPx = 640).orEmpty().contains("/500x500-"))
     }
 
     @Test
