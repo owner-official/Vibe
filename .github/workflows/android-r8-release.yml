@@ -90,8 +90,8 @@ jobs:
       - name: Run Debug Unit Tests
         run: |
           set -o pipefail
-          gradle :app:kspDebugKotlin --no-daemon --stacktrace 2>&1 | tee unit-test.log
-          gradle :app:testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee -a unit-test.log
+          gradle :app:kspDebugKotlin --no-daemon 2>&1 | tee unit-test.log
+          gradle :app:testDebugUnitTest --no-daemon 2>&1 | tee -a unit-test.log
 
       - name: Report Unit Test Failure Tail
         if: failure() && github.event_name == 'pull_request'
@@ -101,7 +101,9 @@ jobs:
           {
             echo "### Unit Tests Failed"
             echo '```'
-            tail -n 80 unit-test.log || true
+            grep -n -E "FAILURE:|What went wrong:|Caused by:|FAILED|e: " -A 6 unit-test.log | head -n 90 || true
+            echo "--- TAIL ---"
+            tail -n 40 unit-test.log || true
             echo '```'
           } > test-err.md
           gh pr comment "${{ github.event.pull_request.number }}" --body-file test-err.md || true
