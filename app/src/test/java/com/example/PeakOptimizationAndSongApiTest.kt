@@ -49,7 +49,8 @@ class PeakOptimizationAndSongApiTest {
         assertEquals("Blinding Lights", track.title)
         assertEquals("The Weeknd", track.artistName)
         assertEquals(200, track.durationSeconds)
-        assertEquals(TrackSource.SAAVN_HD, track.source)
+        assertEquals(TrackSource.CATALOG_HD, track.source)
+        assertEquals("catalog://deezer/987654321", track.streamUrl)
         assertTrue(track.artworkUrl.orEmpty().startsWith("https://"))
     }
 
@@ -79,6 +80,7 @@ class PeakOptimizationAndSongApiTest {
         assertEquals("Global Top 50", pl.name)
         assertEquals("Deezer Editors", pl.creatorName)
         assertEquals(50, pl.trackCount)
+        assertEquals(TrackSource.CATALOG_HD, pl.source)
     }
 
     @Test
@@ -122,12 +124,14 @@ class PeakOptimizationAndSongApiTest {
         val tracks = MusicCatalogSearchClient.parseItunesRssTopSongsJson(payload)
         assertEquals(1, tracks.size)
         val track = tracks.first()
-        assertEquals("it_17200011", track.id)
+        assertEquals("it_trk_17200011", track.id)
         assertEquals("Levitating", track.title)
         assertEquals("Dua Lipa", track.artistName)
         assertEquals("Pop", track.genre)
         assertEquals(203, track.durationSeconds)
-        assertTrue(track.artworkUrl.orEmpty().contains("600x600") || track.artworkUrl.orEmpty().contains("100x100"))
+        assertEquals("catalog://itunes/17200011", track.streamUrl)
+        assertEquals(TrackSource.CATALOG_HD, track.source)
+        assertTrue(track.artworkUrl.orEmpty().contains("800x800bb") || track.artworkUrl.orEmpty().contains("600x600"))
     }
 
     @Test

@@ -411,7 +411,7 @@ object MusicCatalogSearchClient {
                     coverUrl = cover,
                     bio = "Charting Artist",
                     isVerified = true,
-                    source = TrackSource.SAAVN_HD
+                    source = TrackSource.CATALOG_HD
                 )
             )
         }
@@ -447,7 +447,7 @@ object MusicCatalogSearchClient {
                     artworkUrl = art,
                     trackCount = obj.optInt("nb_tracks", 0),
                     isAlbum = false,
-                    source = TrackSource.SAAVN_HD
+                    source = TrackSource.CATALOG_HD
                 )
             )
         }
@@ -499,17 +499,17 @@ object MusicCatalogSearchClient {
             val durationSec = (durationMs / 1000L).toInt().coerceAtLeast(0)
             out.add(
                 Track(
-                    id = "it_$id",
+                    id = "it_trk_$id",
                     title = title,
                     artistId = "",
                     artistName = artist,
                     artworkUrl = artwork,
-                    streamUrl = "",
+                    streamUrl = "catalog://itunes/$id",
                     durationSeconds = durationSec,
                     genre = genre,
                     playCount = ((entries.length() - i) * 100_000L),
                     isLocal = false,
-                    source = TrackSource.SAAVN_HD
+                    source = TrackSource.CATALOG_HD
                 )
             )
         }
