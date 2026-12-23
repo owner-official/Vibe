@@ -348,6 +348,24 @@ object SaavnApiClient {
         return decryptMediaUrl(enc, quality, has320)
     }
 
+    fun fetchLyrics(rawTrackId: String): String? {
+        val cleanId = rawTrackId.removePrefix("sv_").trim()
+        if (cleanId.isBlank()) return null
+        val json = getJsonObject("__call=lyrics.getLyrics&lyrics_id=${URLEncoder.encode(cleanId, "UTF-8")}")
+            ?: return null
+        val rawLyrics = json.optString("lyrics").trim()
+        if (rawLyrics.isBlank()) return null
+        val formatted = rawLyrics
+            .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(Regex("""<[^>]+>"""), "")
+        return decodeHtml(formatted)
+            .lines()
+            .map { it.trim() }
+            .joinToString("\n")
+            .trim()
+            .takeIf { it.isNotBlank() }
+    }
+
     private fun parseOfficialSongArray(
         arr: JSONArray,
         genreLabel: String,

@@ -258,6 +258,11 @@ private fun SonoraAppRoot(viewModel: MainViewModel) {
     val libraryListState = rememberLazyListState()
 
     LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(1500L)
+        com.example.ui.player.prewarmGeminiWaveSprites()
+    }
+
+    LaunchedEffect(Unit) {
         viewModel.snackbarMessages.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }

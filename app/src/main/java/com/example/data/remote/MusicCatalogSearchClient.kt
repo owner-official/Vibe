@@ -5,6 +5,7 @@ import com.example.model.Artist
 import com.example.model.RemotePlaylist
 import com.example.model.Track
 import com.example.model.TrackSource
+import com.example.util.ArtworkUrlHelper
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -368,6 +369,169 @@ object MusicCatalogSearchClient {
             }
         }
         return suggestions.take(8)
+    }
+
+    /**
+     * Fetches global top tracks directly from Deezer's zero-key Public Chart API.
+     */
+    fun fetchDeezerChartTracks(limit: Int = 25): List<Track> {
+        val safeLimit = limit.coerceIn(5, 50)
+        val json = fetchCatalogJson("$DEEZER_BASE/chart/0/tracks?limit=$safeLimit") ?: return emptyList()
+        return parseDeezerChartTracksJson(json)
+    }
+
+    internal fun parseDeezerChartTracksJson(json: JSONObject): List<Track> {
+        val data = json.optJSONArray("data") ?: return emptyList()
+        return parseDeezerTrackArray(data)
+    }
+
+    /**
+     * Fetches charting artists from Deezer's Public Chart API.
+     */
+    fun fetchDeezerChartArtists(limit: Int = 15): List<Artist> {
+        val safeLimit = limit.coerceIn(3, 30)
+        val json = fetchCatalogJson("$DEEZER_BASE/chart/0/artists?limit=$safeLimit") ?: return emptyList()
+        val data = json.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<Artist>(data.length())
+        for (i in 0 until data.length()) {
+            val obj = data.optJSONObject(i) ?: continue
+            val id = obj.optLong("id", 0L).takeIf { it > 0L } ?: continue
+            val name = obj.optString("name").trim().ifBlank { continue }
+            val avatar = ArtworkUrlHelper.upgrade(
+                obj.optString("picture_big").ifBlank { obj.optString("picture_medium") }
+            )
+            val cover = ArtworkUrlHelper.upgrade(
+                obj.optString("picture_xl").ifBlank { obj.optString("picture_big") }
+            ) ?: avatar
+            out.add(
+                Artist(
+                    id = "dz_artist_$id",
+                    name = name,
+                    avatarUrl = avatar,
+                    coverUrl = cover,
+                    bio = "Charting Artist",
+                    isVerified = true,
+                    source = TrackSource.CATALOG_HD
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * Fetches charting curated playlists from Deezer's Public Chart API.
+     */
+    fun fetchDeezerChartPlaylists(limit: Int = 12): List<RemotePlaylist> {
+        val safeLimit = limit.coerceIn(3, 25)
+        val json = fetchCatalogJson("$DEEZER_BASE/chart/0/playlists?limit=$safeLimit") ?: return emptyList()
+        return parseDeezerChartPlaylistsJson(json)
+    }
+
+    internal fun parseDeezerChartPlaylistsJson(json: JSONObject): List<RemotePlaylist> {
+        val data = json.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<RemotePlaylist>(data.length())
+        for (i in 0 until data.length()) {
+            val obj = data.optJSONObject(i) ?: continue
+            val id = obj.optLong("id", 0L).takeIf { it > 0L } ?: continue
+            val title = obj.optString("title").trim().ifBlank { continue }
+            val user = obj.optJSONObject("user")
+            val creator = user?.optString("name")?.trim().orEmpty().ifBlank { "Deezer Editorial" }
+            val art = ArtworkUrlHelper.upgrade(
+                obj.optString("picture_big").ifBlank { obj.optString("picture_medium") }
+            )
+            out.add(
+                RemotePlaylist(
+                    id = "dz_playlist_$id",
+                    name = title,
+                    creatorName = creator,
+                    artworkUrl = art,
+                    trackCount = obj.optInt("nb_tracks", 0),
+                    isAlbum = false,
+                    source = TrackSource.CATALOG_HD
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * Fetches regional Top Songs chart from Apple's zero-key iTunes RSS JSON feed.
+     */
+    fun fetchItunesTopSongs(country: String = "IN", limit: Int = 25): List<Track> {
+        val cc = country.trim().lowercase().takeIf { it.length == 2 } ?: "in"
+        val safeLimit = limit.coerceIn(5, 50)
+        val json = fetchCatalogJson("https://itunes.apple.com/$cc/rss/topsongs/limit=$safeLimit/json")
+            ?: return emptyList()
+        return parseItunesRssTopSongsJson(json)
+    }
+
+    internal fun parseItunesRssTopSongsJson(json: JSONObject): List<Track> {
+        val feed = json.optJSONObject("feed") ?: return emptyList()
+        val entries = feed.optJSONArray("entry") ?: return emptyList()
+        val out = ArrayList<Track>(entries.length())
+        for (i in 0 until entries.length()) {
+            val entry = entries.optJSONObject(i) ?: continue
+            val id = entry.optJSONObject("id")?.optJSONObject("attributes")?.optString("im:id")
+                ?.trim()?.takeIf { it.isNotBlank() } ?: continue
+            val title = entry.optJSONObject("im:name")?.optString("label")?.trim()
+                ?.takeIf { it.isNotBlank() } ?: continue
+            val artist = entry.optJSONObject("im:artist")?.optString("label")?.trim()
+                ?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
+            val genre = entry.optJSONObject("category")?.optJSONObject("attributes")
+                ?.optString("label")?.trim().orEmpty()
+            val images = entry.optJSONArray("im:image")
+            var rawArt = ""
+            if (images != null && images.length() > 0) {
+                rawArt = images.optJSONObject(images.length() - 1)?.optString("label").orEmpty()
+            }
+            val artwork = ArtworkUrlHelper.upgrade(rawArt) ?: rawArt.takeIf { it.startsWith("http") }
+            val durationMs = entry.optJSONArray("link")?.let { links ->
+                var found = 0L
+                for (k in 0 until links.length()) {
+                    val d = links.optJSONObject(k)?.optJSONObject("im:duration")?.optString("label")?.toLongOrNull()
+                    if (d != null && d > 0L) {
+                        found = d
+                        break
+                    }
+                }
+                found
+            } ?: 0L
+            val durationSec = (durationMs / 1000L).toInt().coerceAtLeast(0)
+            out.add(
+                Track(
+                    id = "it_trk_$id",
+                    title = title,
+                    artistId = "",
+                    artistName = artist,
+                    artworkUrl = artwork,
+                    streamUrl = "catalog://itunes/$id",
+                    durationSeconds = durationSec,
+                    genre = genre,
+                    playCount = ((entries.length() - i) * 100_000L),
+                    isLocal = false,
+                    source = TrackSource.CATALOG_HD
+                )
+            )
+        }
+        return out
+    }
+
+    private fun fetchCatalogJson(url: String): JSONObject? {
+        return try {
+            val req = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json")
+                .build()
+            NetworkModule.fastProbeHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (body.isBlank() || !body.startsWith("{")) return null
+                JSONObject(body)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun parseDeezerTrackArray(

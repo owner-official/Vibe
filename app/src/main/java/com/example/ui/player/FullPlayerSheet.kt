@@ -83,6 +83,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,7 +95,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -557,8 +557,8 @@ fun FullPlayerOverlay(
                                             val centerOffset = Offset(size.width * 0.5f, size.height * 0.5f)
                                             val coverHaloBrush = Brush.radialGradient(
                                                 colorStops = arrayOf(
-                                                    0.0f to accentGlow.copy(alpha = if (playbackState.isPlaying) 0.40f else 0.18f),
-                                                    0.58f to secondaryGlow.copy(alpha = if (playbackState.isPlaying) 0.20f else 0.08f),
+                                                    0.0f to accentGlow.copy(alpha = 0.40f),
+                                                    0.58f to secondaryGlow.copy(alpha = 0.20f),
                                                     1.0f to Color.Transparent
                                                 ),
                                                 center = centerOffset,
@@ -568,7 +568,8 @@ fun FullPlayerOverlay(
                                                 drawCircle(
                                                     brush = coverHaloBrush,
                                                     radius = haloRadius,
-                                                    center = centerOffset
+                                                    center = centerOffset,
+                                                    alpha = if (playbackState.isPlaying) 1.0f else 0.45f
                                                 )
                                             }
                                         }
@@ -688,7 +689,7 @@ fun FullPlayerOverlay(
                         border = BorderStroke(0.65.dp, Color.White.copy(alpha = 0.14f)),
                         modifier = Modifier
                             .size(48.dp)
-                            .scale(likeScale)
+                            .graphicsLayer { scaleX = likeScale; scaleY = likeScale }
                             .testTag("player_like_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -877,7 +878,7 @@ fun FullPlayerOverlay(
                         interactionSource = prevInteraction,
                         modifier = Modifier
                             .size(56.dp)
-                            .scale(prevScale)
+                            .graphicsLayer { scaleX = prevScale; scaleY = prevScale }
                             .testTag("player_prev_button")
                     ) {
                         Icon(
@@ -897,7 +898,7 @@ fun FullPlayerOverlay(
                         contentColor = Color(0xFF0C0E14),
                         modifier = Modifier
                             .size(72.dp)
-                            .scale(playScale)
+                            .graphicsLayer { scaleX = playScale; scaleY = playScale }
                             .testTag("player_play_pause_button")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -932,7 +933,7 @@ fun FullPlayerOverlay(
                         interactionSource = nextInteraction,
                         modifier = Modifier
                             .size(56.dp)
-                            .scale(nextScale)
+                            .graphicsLayer { scaleX = nextScale; scaleY = nextScale }
                             .testTag("player_next_button")
                     ) {
                         Icon(
@@ -1210,15 +1211,20 @@ private fun LiveProgressTimestampText(
     scrubFractionState: State<Float>,
     color: Color
 ) {
-    val prog = progressState.value
-    val effectiveDurationMs = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
-    val displayPosMs = if (isScrubbingState.value) {
-        (scrubFractionState.value * effectiveDurationMs.coerceAtLeast(1L).toFloat()).toLong()
-    } else {
-        prog.positionMs
+    val displaySec by remember(progressState, isScrubbingState, scrubFractionState, fallbackDurationMs) {
+        derivedStateOf {
+            val prog = progressState.value
+            val effectiveDurationMs = prog.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+            val displayPosMs = if (isScrubbingState.value) {
+                (scrubFractionState.value * effectiveDurationMs.coerceAtLeast(1L).toFloat()).toLong()
+            } else {
+                prog.positionMs
+            }
+            (displayPosMs / 1000L).coerceAtLeast(0L)
+        }
     }
     Text(
-        text = formatMillis(displayPosMs),
+        text = formatMillis(displaySec * 1000L),
         style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
         color = color
     )
@@ -1230,9 +1236,14 @@ private fun LiveDurationText(
     fallbackDurationMs: Long,
     color: Color
 ) {
-    val effectiveDurationMs = progressState.value.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val durationSec by remember(progressState, fallbackDurationMs) {
+        derivedStateOf {
+            val effectiveDurationMs = progressState.value.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+            (effectiveDurationMs / 1000L).coerceAtLeast(0L)
+        }
+    }
     Text(
-        text = formatMillis(effectiveDurationMs),
+        text = formatMillis(durationSec * 1000L),
         style = com.example.ui.theme.NumericReadoutStyle.copy(fontSize = 12.sp),
         color = color
     )

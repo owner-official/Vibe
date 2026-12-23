@@ -7,6 +7,10 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   build-r8-apk:
     runs-on: ubuntu-latest
@@ -43,7 +47,22 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || 'android' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'android' }}
-        run: gradle :app:assembleRelease --stacktrace
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --stacktrace 2>&1 | tee release-build.log
+
+      - name: Report Release Build Failure Tail
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Release Build Failed"
+            echo '```'
+            tail -n 80 release-build.log || true
+            echo '```'
+          } > release-err.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file release-err.md || true
 
       - name: Upload R8 Release APK Artifact
         uses: actions/upload-artifact@v4
@@ -51,3 +70,49 @@ jobs:
           name: sonora-r8-release-apk
           path: app/build/outputs/apk/release/*.apk
           retention-days: 14
+
+  unit-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Robolectric Maven artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-
+
+      - name: Run Debug Unit Tests
+        run: |
+          set -o pipefail
+          gradle :app:kspDebugKotlin --no-daemon 2>&1 | tee unit-test.log
+          JAVA_TOOL_OPTIONS="-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2" \
+            gradle :app:testDebugUnitTest --no-daemon 2>&1 | tee -a unit-test.log
+
+      - name: Report Unit Test Failure Tail
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "### Unit Tests Failed"
+            echo '```'
+            grep -n -E "FAILURE:|What went wrong:|Caused by:|FAILED|e: " -A 6 unit-test.log | head -n 90 || true
+            echo "--- TAIL ---"
+            tail -n 40 unit-test.log || true
+            echo '```'
+          } > test-err.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file test-err.md || true

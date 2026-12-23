@@ -140,6 +140,12 @@ private class VirtualWaveEnvelope(
  * `Path`s or running live `RenderEffect` blur, AND produces genuinely soft, photorealistic
  * Gaussian ocean bloom with silky subsurface scattering!
  */
+internal suspend fun prewarmGeminiWaveSprites() {
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+        OceanWaveSprites.prewarm()
+    }
+}
+
 private object OceanWaveSprites {
     @Volatile
     private var domeHaloBmp: ImageBitmap? = null
@@ -149,6 +155,13 @@ private object OceanWaveSprites {
     private var backWaveBmp: ImageBitmap? = null
     @Volatile
     private var glintBmp: ImageBitmap? = null
+
+    fun prewarm() {
+        domeHalo()
+        waveCrest()
+        backWave()
+        glint()
+    }
 
     fun domeHalo(): ImageBitmap = domeHaloBmp ?: synchronized(this) {
         domeHaloBmp ?: bakeSemicircleDomeHalo().also { domeHaloBmp = it }

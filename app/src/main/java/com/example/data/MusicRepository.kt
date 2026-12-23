@@ -266,6 +266,25 @@ class MusicRepository(
                     }.orEmpty()
                 }
 
+                val scJob = async {
+                    runCatching { SoundCloudApiClient.fetchTrendingTracks(genre = genre, limit = 15) }
+                        .getOrDefault(emptyList())
+                }
+                val deezerJob = async {
+                    runCatching {
+                        if (genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) || genre.equals("Trending", ignoreCase = true)) {
+                            MusicCatalogSearchClient.fetchDeezerChartTracks(limit = 20)
+                        } else emptyList()
+                    }.getOrDefault(emptyList())
+                }
+                val itunesJob = async {
+                    runCatching {
+                        if (genre.isNullOrBlank() || genre.equals("All", ignoreCase = true) || genre.equals("Trending", ignoreCase = true)) {
+                            MusicCatalogSearchClient.fetchItunesTopSongs(country = "IN", limit = 20)
+                        } else emptyList()
+                    }.getOrDefault(emptyList())
+                }
+
                 val ytm = ytmJob.await()
                 val saavn = if (ytm.size >= 8) {
                     withTimeoutOrNull(SECONDARY_GRACE_MS) { saavnJob.await() }.orEmpty().also { saavnJob.cancel() }
@@ -277,10 +296,14 @@ class MusicRepository(
                 } else {
                     audiusJob.await()
                 }
+                val needMoreCharts = (ytm.size + saavn.size + audius.size) < 12
+                val sc = if (needMoreCharts) scJob.await() else withTimeoutOrNull(300L) { scJob.await() }.orEmpty().also { scJob.cancel() }
+                val deezer = if (needMoreCharts) deezerJob.await() else withTimeoutOrNull(300L) { deezerJob.await() }.orEmpty().also { deezerJob.cancel() }
+                val itunes = if (needMoreCharts) itunesJob.await() else withTimeoutOrNull(300L) { itunesJob.await() }.orEmpty().also { itunesJob.cancel() }
 
                 // YouTube Music first so charts & trending feel identical to YouTube Music!
                 val primaryMix = interleaveAndDedupeTracks(
-                    listOf(ytm, saavn, audius)
+                    listOf(ytm, saavn, audius, deezer, itunes, sc)
                 )
                 if (primaryMix.isNotEmpty()) {
                     primaryMix.take(36)
@@ -1253,7 +1276,7 @@ class MusicRepository(
     }
 
     suspend fun fetchTrackLyrics(track: Track): TrackLyrics? = withContext(Dispatchers.IO) {
-        LibreTubeAuxiliaryApi.fetchLyrics(track.title, track.artistName, track.durationSeconds)
+        LibreTubeAuxiliaryApi.fetchLyrics(track.title, track.artistName, track.durationSeconds, trackId = track.id)
     }
 
     suspend fun fetchRelatedRadioTracks(

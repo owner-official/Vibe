@@ -2204,8 +2204,10 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 return@launch
             }
 
-            // Stop any previous stream BEFORE swapping HTTP headers so old requests never inherit new headers
-            exoPlayer.stop()
+            // Stop any active previous stream BEFORE swapping HTTP headers so old requests never inherit new headers
+            if (exoPlayer.playbackState != Player.STATE_IDLE) {
+                exoPlayer.stop()
+            }
             isPlayerLoadedWithVideoSource = false
             bufferingStartedAtMs = 0L
             totalVideoBufferingStartedAtMs = 0L
