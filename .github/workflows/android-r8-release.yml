@@ -7,6 +7,10 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: write
+
 jobs:
   build-r8-apk:
     runs-on: ubuntu-latest
@@ -86,7 +90,8 @@ jobs:
       - name: Run Debug Unit Tests
         run: |
           set -o pipefail
-          gradle :app:testDebugUnitTest -Pkotlin.compiler.execution.strategy=daemon --no-parallel --stacktrace 2>&1 | tee unit-test.log
+          gradle :app:kspDebugKotlin --no-daemon --stacktrace 2>&1 | tee unit-test.log
+          gradle :app:testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee -a unit-test.log
 
       - name: Report Unit Test Failure Tail
         if: failure() && github.event_name == 'pull_request'
