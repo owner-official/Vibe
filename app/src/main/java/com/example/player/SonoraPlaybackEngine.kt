@@ -911,13 +911,16 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                     val bufferedPos = exoPlayer.bufferedPosition.coerceAtLeast(pos)
                     val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET && it > 0L }
                         ?: (track.durationSeconds * 1000L)
-                    val prevProg = _progressState.value
-                    if (prevProg.positionMs != pos || prevProg.bufferedPositionMs != bufferedPos || prevProg.durationMs != dur) {
-                        _progressState.value = com.example.viewmodel.PlaybackProgress(
-                            positionMs = pos,
-                            bufferedPositionMs = bufferedPos,
-                            durationMs = dur
-                        )
+                    val hasProgressObserver = _progressState.subscriptionCount.value > 0
+                    if (hasProgressObserver) {
+                        val prevProg = _progressState.value
+                        if (prevProg.positionMs != pos || prevProg.bufferedPositionMs != bufferedPos || prevProg.durationMs != dur) {
+                            _progressState.value = com.example.viewmodel.PlaybackProgress(
+                                positionMs = pos,
+                                bufferedPositionMs = bufferedPos,
+                                durationMs = dur
+                            )
+                        }
                     }
                     if (curState.durationMs != dur) {
                         _state.update {
@@ -1044,16 +1047,34 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                             skippedSegmentUuids.add(hit.uuid)
                             val targetMs = if (dur > 0L && hit.endMs >= dur - 800L) dur else hit.endMs
                             exoPlayer.seekTo(targetMs)
-                            _progressState.value = _progressState.value.copy(positionMs = targetMs, durationMs = dur)
+                            if (hasProgressObserver) {
+                                _progressState.value = _progressState.value.copy(positionMs = targetMs, durationMs = dur)
+                            }
                             onStreamFallbackNotice?.invoke("SponsorBlock skipped ${hit.displayLabel}")
                         }
                     }
-                    val hasProgressObserver = _progressState.subscriptionCount.value > 0
+
                     val tickDelayMs = when {
-                        exoPlayer.playbackState == Player.STATE_BUFFERING -> if (perfProfile.isLowRamDevice) 500L else 350L
-                        !hasProgressObserver -> if (perfProfile.isLowRamDevice) 2_500L else 2_000L
-                        perfProfile.isLowRamDevice -> 450L
-                        else -> 300L
+                        exoPlayer.playbackState == Player.STATE_BUFFERING -> if (perfProfile.isLowRamDevice) 550L else 350L
+                        !hasProgressObserver -> {
+                            val maxSleep = perfProfile.backgroundTickerMaxMs
+                            val toWarmupMs = if (dur > 22_000L && pos < dur - 22_000L) {
+                                (dur - 22_000L) - pos
+                            } else {
+                                maxSleep
+                            }
+                            val toNextSponsorMs = if (sponsorBlockEnabled && curState.sponsorSegments.isNotEmpty()) {
+                                curState.sponsorSegments
+                                    .asSequence()
+                                    .filter { !skippedSegmentUuids.contains(it.uuid) && it.startMs > pos }
+                                    .minOfOrNull { it.startMs - pos }
+                                    ?: maxSleep
+                            } else {
+                                maxSleep
+                            }
+                            minOf(maxSleep, toWarmupMs, toNextSponsorMs).coerceIn(300L, maxSleep)
+                        }
+                        else -> perfProfile.playerProgressTickMs
                     }
                     delay(tickDelayMs)
                 } else {
@@ -2509,7 +2530,8 @@ class SonoraPlaybackEngine private constructor(private val appContext: Context) 
                 audioQuality = prefs.audioQuality,
                 audioFormat = prefs.audioFormat,
                 proxyPipedStreams = prefs.proxyPipedStreams,
-                isDownloaded = false
+                isDownloaded = false,
+                allowHeavyFallback = !perfProfile.isLowRamDevice
             )
         }
     }

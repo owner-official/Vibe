@@ -140,9 +140,9 @@ private class VirtualWaveEnvelope(
  * `Path`s or running live `RenderEffect` blur, AND produces genuinely soft, photorealistic
  * Gaussian ocean bloom with silky subsurface scattering!
  */
-internal suspend fun prewarmGeminiWaveSprites() {
+internal suspend fun prewarmGeminiWaveSprites(lowMemory: Boolean = false) {
     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-        OceanWaveSprites.prewarm()
+        OceanWaveSprites.prewarm(lowMemory)
     }
 }
 
@@ -156,46 +156,47 @@ private object OceanWaveSprites {
     @Volatile
     private var glintBmp: ImageBitmap? = null
 
-    fun prewarm() {
-        domeHalo()
-        waveCrest()
-        backWave()
-        glint()
+    fun prewarm(lowMemory: Boolean = false) {
+        domeHalo(lowMemory)
+        waveCrest(lowMemory)
+        backWave(lowMemory)
+        glint(lowMemory)
     }
 
-    fun domeHalo(): ImageBitmap = domeHaloBmp ?: synchronized(this) {
-        domeHaloBmp ?: bakeSemicircleDomeHalo().also { domeHaloBmp = it }
+    fun domeHalo(lowMemory: Boolean = false): ImageBitmap = domeHaloBmp ?: synchronized(this) {
+        domeHaloBmp ?: bakeSemicircleDomeHalo(
+            w = if (lowMemory) 128 else 224,
+            h = if (lowMemory) 64 else 112
+        ).also { domeHaloBmp = it }
     }
 
-    fun waveCrest(): ImageBitmap = waveCrestBmp ?: synchronized(this) {
+    fun waveCrest(lowMemory: Boolean = false): ImageBitmap = waveCrestBmp ?: synchronized(this) {
         waveCrestBmp ?: bakeSilkyWaveCrest(
-            w = 256,
-            h = 96,
+            w = if (lowMemory) 160 else 256,
+            h = if (lowMemory) 64 else 96,
             peakAmp = 0.52f,
             crestCycles = 1.5f,
             phase = 0.4f,
-            strokeGlowPx = 12f
+            strokeGlowPx = if (lowMemory) 8f else 12f
         ).also { waveCrestBmp = it }
     }
 
-    fun backWave(): ImageBitmap = backWaveBmp ?: synchronized(this) {
+    fun backWave(lowMemory: Boolean = false): ImageBitmap = backWaveBmp ?: synchronized(this) {
         backWaveBmp ?: bakeSilkyWaveCrest(
-            w = 256,
-            h = 88,
+            w = if (lowMemory) 160 else 256,
+            h = if (lowMemory) 56 else 88,
             peakAmp = 0.46f,
             crestCycles = 1.1f,
             phase = 2.1f,
-            strokeGlowPx = 9f
+            strokeGlowPx = if (lowMemory) 6f else 9f
         ).also { backWaveBmp = it }
     }
 
-    fun glint(): ImageBitmap = glintBmp ?: synchronized(this) {
-        glintBmp ?: bakePearlGlint().also { glintBmp = it }
+    fun glint(lowMemory: Boolean = false): ImageBitmap = glintBmp ?: synchronized(this) {
+        glintBmp ?: bakePearlGlint(sz = if (lowMemory) 40 else 64).also { glintBmp = it }
     }
 
-    private fun bakeSemicircleDomeHalo(): ImageBitmap {
-        val w = 224
-        val h = 112
+    private fun bakeSemicircleDomeHalo(w: Int = 224, h: Int = 112): ImageBitmap {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = AndroidCanvas(bmp)
         val cx = w * 0.5f
@@ -220,25 +221,26 @@ private object OceanWaveSprites {
         c.drawCircle(cx, cy, w * 0.48f, domePaint)
 
         // Twin softly blurred semicircular aurora horizon rings
+        val scale = w / 224f
         val ring1 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 3.5f
+            strokeWidth = 3.5f * scale
             color = 0xCCFFFFFF.toInt()
-            maskFilter = BlurMaskFilter(5f, BlurMaskFilter.Blur.NORMAL)
+            maskFilter = BlurMaskFilter(5f * scale, BlurMaskFilter.Blur.NORMAL)
         }
         c.drawCircle(cx, cy, w * 0.34f, ring1)
 
         val ring2 = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 2.2f
+            strokeWidth = 2.2f * scale
             color = 0x88FFFFFF.toInt()
-            maskFilter = BlurMaskFilter(4f, BlurMaskFilter.Blur.NORMAL)
+            maskFilter = BlurMaskFilter(4f * scale, BlurMaskFilter.Blur.NORMAL)
         }
         c.drawCircle(cx, cy, w * 0.44f, ring2)
 
         val outerCrispRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 1.2f
+            strokeWidth = 1.2f * scale
             color = 0xAAFFFFFF.toInt()
         }
         c.drawCircle(cx, cy, w * 0.34f, outerCrispRim)
@@ -264,7 +266,7 @@ private object OceanWaveSprites {
         val fillPath = AndroidPath()
         val crestPath = AndroidPath()
         val causticPath = AndroidPath()
-        val steps = 56
+        val steps = if (w <= 160) 36 else 56
         val baseY = h * 0.56f
         val ampPx = h * peakAmp * 0.42f
 
@@ -341,8 +343,7 @@ private object OceanWaveSprites {
         return bmp.asImageBitmap()
     }
 
-    private fun bakePearlGlint(): ImageBitmap {
-        val sz = 64
+    private fun bakePearlGlint(sz: Int = 64): ImageBitmap {
         val bmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
         val c = AndroidCanvas(bmp)
         val r = sz * 0.5f
@@ -400,18 +401,38 @@ fun GeminiWavePill(
     val trebleState = remember { mutableFloatStateOf(0.14f) }
     val beatState = remember { mutableFloatStateOf(0.08f) }
 
-    val activeState = animateFloatAsState(
-        targetValue = if (isPlaying && !paused) 1f else 0.24f,
-        animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
-        label = "ocean_wave_active"
-    )
+    val animatedActiveState = if (perf.enableAmbientAnimations) {
+        animateFloatAsState(
+            targetValue = if (isPlaying && !paused) 1f else 0.24f,
+            animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing),
+            label = "ocean_wave_active"
+        )
+    } else null
+    val staticActive = if (isPlaying && !paused) 1f else 0.24f
 
-    // Strictly VSYNC-locked loop (NO delay() fighting Choreographer!)
-    // On low-RAM devices (Mali-G52 MP1), cleanly updates every 2nd VSYNC (~30 FPS locked, zero jitter!).
-    LaunchedEffect(isPlaying, paused, envelope, perf.isLowRamDevice, lifecycleOwner) {
+    // Strictly VSYNC-locked loop on STANDARD devices only.
+    // On low-RAM devices (enableAmbientAnimations == false), render a static song-adaptive wave snapshot
+    // with ZERO Choreographer/withFrameNanos wakeups during playback.
+    LaunchedEffect(isPlaying, paused, envelope, perf.enableAmbientAnimations, perf.isLowRamDevice, lifecycleOwner) {
+        if (!perf.enableAmbientAnimations) {
+            if (isPlaying && !paused) {
+                val snapPhase = 0.18f
+                bassState.floatValue = envelope.sampleBass(snapPhase)
+                midState.floatValue = envelope.sampleMid(snapPhase)
+                trebleState.floatValue = envelope.sampleTreble(snapPhase)
+                beatState.floatValue = envelope.sampleBeat(snapPhase)
+                animTimeState.floatValue = envelope.phaseSeed + 1.2f
+            } else {
+                bassState.floatValue = 0.16f
+                midState.floatValue = 0.14f
+                trebleState.floatValue = 0.12f
+                beatState.floatValue = 0.06f
+                animTimeState.floatValue = envelope.phaseSeed
+            }
+            return@LaunchedEffect
+        }
         if (paused) return@LaunchedEffect
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 48_000_000L else 0L
             var lastNanos = 0L
             var loopPhase = (animTimeState.floatValue % 1f)
             if (isPlaying) {
@@ -419,7 +440,7 @@ fun GeminiWavePill(
                     withFrameNanos { nanos ->
                         if (lastNanos == 0L) {
                             lastNanos = nanos
-                        } else if (nanos - lastNanos >= minStepNanos) {
+                        } else {
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
                             lastNanos = nanos
                             loopPhase = (loopPhase + dt / envelope.cycleDurationSec) % 1f
@@ -439,11 +460,12 @@ fun GeminiWavePill(
                 }
             } else {
                 var settleCount = 0
-                while (isActive && (activeState.value > 0.26f || bassState.floatValue > 0.16f) && settleCount < 24) {
+                val curActive = animatedActiveState?.value ?: staticActive
+                while (isActive && (curActive > 0.26f || bassState.floatValue > 0.16f) && settleCount < 24) {
                     withFrameNanos { nanos ->
                         if (lastNanos == 0L) {
                             lastNanos = nanos
-                        } else if (nanos - lastNanos >= minStepNanos) {
+                        } else {
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                             lastNanos = nanos
                             bassState.floatValue += (0.14f - bassState.floatValue) * 0.16f
@@ -460,10 +482,11 @@ fun GeminiWavePill(
     }
 
     val pillShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
-    val domeSprite = remember { OceanWaveSprites.domeHalo() }
-    val heroSprite = remember { OceanWaveSprites.waveCrest() }
-    val backSprite = remember { OceanWaveSprites.backWave() }
-    val glintSprite = remember { OceanWaveSprites.glint() }
+    val lowMem = perf.isLowRamDevice
+    val domeSprite = remember(lowMem) { OceanWaveSprites.domeHalo(lowMem) }
+    val heroSprite = remember(lowMem) { OceanWaveSprites.waveCrest(lowMem) }
+    val backSprite = remember(lowMem) { OceanWaveSprites.backWave(lowMem) }
+    val glintSprite = remember(lowMem) { OceanWaveSprites.glint(lowMem) }
 
     val deepOcean = remember(outerGlowAccent, useAdaptiveTheme) {
         if (useAdaptiveTheme) lerp(Color(0xFF04050B), outerGlowAccent, 0.24f)
@@ -556,38 +579,49 @@ fun GeminiWavePill(
                         mid = midState.floatValue,
                         treble = trebleState.floatValue,
                         beat = beatState.floatValue,
-                        act = activeState.value,
+                        act = animatedActiveState?.value ?: staticActive,
                         isPillCompact = true
                     )
                 }
         )
-        // Dedicated hardware RenderNode layer for MiniPlayer artwork, title, and buttons
+        // Dedicated hardware RenderNode layer only when ambient animations actually redraw behind content
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .graphicsLayer()
+            modifier = if (perf.enableAmbientAnimations) {
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer()
+            } else {
+                Modifier.fillMaxWidth()
+            }
         ) {
             content()
         }
-        // Cached specular border overlay pulsing strictly via GPU RenderNode alpha (zero per-frame stroke redraw!)
+        // Cached specular border overlay: pulses via GPU RenderNode alpha when animated, static draw otherwise
         Spacer(
             modifier = Modifier
                 .matchParentSize()
-                .graphicsLayer {
-                    alpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
-                        (0.45f + 0.55f * activeState.value)).coerceIn(0.28f, 0.96f)
-                }
+                .then(
+                    if (perf.enableAmbientAnimations) {
+                        Modifier.graphicsLayer {
+                            val act = animatedActiveState?.value ?: staticActive
+                            alpha = ((0.46f + 0.44f * maxOf(bassState.floatValue, beatState.floatValue)) *
+                                (0.45f + 0.55f * act)).coerceIn(0.28f, 0.96f)
+                        }
+                    } else Modifier
+                )
                 .drawWithCache {
                     val cr = cornerRadiusDp.toPx()
                     val topLeft = Offset(0.6f, 0.6f)
                     val strokeSize = Size(size.width - 1.2f, size.height - 1.2f)
                     val corner = CornerRadius(cr, cr)
+                    val staticAlpha = if (isPlaying && !paused) 0.78f else 0.36f
                     onDrawBehind {
                         drawRoundRect(
                             brush = borderBrush,
                             topLeft = topLeft,
                             size = strokeSize,
                             cornerRadius = corner,
+                            alpha = if (perf.enableAmbientAnimations) 1f else staticAlpha,
                             style = borderStroke
                         )
                     }
@@ -619,15 +653,34 @@ fun VirtualOceanWaveStage(
     val trebleState = remember { mutableFloatStateOf(0.14f) }
     val beatState = remember { mutableFloatStateOf(0.10f) }
 
-    val activeState = animateFloatAsState(
-        targetValue = if (isPlaying) 1f else 0.28f,
-        animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
-        label = "full_ocean_active"
-    )
+    val animatedActiveState = if (perf.enableAmbientAnimations) {
+        animateFloatAsState(
+            targetValue = if (isPlaying) 1f else 0.28f,
+            animationSpec = tween(durationMillis = 600, easing = FastOutSlowInEasing),
+            label = "full_ocean_active"
+        )
+    } else null
+    val staticActive = if (isPlaying) 1f else 0.28f
 
-    LaunchedEffect(isPlaying, envelope, perf.isLowRamDevice, lifecycleOwner) {
+    LaunchedEffect(isPlaying, envelope, perf.enableAmbientAnimations, perf.isLowRamDevice, lifecycleOwner) {
+        if (!perf.enableAmbientAnimations) {
+            if (isPlaying) {
+                val snapPhase = 0.22f
+                bassState.floatValue = envelope.sampleBass(snapPhase)
+                midState.floatValue = envelope.sampleMid(snapPhase)
+                trebleState.floatValue = envelope.sampleTreble(snapPhase)
+                beatState.floatValue = envelope.sampleBeat(snapPhase)
+                animTimeState.floatValue = envelope.phaseSeed + 1.0f
+            } else {
+                bassState.floatValue = 0.18f
+                midState.floatValue = 0.15f
+                trebleState.floatValue = 0.12f
+                beatState.floatValue = 0.06f
+                animTimeState.floatValue = envelope.phaseSeed
+            }
+            return@LaunchedEffect
+        }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 38_000_000L else 0L
             var lastNanos = 0L
             var loopPhase = (animTimeState.floatValue % 1f)
             if (isPlaying) {
@@ -635,7 +688,7 @@ fun VirtualOceanWaveStage(
                     withFrameNanos { nanos ->
                         if (lastNanos == 0L) {
                             lastNanos = nanos
-                        } else if (nanos - lastNanos >= minStepNanos) {
+                        } else {
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
                             lastNanos = nanos
                             loopPhase = (loopPhase + dt / envelope.cycleDurationSec) % 1f
@@ -649,11 +702,12 @@ fun VirtualOceanWaveStage(
                 }
             } else {
                 var settleCount = 0
-                while (isActive && (activeState.value > 0.30f || bassState.floatValue > 0.18f) && settleCount < 24) {
+                val curActive = animatedActiveState?.value ?: staticActive
+                while (isActive && (curActive > 0.30f || bassState.floatValue > 0.18f) && settleCount < 24) {
                     withFrameNanos { nanos ->
                         if (lastNanos == 0L) {
                             lastNanos = nanos
-                        } else if (nanos - lastNanos >= minStepNanos) {
+                        } else {
                             val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
                             lastNanos = nanos
                             bassState.floatValue += (0.15f - bassState.floatValue) * 0.14f
@@ -669,10 +723,11 @@ fun VirtualOceanWaveStage(
         }
     }
 
-    val domeSprite = remember { OceanWaveSprites.domeHalo() }
-    val heroSprite = remember { OceanWaveSprites.waveCrest() }
-    val backSprite = remember { OceanWaveSprites.backWave() }
-    val glintSprite = remember { OceanWaveSprites.glint() }
+    val lowMem = perf.isLowRamDevice
+    val domeSprite = remember(lowMem) { OceanWaveSprites.domeHalo(lowMem) }
+    val heroSprite = remember(lowMem) { OceanWaveSprites.waveCrest(lowMem) }
+    val backSprite = remember(lowMem) { OceanWaveSprites.backWave(lowMem) }
+    val glintSprite = remember(lowMem) { OceanWaveSprites.glint(lowMem) }
 
     val deepOcean = remember(accentColor, useAdaptiveTheme) {
         if (useAdaptiveTheme) lerp(Color(0xFF04050B), accentColor, 0.24f)
@@ -731,7 +786,7 @@ fun VirtualOceanWaveStage(
                 mid = midState.floatValue,
                 treble = trebleState.floatValue,
                 beat = beatState.floatValue,
-                act = activeState.value,
+                act = animatedActiveState?.value ?: staticActive,
                 isPillCompact = false
             )
         }
@@ -841,28 +896,28 @@ fun rememberAudioAmplitude(
     val envelope = remember(trackSeedKey) { VirtualWaveEnvelope.buildForTrack(trackSeedKey) }
     val ampState = remember { mutableFloatStateOf(0.05f) }
 
-    LaunchedEffect(isPlaying, envelope, perf.isLowRamDevice, lifecycleOwner) {
+    LaunchedEffect(isPlaying, envelope, perf.enableAmbientAnimations, lifecycleOwner) {
         if (!isPlaying) {
             ampState.floatValue = 0.05f
             return@LaunchedEffect
         }
+        if (!perf.enableAmbientAnimations) {
+            ampState.floatValue = 0.38f
+            return@LaunchedEffect
+        }
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            val minStepNanos = if (perf.isLowRamDevice) 48_000_000L else 32_000_000L
+            val stepMs = 32L
             var loopPhase = 0f
-            var lastNanos = 0L
+            var lastMs = android.os.SystemClock.elapsedRealtime()
             while (isActive) {
-                withFrameNanos { nanos ->
-                    if (lastNanos == 0L) {
-                        lastNanos = nanos
-                    } else if (nanos - lastNanos >= minStepNanos) {
-                        val dt = ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.06f)
-                        lastNanos = nanos
-                        loopPhase = (loopPhase + dt / envelope.cycleDurationSec) % 1f
-                        val target = (envelope.sampleBass(loopPhase) * 0.55f + envelope.sampleMid(loopPhase) * 0.45f)
-                            .coerceIn(0.12f, 0.96f)
-                        ampState.floatValue = smoothWave(ampState.floatValue, target, 0.42f, 0.16f)
-                    }
-                }
+                kotlinx.coroutines.delay(stepMs)
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                val dt = ((nowMs - lastMs) / 1000f).coerceIn(0f, 0.06f)
+                lastMs = nowMs
+                loopPhase = (loopPhase + dt / envelope.cycleDurationSec) % 1f
+                val target = (envelope.sampleBass(loopPhase) * 0.55f + envelope.sampleMid(loopPhase) * 0.45f)
+                    .coerceIn(0.12f, 0.96f)
+                ampState.floatValue = smoothWave(ampState.floatValue, target, 0.42f, 0.16f)
             }
         }
     }

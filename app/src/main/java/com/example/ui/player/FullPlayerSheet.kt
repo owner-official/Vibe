@@ -138,6 +138,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 
+private val FullPlayerBackdropBlurCache = android.util.LruCache<String, ImageBitmap>(6)
+
+internal fun clearFullPlayerBackdropCache() {
+    FullPlayerBackdropBlurCache.evictAll()
+}
+
 /**
  * Flagship Full-Screen Music & Video Player (Apple Music / YouTube Music / Tidal Ultra aesthetic):
  * - Living full-bleed blurred album cover canvas with cinematic readability scrim
@@ -228,16 +234,24 @@ fun FullPlayerOverlay(
 
     val perf = com.example.util.LocalPerformanceProfile.current
 
-    // Signature Apple Music spring scale: artwork breathes out when playing, settles softly when paused
+    // Signature Apple Music spring scale on STANDARD; crisp short tween on low-RAM
     val artScale by animateFloatAsState(
         targetValue = if (playbackState.isPlaying) 1.0f else 0.88f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = if (perf.isLowRamDevice) {
+            tween(durationMillis = 150)
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+        },
         label = "artwork_scale"
     )
 
     val likeScale by animateFloatAsState(
         targetValue = if (isLiked) 1.08f else 1.0f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium),
+        animationSpec = if (perf.isLowRamDevice) {
+            tween(durationMillis = 150)
+        } else {
+            spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMedium)
+        },
         label = "like_scale"
     )
 
@@ -262,27 +276,37 @@ fun FullPlayerOverlay(
             )
             .testTag("full_player_screen")
     ) {
-        // Layer 1: In Normal Mode use once-per-track software-stack-blurred album backdrop (32px on low-RAM, 64px standard).
-        // In Aura Mode skip the blurred photo bitmap completely and render the pure-vector Ocean Semicircle Horizon stage!
-        if (!auraModeEnabled) {
-            val backdropFetchPx = if (perf.isLowRamDevice) 180 else 360
+        // Layer 1: In Normal Mode on STANDARD devices, use cached once-per-track software-stack-blurred album backdrop.
+        // On low-RAM devices skip CPU stack blur + extra bitmap decode/layer completely and use a tinted gradient below.
+        // In Aura Mode skip the blurred photo bitmap completely and render the Ocean Semicircle Horizon stage!
+        if (!auraModeEnabled && !perf.isLowRamDevice) {
+            val backdropFetchPx = 360
             val backdropArtModel = remember(track.artworkUrl, backdropFetchPx) {
                 ArtworkUrlHelper.toCoilModel(track.artworkUrl, backdropFetchPx)
             }
             val ctx = LocalContext.current
-            val blurSizePx = if (perf.isLowRamDevice) 32 else 64
-            val blurRadius = if (perf.isLowRamDevice) 6 else 14
-            var blurredBackdropBitmap by remember(backdropArtModel, blurSizePx) { mutableStateOf<ImageBitmap?>(null) }
-            LaunchedEffect(backdropArtModel, blurSizePx) {
-                if (backdropArtModel == null) {
+            val blurSizePx = 64
+            val blurRadius = 14
+            val cacheKey = backdropArtModel?.toString()
+            var blurredBackdropBitmap by remember(cacheKey, blurSizePx) {
+                mutableStateOf(cacheKey?.let { FullPlayerBackdropBlurCache.get(it) })
+            }
+            LaunchedEffect(backdropArtModel, cacheKey, blurSizePx) {
+                if (backdropArtModel == null || cacheKey == null) {
                     blurredBackdropBitmap = null
                     return@LaunchedEffect
                 }
-                blurredBackdropBitmap = withContext(Dispatchers.Default) {
+                val cached = FullPlayerBackdropBlurCache.get(cacheKey)
+                if (cached != null) {
+                    blurredBackdropBitmap = cached
+                    return@LaunchedEffect
+                }
+                val generated = withContext(Dispatchers.Default) {
                     runCatching {
                         val req = ImageRequest.Builder(ctx)
                             .data(backdropArtModel)
                             .size(blurSizePx, blurSizePx)
+                            .precision(coil.size.Precision.INEXACT)
                             .allowHardware(false)
                             .build()
                         val res = ctx.imageLoader.execute(req)
@@ -292,6 +316,10 @@ fun FullPlayerOverlay(
                         } else null
                     }.getOrNull()
                 }
+                if (generated != null) {
+                    FullPlayerBackdropBlurCache.put(cacheKey, generated)
+                }
+                blurredBackdropBitmap = generated
             }
             blurredBackdropBitmap?.let { blurredImg ->
                 Image(
@@ -321,13 +349,29 @@ fun FullPlayerOverlay(
                                 1.0f to Color(0xFF03050C)
                             )
                         )
+                    } else if (perf.isLowRamDevice) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to lerp(Color(0xFF06080E), topRadialColor, 0.28f),
+                                0.42f to lerp(deepBackdrop, midRadialColor, 0.16f),
+                                1.0f to Color(0xFF05060A)
+                            )
+                        )
                     } else null
-                    val topRadial = Brush.radialGradient(
-                        colors = listOf(topRadialColor.copy(alpha = if (auraModeEnabled) 0.30f else 0.22f), Color.Transparent),
-                        center = Offset(size.width * 0.24f, size.height * 0.20f),
-                        radius = size.width * 0.90f
-                    )
-                    val darkScrim = if (!auraModeEnabled) {
+                    val topRadial = if (!perf.isLowRamDevice || auraModeEnabled) {
+                        Brush.radialGradient(
+                            colors = listOf(topRadialColor.copy(alpha = if (auraModeEnabled) 0.30f else 0.22f), Color.Transparent),
+                            center = Offset(size.width * 0.24f, size.height * 0.20f),
+                            radius = size.width * 0.90f
+                        )
+                    } else {
+                        Brush.radialGradient(
+                            colors = listOf(topRadialColor.copy(alpha = 0.26f), Color.Transparent),
+                            center = Offset(size.width * 0.5f, size.height * 0.26f),
+                            radius = size.width * 0.85f
+                        )
+                    }
+                    val darkScrim = if (!auraModeEnabled && !perf.isLowRamDevice) {
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to Color.Black.copy(alpha = 0.24f),
@@ -513,15 +557,7 @@ fun FullPlayerOverlay(
                         .heightIn(max = maxStageHeight),
                     contentAlignment = Alignment.Center
                 ) {
-                    AnimatedContent(
-                        targetState = stageModeKey,
-                        transitionSpec = {
-                            (fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)))
-                                .togetherWith(fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
-                                .using(SizeTransform(clip = false))
-                        },
-                        label = "player_stage_switch"
-                    ) { stageKey ->
+                    val stageContent: @Composable (String) -> Unit = { stageKey ->
                         when {
                             stageKey == "lyrics" -> {
                                 InlineLyricsStageCard(
@@ -537,48 +573,60 @@ fun FullPlayerOverlay(
                                 )
                             }
                             else -> {
-                                val coverShape = RoundedCornerShape(22.dp)
+                                val coverShape = remember { RoundedCornerShape(22.dp) }
                                 var swipeOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
-                                val animatedSwipeX by animateFloatAsState(
-                                    targetValue = swipeOffsetX,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "cover_swipe_x"
-                                )
+                                val animatedSwipeXState = if (perf.isLowRamDevice) {
+                                    null
+                                } else {
+                                    animateFloatAsState(
+                                        targetValue = swipeOffsetX,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioNoBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        ),
+                                        label = "cover_swipe_x"
+                                    )
+                                }
+                                val coverHaloModifier = if (perf.isLowRamDevice) {
+                                    Modifier
+                                } else {
+                                    Modifier.drawWithCache {
+                                        val haloRadius = size.minDimension * 0.65f
+                                        val centerOffset = Offset(size.width * 0.5f, size.height * 0.5f)
+                                        val coverHaloBrush = Brush.radialGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to accentGlow.copy(alpha = 0.40f),
+                                                0.58f to secondaryGlow.copy(alpha = 0.20f),
+                                                1.0f to Color.Transparent
+                                            ),
+                                            center = centerOffset,
+                                            radius = haloRadius
+                                        )
+                                        onDrawBehind {
+                                            drawCircle(
+                                                brush = coverHaloBrush,
+                                                radius = haloRadius,
+                                                center = centerOffset,
+                                                alpha = if (playbackState.isPlaying) 1.0f else 0.45f
+                                            )
+                                        }
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .widthIn(max = 360.dp)
                                         .aspectRatio(1f)
-                                        .drawWithCache {
-                                            val haloRadius = size.minDimension * 0.65f
-                                            val centerOffset = Offset(size.width * 0.5f, size.height * 0.5f)
-                                            val coverHaloBrush = Brush.radialGradient(
-                                                colorStops = arrayOf(
-                                                    0.0f to accentGlow.copy(alpha = 0.40f),
-                                                    0.58f to secondaryGlow.copy(alpha = 0.20f),
-                                                    1.0f to Color.Transparent
-                                                ),
-                                                center = centerOffset,
-                                                radius = haloRadius
-                                            )
-                                            onDrawBehind {
-                                                drawCircle(
-                                                    brush = coverHaloBrush,
-                                                    radius = haloRadius,
-                                                    center = centerOffset,
-                                                    alpha = if (playbackState.isPlaying) 1.0f else 0.45f
-                                                )
-                                            }
-                                        }
+                                        .then(coverHaloModifier)
                                         .graphicsLayer {
+                                            val swipeX = animatedSwipeXState?.value ?: swipeOffsetX
                                             scaleX = artScale
                                             scaleY = artScale
-                                            translationX = animatedSwipeX * 0.44f
-                                            rotationZ = (animatedSwipeX / 44f).coerceIn(-6f, 6f)
-                                            alpha = (1f - (abs(animatedSwipeX) / 560f)).coerceIn(0.68f, 1f)
+                                            translationX = swipeX * 0.44f
+                                            if (!perf.isLowRamDevice) {
+                                                rotationZ = (swipeX / 44f).coerceIn(-6f, 6f)
+                                                alpha = (1f - (abs(swipeX) / 560f)).coerceIn(0.68f, 1f)
+                                            }
                                         }
                                         .pointerInput(track.id) {
                                             detectHorizontalDragGestures(
@@ -598,14 +646,27 @@ fun FullPlayerOverlay(
                                             )
                                         }
                                 ) {
-                                    val artworkRimBrush = remember(accentGlow, secondaryGlow) {
-                                        Brush.linearGradient(
-                                            colors = listOf(
-                                                Color.White.copy(alpha = 0.34f),
-                                                accentGlow.copy(alpha = 0.24f),
-                                                Color.White.copy(alpha = 0.10f),
-                                                secondaryGlow.copy(alpha = 0.22f)
+                                    val artBorderModifier = if (perf.isLowRamDevice) {
+                                        Modifier.border(
+                                            width = 0.8.dp,
+                                            color = Color.White.copy(alpha = 0.18f),
+                                            shape = coverShape
+                                        )
+                                    } else {
+                                        val artworkRimBrush = remember(accentGlow, secondaryGlow) {
+                                            Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = 0.34f),
+                                                    accentGlow.copy(alpha = 0.24f),
+                                                    Color.White.copy(alpha = 0.10f),
+                                                    secondaryGlow.copy(alpha = 0.22f)
+                                                )
                                             )
+                                        }
+                                        Modifier.border(
+                                            width = 1.dp,
+                                            brush = artworkRimBrush,
+                                            shape = coverShape
                                         )
                                     }
                                     ArtworkImage(
@@ -614,16 +675,27 @@ fun FullPlayerOverlay(
                                         maxDecodePx = if (perf.isLowRamDevice) 640 else 1080,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .border(
-                                                width = 1.dp,
-                                                brush = artworkRimBrush,
-                                                shape = coverShape
-                                            ),
+                                            .then(artBorderModifier),
                                         shape = coverShape
                                     )
                                 }
                             }
                         }
+                    }
+
+                    if (perf.isLowRamDevice) {
+                        stageContent(stageModeKey)
+                    } else {
+                        AnimatedContent(
+                            targetState = stageModeKey,
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + scaleIn(initialScale = 0.95f, animationSpec = tween(240)))
+                                    .togetherWith(fadeOut(tween(170)) + scaleOut(targetScale = 0.96f, animationSpec = tween(170)))
+                                    .using(SizeTransform(clip = false))
+                            },
+                            label = "player_stage_switch",
+                            content = { stageKey -> stageContent(stageKey) }
+                        )
                     }
                 }
 
@@ -634,12 +706,7 @@ fun FullPlayerOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AnimatedContent(
-                        targetState = track,
-                        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
-                        modifier = Modifier.weight(1f),
-                        label = "track_title_fade"
-                    ) { active ->
+                    val trackTitleContent: @Composable (Track) -> Unit = { active ->
                         Column {
                             Text(
                                 text = active.title,
@@ -677,6 +744,20 @@ fun FullPlayerOverlay(
                                 }
                             )
                         }
+                    }
+
+                    if (perf.isLowRamDevice) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            trackTitleContent(track)
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = track,
+                            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                            modifier = Modifier.weight(1f),
+                            label = "track_title_fade",
+                            content = { active -> trackTitleContent(active) }
+                        )
                     }
 
                     Spacer(Modifier.width(12.dp))
@@ -838,27 +919,51 @@ fun FullPlayerOverlay(
                 Spacer(Modifier.height(26.dp))
 
                 // Iconic Flagship Transport Row: Shuffle · Prev · Pure White Play/Pause · Next · Repeat
-                val prevInteraction = remember { MutableInteractionSource() }
-                val prevPressed by prevInteraction.collectIsPressedAsState()
-                val prevScale by animateFloatAsState(
-                    targetValue = if (prevPressed) 0.86f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                    label = "prev_scale"
-                )
-                val playInteraction = remember { MutableInteractionSource() }
-                val playPressed by playInteraction.collectIsPressedAsState()
-                val playScale by animateFloatAsState(
-                    targetValue = if (playPressed) 0.90f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                    label = "play_scale"
-                )
-                val nextInteraction = remember { MutableInteractionSource() }
-                val nextPressed by nextInteraction.collectIsPressedAsState()
-                val nextScale by animateFloatAsState(
-                    targetValue = if (nextPressed) 0.86f else 1f,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                    label = "next_scale"
-                )
+                val prevInteraction = if (perf.isLowRamDevice) null else remember { MutableInteractionSource() }
+                val playInteraction = if (perf.isLowRamDevice) null else remember { MutableInteractionSource() }
+                val nextInteraction = if (perf.isLowRamDevice) null else remember { MutableInteractionSource() }
+                val prevModifier = if (prevInteraction == null) {
+                    Modifier.size(56.dp).testTag("player_prev_button")
+                } else {
+                    val prevPressed by prevInteraction.collectIsPressedAsState()
+                    val prevScale by animateFloatAsState(
+                        targetValue = if (prevPressed) 0.86f else 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "prev_scale"
+                    )
+                    Modifier
+                        .size(56.dp)
+                        .graphicsLayer { scaleX = prevScale; scaleY = prevScale }
+                        .testTag("player_prev_button")
+                }
+                val playModifier = if (playInteraction == null) {
+                    Modifier.size(72.dp).testTag("player_play_pause_button")
+                } else {
+                    val playPressed by playInteraction.collectIsPressedAsState()
+                    val playScale by animateFloatAsState(
+                        targetValue = if (playPressed) 0.90f else 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "play_scale"
+                    )
+                    Modifier
+                        .size(72.dp)
+                        .graphicsLayer { scaleX = playScale; scaleY = playScale }
+                        .testTag("player_play_pause_button")
+                }
+                val nextModifier = if (nextInteraction == null) {
+                    Modifier.size(56.dp).testTag("player_next_button")
+                } else {
+                    val nextPressed by nextInteraction.collectIsPressedAsState()
+                    val nextScale by animateFloatAsState(
+                        targetValue = if (nextPressed) 0.86f else 1f,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                        label = "next_scale"
+                    )
+                    Modifier
+                        .size(56.dp)
+                        .graphicsLayer { scaleX = nextScale; scaleY = nextScale }
+                        .testTag("player_next_button")
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -876,10 +981,7 @@ fun FullPlayerOverlay(
                     IconButton(
                         onClick = onSkipPrevious,
                         interactionSource = prevInteraction,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .graphicsLayer { scaleX = prevScale; scaleY = prevScale }
-                            .testTag("player_prev_button")
+                        modifier = prevModifier
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
@@ -896,10 +998,7 @@ fun FullPlayerOverlay(
                         shape = CircleShape,
                         color = Color.White,
                         contentColor = Color(0xFF0C0E14),
-                        modifier = Modifier
-                            .size(72.dp)
-                            .graphicsLayer { scaleX = playScale; scaleY = playScale }
-                            .testTag("player_play_pause_button")
+                        modifier = playModifier
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             if (playbackState.isBuffering) {
@@ -907,6 +1006,13 @@ fun FullPlayerOverlay(
                                     modifier = Modifier.size(28.dp),
                                     color = Color(0xFF0C0E14),
                                     strokeWidth = 2.8.dp
+                                )
+                            } else if (perf.isLowRamDevice) {
+                                Icon(
+                                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = stringResource(R.string.cd_play_pause),
+                                    tint = Color(0xFF0C0E14),
+                                    modifier = Modifier.size(40.dp)
                                 )
                             } else {
                                 AnimatedContent(
@@ -931,10 +1037,7 @@ fun FullPlayerOverlay(
                     IconButton(
                         onClick = onSkipNext,
                         interactionSource = nextInteraction,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .graphicsLayer { scaleX = nextScale; scaleY = nextScale }
-                            .testTag("player_next_button")
+                        modifier = nextModifier
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
@@ -1462,6 +1565,25 @@ private fun MinimalToolAction(
     }
 }
 
+private fun findActiveLyricIndex(lines: List<com.example.model.LyricLine>, posMs: Long): Int {
+    if (lines.isEmpty()) return -1
+    var lo = 0
+    var hi = lines.lastIndex
+    var best = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val t = lines[mid].timeMs
+            ?: return lines.indexOfLast { it.timeMs != null && it.timeMs <= posMs }
+        if (t <= posMs) {
+            best = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return best
+}
+
 @Composable
 private fun InlineLyricsStageCard(
     lyrics: TrackLyrics?,
@@ -1471,23 +1593,31 @@ private fun InlineLyricsStageCard(
     onSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val perf = com.example.util.LocalPerformanceProfile.current
     val liveProgressState = progressFlow?.collectAsStateWithLifecycle()
-    val shape = RoundedCornerShape(22.dp)
+    val shape = remember { RoundedCornerShape(22.dp) }
     val listState = rememberLazyListState()
     val lines = lyrics?.syncedLines.orEmpty()
     val isSynced = lyrics?.isSynced == true
     val latestFallbackPos by rememberUpdatedState(fallbackPositionMs)
-    val activeIdx by remember(lines, isSynced) {
-        androidx.compose.runtime.derivedStateOf {
+    val activeIdx by remember(lines, isSynced, liveProgressState) {
+        derivedStateOf {
             val posMs = liveProgressState?.value?.positionMs ?: latestFallbackPos
-            if (isSynced) lines.indexOfLast { it.timeMs != null && it.timeMs <= posMs }
+            if (isSynced) findActiveLyricIndex(lines, posMs)
             else -1
         }
     }
 
-    LaunchedEffect(activeIdx) {
+    LaunchedEffect(activeIdx, perf.isLowRamDevice) {
         if (activeIdx >= 0) {
-            runCatching { listState.animateScrollToItem((activeIdx - 1).coerceAtLeast(0)) }
+            val targetIdx = (activeIdx - 1).coerceAtLeast(0)
+            runCatching {
+                if (perf.isLowRamDevice) {
+                    listState.scrollToItem(targetIdx)
+                } else {
+                    listState.animateScrollToItem(targetIdx)
+                }
+            }
         }
     }
 

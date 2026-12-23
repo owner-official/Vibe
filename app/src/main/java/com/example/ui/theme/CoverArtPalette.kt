@@ -70,6 +70,14 @@ private object CoverPaletteMemoryCache {
     fun put(key: String, palette: DynamicCoverPalette) {
         synchronized(cache) { cache.put(key, palette) }
     }
+
+    fun clear() {
+        synchronized(cache) { cache.evictAll() }
+    }
+}
+
+fun clearCoverPaletteCache() {
+    CoverPaletteMemoryCache.clear()
 }
 
 /**
@@ -130,6 +138,7 @@ fun rememberAnimatedCoverPalette(
                 val request = ImageRequest.Builder(context)
                     .data(coilModel)
                     .size(samplePx, samplePx)
+                    .precision(coil.size.Precision.INEXACT)
                     .allowHardware(false)
                     .build()
                 val result = context.imageLoader.execute(request)

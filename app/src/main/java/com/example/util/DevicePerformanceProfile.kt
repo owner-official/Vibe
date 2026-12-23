@@ -26,6 +26,24 @@ data class DevicePerformanceProfile(
     val exoMaxBufferMs: Int,
     val exoBackBufferMs: Int
 ) {
+    val maxImageParallelism: Int
+        get() = if (isLowRamDevice) 2 else 4
+
+    val playerProgressTickMs: Long
+        get() = if (isLowRamDevice) 500L else 300L
+
+    val backgroundTickerMaxMs: Long
+        get() = if (isLowRamDevice) 4_500L else 3_000L
+
+    val recommendationDebounceMs: Long
+        get() = if (isLowRamDevice) 12_000L else 6_000L
+
+    val tasteProfileDebounceMs: Long
+        get() = if (isLowRamDevice) 10_000L else 4_500L
+
+    val recommendationSeedLimit: Int
+        get() = if (isLowRamDevice) 1 else 3
+
     companion object {
         val STANDARD = DevicePerformanceProfile(
             isLowRamDevice = false,
@@ -77,10 +95,10 @@ data class DevicePerformanceProfile(
             sdkInt: Int = Build.VERSION.SDK_INT
         ): DevicePerformanceProfile {
             val totalRamMb = if (totalRamBytes > 0L) totalRamBytes / (1024L * 1024L) else 0L
-            // Include 4 GB and 6 GB budget/mid-budget phones (e.g. Samsung Galaxy F13/A13/M13) where
-            // RenderEffect blurs, ARGB_8888 bitmaps, and heavy ambient loops cause frame drops.
+            // Include 2-6 GB budget/mid-budget phones (e.g. Samsung Galaxy F13/A13/A14/M13, Redmi/Realme)
+            // where RenderEffect blurs, ARGB_8888 bitmaps, and continuous wave loops cause frame drops.
             val constrained = isSystemLowRam ||
-                (totalRamMb in 1L..5_800L) ||
+                (totalRamMb in 1L..6_200L) ||
                 (memoryClassMb in 1..224) ||
                 (cpuCores in 1..4)
             return if (constrained) {
